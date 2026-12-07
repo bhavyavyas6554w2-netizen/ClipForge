@@ -1,0 +1,173 @@
+{
+  "brand_name": "ClipForge",
+  "channels": [
+    {
+      "name": "IShowSpeed",
+      "channel_id": "UCWsDFcIhY2DBi3GB5uykGXA",
+      "handle": "@IShowSpeed",
+      "enabled": true
+    },
+    {
+      "name": "MrBeast Gaming",
+      "channel_id": "UCIPPMRA040LQr5QPyJEbmXA",
+      "handle": "@MrBeastGaming",
+      "enabled": true
+    },
+    {
+      "name": "Mikecrack",
+      "channel_id": "UCqJ5zFEED1hWs0KNQCQuYdQ",
+      "handle": "@Mikecrack",
+      "enabled": true
+    },
+    {
+      "name": "JuegaGerman",
+      "channel_id": "UCYiGq8XF7YQD00x7wAd62Zg",
+      "handle": "@JuegaGerman",
+      "enabled": true
+    },
+    {
+      "name": "Jess No Limit",
+      "channel_id": "UCvh1at6xpV1ytYOAzxmqUsA",
+      "handle": "@JessNoLimit",
+      "enabled": true
+    },
+    {
+      "name": "Fernanfloo",
+      "channel_id": "UCV4xOVpbcV8SdueDCOxLXtQ",
+      "handle": "@Fernanfloo",
+      "enabled": true
+    },
+    {
+      "name": "Skibidi Toilet",
+      "channel_id": "UCsSsgPaZ2GSmO6il8Cb5iGA",
+      "handle": "@skibidi",
+      "enabled": true
+    },
+    {
+      "name": "TheDonato",
+      "channel_id": "UCaHEdZtk6k7SVP-umnzifmQ",
+      "handle": "@TheDonato",
+      "enabled": true
+    }
+  ],
+  "scanner": {
+    "lookback_hours": 24,
+    "max_rss_entries": 15,
+    "request_timeout_seconds": 15,
+    "include_shorts": true
+  },
+  "download": {
+    "output_dir": "temp/downloads",
+    "chunks_dir": "temp/chunks",
+    "format_spec": "bv*[vcodec^=avc1][ext=mp4]+ba[language^=en][format_note*=original][ext=m4a]/bv*[vcodec^=avc1][ext=mp4]+ba[language^=en][ext=m4a]/bv*[vcodec^=avc1][ext=mp4]+ba[format_note*=original][ext=m4a]/bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b",
+    "format_sort": ["lang", "vcodec:h264", "ext:mp4:m4a", "acodec:aac"],
+    "js_runtimes": ["node"],
+    "merge_output_format": "mp4",
+    "cookies_file": "cookies.txt",
+    "chunk_duration_seconds": 3600
+  },
+  "moments": {
+    "clips_dir": "temp/aclips",
+    "min_clip_seconds": 20.0,
+    "max_clip_seconds": 60.0,
+    "target_clip_seconds": 45.0,
+    "min_gap_seconds": 15.0,
+    "energy_threshold_z": 1.0,
+    "min_score_threshold": 0.5,
+    "whisper_model": "base",
+    "whisper_device": "cpu",
+    "whisper_compute_type": "int8",
+    "whisper_cpu_threads": 2,
+    "whisper_language": null,
+    "freellm_model": "gpt-4o-mini",
+    "freellm_timeout_seconds": 90,
+    "reencode_clips": true
+  },
+  "drive": {
+    "aclips_folder_name": "Aclips",
+    "cclips_folder_name": "Cclips",
+    "pclips_folder_name": "Pclips",
+    "top_k": 6
+  },
+  "editor": {
+    "output_dir": "temp/cclips",
+    "target_width": 1080,
+    "target_height": 1920,
+    "fps": 30,
+    "video_crf": 20,
+    "video_preset": "fast",
+    "audio_bitrate": "192k",
+    "facecam": {
+      "enabled": true,
+      "layout": "round",
+      "radius": 24,
+      "size_ratio": 0.28,
+      "split_ratio": 0.5,
+      "position": "top_right",
+      "margin_x": 36,
+      "margin_y": 72,
+      "sample_frames": 12,
+      "min_detection_confidence": 0.5
+    },
+    "subtitles": {
+      "enabled": true,
+      "font": "Montserrat Captions",
+      "available_fonts": [
+        "Montserrat Captions",
+        "The Bold Font Captions",
+        "Komika Axis",
+        "Anton",
+        "Bebas Neue",
+        "Oswald",
+        "Barlow Condensed",
+        "Inter",
+        "Poppins",
+        "Roboto",
+        "Plus Jakarta Sans",
+        "DM Sans",
+        "Helvetica Neue",
+        "Rubik",
+        "Bangers",
+        "Impact",
+        "Fredoka",
+        "Playfair Display",
+        "Courier Prime",
+        "Cinzel"
+      ],
+      "size": 54,
+      "position": "bottom",
+      "weight": "bold",
+      "animation": "karaoke_color_fill",
+      "filter": "thick_outer_stroke",
+      "fonts_dir": "assets/fonts",
+      "max_words_per_line": 4,
+      "primary_color": "#FFFFFF",
+      "highlight_color": "#FFE600"
+    },
+    "branding": {
+      "enabled": true,
+      "brand_text": "ClipForge",
+      "watermark_position": "top_left",
+      "watermark_opacity": 0.78,
+      "end_card_enabled": true,
+      "end_card_seconds": 1.6,
+      "end_card_subtitle": "Subscribe & Follow"
+    }
+  },
+  "schedule": {
+    "edit_start_time": "05:00",
+    "upload_start_time": "07:00",
+    "upload_interval_minutes": 10,
+    "daily_upload_cap": 6,
+    "backlog_alert_days": 7,
+    "timezone": "UTC",
+    "state_file": "temp/scheduler_state.json",
+    "platforms": ["youtube", "instagram", "facebook"]
+  },
+  "uploader": {
+    "youtube_privacy_status": "public",
+    "youtube_category_id": "20",
+    "graph_api_version": "v21.0",
+    "request_timeout_seconds": 120
+  }
+}

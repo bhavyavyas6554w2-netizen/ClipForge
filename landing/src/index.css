@@ -1,0 +1,191 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="dark"] {
+  --cf-bg: #070709;
+  --cf-bg-elevated: #0e0e12;
+  --cf-bg-card: #131318;
+  --cf-bg-muted: #18181f;
+  --cf-border: rgba(255, 255, 255, 0.085);
+  --cf-border-strong: rgba(255, 255, 255, 0.18);
+  --cf-ink: #fafafa;
+  --cf-ink-soft: #a1a1aa;
+  --cf-ink-muted: #71717a;
+  --cf-cta-bg: #ffffff;
+  --cf-cta-ink: #09090b;
+  --cf-cta-hover: #e4e4e7;
+  --cf-glass: rgba(14, 14, 19, 0.86);
+  --cf-watermark: rgba(255, 255, 255, 0.045);
+  color-scheme: dark;
+}
+
+[data-theme="light"] {
+  --cf-bg: #fafafa;
+  --cf-bg-elevated: #ffffff;
+  --cf-bg-card: #ffffff;
+  --cf-bg-muted: #f1f1f4;
+  --cf-border: rgba(9, 9, 11, 0.09);
+  --cf-border-strong: rgba(9, 9, 11, 0.2);
+  --cf-ink: #09090b;
+  --cf-ink-soft: #52525b;
+  --cf-ink-muted: #71717a;
+  --cf-cta-bg: #09090b;
+  --cf-cta-ink: #fafafa;
+  --cf-cta-hover: #27272a;
+  --cf-glass: rgba(255, 255, 255, 0.88);
+  --cf-watermark: rgba(9, 9, 11, 0.055);
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--cf-bg);
+  color: var(--cf-ink);
+  font-family: "Inter", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 260ms ease, color 260ms ease;
+}
+
+.cf-surface {
+  background-color: var(--cf-bg-elevated);
+  border: 1px solid var(--cf-border);
+  transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cf-card {
+  background-color: var(--cf-bg-card);
+  border: 1px solid var(--cf-border);
+  transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 220ms ease;
+}
+
+.cf-card:hover {
+  border-color: var(--cf-border-strong);
+}
+
+.cf-cta-primary {
+  background-color: var(--cf-cta-bg);
+  color: var(--cf-cta-ink);
+  transition: background-color 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cf-cta-primary:hover {
+  background-color: var(--cf-cta-hover);
+  transform: translateY(-1px);
+}
+
+.cf-cta-secondary {
+  background-color: var(--cf-bg-card);
+  color: var(--cf-ink);
+  border: 1px solid var(--cf-border-strong);
+  transition: background-color 180ms ease, border-color 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cf-cta-secondary:hover {
+  background-color: var(--cf-bg-muted);
+  transform: translateY(-1px);
+}
+
+/* Mega-dropdown spring reveal */
+@keyframes cf-dropdown-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.cf-dropdown-enter {
+  animation: cf-dropdown-pop 200ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Marquee continuous ticker */
+@keyframes cf-marquee-scroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.cf-marquee-track {
+  display: flex;
+  width: max-content;
+  animation: cf-marquee-scroll 34s linear infinite;
+}
+
+.cf-marquee-wrap:hover .cf-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Staggered reveal on scroll / tab switch */
+@keyframes cf-rise-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.cf-rise-in {
+  animation: cf-rise-in 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Animated caption word pop inside Hero 9:16 Showcase */
+@keyframes cf-caption-pop {
+  0%, 100% {
+    transform: scale(1);
+  }
+  40% {
+    transform: scale(1.12);
+  }
+}
+
+.cf-word-active {
+  display: inline-block;
+  animation: cf-caption-pop 550ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 145, 0.3);
+  border-radius: 999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cf-marquee-track,
+  .cf-dropdown-enter,
+  .cf-rise-in,
+  .cf-word-active {
+    animation: none !important;
+  }
+}

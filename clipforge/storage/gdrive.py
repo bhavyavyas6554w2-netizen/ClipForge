@@ -1,0 +1,500 @@
+"""Phase 2 Step 5: Google Drive API v3 client for Aclips/, Cclips/, and Pclips/."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import mimetypes
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from google.auth.transport.requests import Request
+from google.oauth2 import service_account
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+
+from clipforge.config import DriveConfig
+from clipforge.scanner.moment_extractor import ExtractedClip
+
+logger = logging.getLogger(__name__)
+
+DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
+FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
+DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class DriveFile:
+    """Normalized metadata for a file or folder in Google Drive."""
+
+    id: str
+    name: str
+    mime_type: str
+    size: int | None = None
+    created_time: str | None = None
+    modified_time: str | None = None
+    parents: list[str] = field(default_factory=list)
+    app_properties: dict[str, str] = field(default_factory=dict)
+    description: str | None = None
+
+    @classmethod
+    def from_api(cls, item: dict[str, Any]) -> DriveFile:
+        raw_size = item.get("size")
+        return cls(
+            id=str(item["id"]),
+            name=str(item.get("name") or ""),
+            mime_type=str(item.get("mimeType") or ""),
+            size=int(raw_size) if raw_size is not None else None,
+            created_time=item.get("createdTime"),
+            modified_time=item.get("modifiedTime"),
+            parents=list(item.get("parents") or []),
+            app_properties=dict(item.get("appProperties") or {}),
+            description=item.get("description"),
+        )
+
+
+def _truncate_utf8(value: str, max_bytes: int) -> str:
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def clip_to_app_properties(clip: ExtractedClip) -> dict[str, str]:
+    """Convert ExtractedClip metadata into Drive appProperties within 124-byte key+value limits."""
+    raw = {
+        "clip_id": clip.clip_id,
+        "channel_name": clip.channel_name,
+        "channel_id": clip.channel_id,
+        "video_id": clip.video_id,
+        "composite_score": f"{clip.composite_score:.4f}",
+        "audio_score": f"{clip.audio_score:.4f}",
+        "speech_score": f"{clip.speech_score:.4f}",
+        "llm_score": f"{clip.llm_score:.4f}" if clip.llm_score is not None else "",
+        "duration_seconds": f"{clip.duration_seconds:.3f}",
+        "start_seconds": f"{clip.start_seconds:.3f}",
+        "end_seconds": f"{clip.end_seconds:.3f}",
+        "scoring_mode": clip.scoring_mode,
+        "language": clip.language,
+    }
+    safe: dict[str, str] = {}
+    for k, v in raw.items():
+        budget = max(0, 120 - len(k.encode("utf-8")))
+        safe[k] = _truncate_utf8(str(v), budget)
+    return safe
+
+
+def load_drive_credentials(
+    drive_config: DriveConfig,
+    scopes: list[str] | None = None,
+    allow_interactive_oauth: bool = True,
+) -> Any:
+    """Load Service Account or OAuth2 user credentials for Google Drive."""
+    effective_scopes = scopes or DRIVE_SCOPES
+    creds_path = drive_config.credentials_file
+    token_path = drive_config.token_file
+
+    if creds_path.is_file():
+        try:
+            creds_info = json.loads(creds_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Invalid JSON in credentials file {creds_path}: {exc}") from exc
+
+        if creds_info.get("type") == "service_account":
+            logger.info("Authenticating Google Drive via service account: %s", creds_path)
+            return service_account.Credentials.from_service_account_file(
+                str(creds_path),
+                scopes=effective_scopes,
+            )
+
+    creds: Credentials | None = None
+    if token_path.is_file():
+        creds = Credentials.from_authorized_user_file(str(token_path), effective_scopes)
+
+    if creds and creds.valid:
+        return creds
+
+    if creds and creds.expired and creds.refresh_token:
+        logger.info("Refreshing expired Google Drive OAuth token: %s", token_path)
+        creds.refresh(Request())
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.write_text(creds.to_json(), encoding="utf-8")
+        return creds
+
+    if not creds_path.is_file():
+        raise FileNotFoundError(
+            f"Google Drive credentials file not found: {creds_path}. "
+            "Place OAuth client secrets or service account JSON at this path."
+        )
+
+    if not allow_interactive_oauth:
+        raise RuntimeError(
+            f"No valid Google Drive token at {token_path} and interactive OAuth is disabled."
+        )
+
+    flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), effective_scopes)
+    creds = flow.run_local_server(port=0)
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    token_path.write_text(creds.to_json(), encoding="utf-8")
+    return creds
+
+
+def build_drive_service(
+    drive_config: DriveConfig,
+    allow_interactive_oauth: bool = True,
+) -> Any:
+    """Build and return a Google Drive v3 API service object."""
+    creds = load_drive_credentials(
+        drive_config=drive_config,
+        allow_interactive_oauth=allow_interactive_oauth,
+    )
+    return build("drive", "v3", credentials=creds)
+
+
+def _escape_query_literal(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("'", "\\'")
+
+
+class GoogleDriveClient:
+    """High-level wrapper for ClipForge's Aclips/, Cclips/, and Pclips/ Drive folders."""
+
+    STAGE_ALIASES = {
+        "aclips": "aclips",
+        "cclips": "cclips",
+        "pclips": "pclips",
+    }
+
+    def __init__(self, service: Any, config: DriveConfig) -> None:
+        self.service = service
+        self.config = config
+        self._folder_cache: dict[str, str] = {}
+        if config.aclips_folder_id:
+            self._folder_cache["aclips"] = config.aclips_folder_id
+        if config.cclips_folder_id:
+            self._folder_cache["cclips"] = config.cclips_folder_id
+        if config.pclips_folder_id:
+            self._folder_cache["pclips"] = config.pclips_folder_id
+
+    @classmethod
+    def from_config(
+        cls,
+        config: DriveConfig,
+        allow_interactive_oauth: bool = True,
+    ) -> GoogleDriveClient:
+        service = build_drive_service(config, allow_interactive_oauth=allow_interactive_oauth)
+        return cls(service=service, config=config)
+
+    def _stage_folder_name(self, stage: str) -> str:
+        key = stage.strip().lower()
+        if key == "aclips":
+            return self.config.aclips_folder_name
+        if key == "cclips":
+            return self.config.cclips_folder_name
+        if key == "pclips":
+            return self.config.pclips_folder_name
+        raise ValueError(f"Unknown ClipForge Drive stage '{stage}'. Expected Aclips, Cclips, or Pclips.")
+
+    def ensure_folder(self, folder_name: str, parent_id: str | None = None) -> str:
+        """Find or create a folder by name in Drive and return its folder ID."""
+        escaped = _escape_query_literal(folder_name)
+        q_parts = [
+            f"mimeType = '{FOLDER_MIME_TYPE}'",
+            f"name = '{escaped}'",
+            "trashed = false",
+        ]
+        if parent_id:
+            q_parts.append(f"'{_escape_query_literal(parent_id)}' in parents")
+
+        resp = (
+            self.service.files()
+            .list(
+                q=" and ".join(q_parts),
+                fields="files(id, name)",
+                pageSize=10,
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        files = resp.get("files") or []
+        if files:
+            return str(files[0]["id"])
+
+        body: dict[str, Any] = {
+            "name": folder_name,
+            "mimeType": FOLDER_MIME_TYPE,
+        }
+        if parent_id:
+            body["parents"] = [parent_id]
+
+        created = (
+            self.service.files()
+            .create(body=body, fields="id, name", supportsAllDrives=True)
+            .execute()
+        )
+        folder_id = str(created["id"])
+        logger.info("Created Google Drive folder '%s' (%s).", folder_name, folder_id)
+        return folder_id
+
+    def resolve_folder_id(self, stage_or_id: str) -> str:
+        """Resolve 'Aclips'/'Cclips'/'Pclips' (case-insensitive) or pass through a folder ID."""
+        key = stage_or_id.strip().lower()
+        if key in self.STAGE_ALIASES:
+            if key not in self._folder_cache:
+                folder_name = self._stage_folder_name(key)
+                self._folder_cache[key] = self.ensure_folder(folder_name)
+            return self._folder_cache[key]
+        return stage_or_id.strip()
+
+    def ensure_stage_folders(self) -> dict[str, str]:
+        """Ensure Aclips/, Cclips/, and Pclips/ folders exist and return their IDs."""
+        return {
+            "Aclips": self.resolve_folder_id("Aclips"),
+            "Cclips": self.resolve_folder_id("Cclips"),
+            "Pclips": self.resolve_folder_id("Pclips"),
+        }
+
+    def list_files(
+        self,
+        folder: str,
+        name_contains: str | None = None,
+        mime_type: str | None = None,
+        order_by: str = "createdTime asc",
+        page_size: int = 100,
+    ) -> list[DriveFile]:
+        """List all non-trashed files inside a stage folder or Drive folder ID."""
+        folder_id = self.resolve_folder_id(folder)
+        q_parts = [f"'{_escape_query_literal(folder_id)}' in parents", "trashed = false"]
+        if name_contains:
+            q_parts.append(f"name contains '{_escape_query_literal(name_contains)}'")
+        if mime_type:
+            q_parts.append(f"mimeType = '{_escape_query_literal(mime_type)}'")
+
+        results: list[DriveFile] = []
+        page_token: str | None = None
+        while True:
+            resp = (
+                self.service.files()
+                .list(
+                    q=" and ".join(q_parts),
+                    fields=(
+                        "nextPageToken, "
+                        "files(id, name, mimeType, size, createdTime, modifiedTime, "
+                        "parents, appProperties, description)"
+                    ),
+                    orderBy=order_by,
+                    pageSize=page_size,
+                    pageToken=page_token,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute()
+            )
+            for item in resp.get("files") or []:
+                results.append(DriveFile.from_api(item))
+            page_token = resp.get("nextPageToken")
+            if not page_token:
+                break
+        return results
+
+    def find_file_in_folder(self, folder: str, filename: str) -> DriveFile | None:
+        """Find a single exact-name file in a Drive folder."""
+        folder_id = self.resolve_folder_id(folder)
+        q = (
+            f"'{_escape_query_literal(folder_id)}' in parents "
+            f"and name = '{_escape_query_literal(filename)}' and trashed = false"
+        )
+        resp = (
+            self.service.files()
+            .list(
+                q=q,
+                fields=(
+                    "files(id, name, mimeType, size, createdTime, modifiedTime, "
+                    "parents, appProperties, description)"
+                ),
+                pageSize=5,
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
+        )
+        items = resp.get("files") or []
+        return DriveFile.from_api(items[0]) if items else None
+
+    def upload_file(
+        self,
+        local_path: Path,
+        folder: str,
+        remote_name: str | None = None,
+        mimetype: str | None = None,
+        app_properties: dict[str, str] | None = None,
+        description: str | None = None,
+        overwrite: bool = True,
+    ) -> DriveFile:
+        """Upload a local file to a Drive stage folder (resumable upload)."""
+        local_path = Path(local_path)
+        if not local_path.is_file():
+            raise FileNotFoundError(f"Local file not found for Drive upload: {local_path}")
+
+        folder_id = self.resolve_folder_id(folder)
+        target_name = remote_name or local_path.name
+        guessed_mime, _ = mimetypes.guess_type(str(local_path))
+        resolved_mime = mimetype or guessed_mime or "application/octet-stream"
+
+        media = MediaFileUpload(
+            str(local_path),
+            mimetype=resolved_mime,
+            chunksize=DEFAULT_CHUNK_SIZE,
+            resumable=True,
+        )
+        try:
+            existing = self.find_file_in_folder(folder_id, target_name) if overwrite else None
+            metadata: dict[str, Any] = {"name": target_name}
+            if app_properties is not None:
+                metadata["appProperties"] = app_properties
+            if description is not None:
+                metadata["description"] = description
+
+            if existing is not None:
+                logger.info("Updating existing Drive file '%s' (%s)...", target_name, existing.id)
+                updated = (
+                    self.service.files()
+                    .update(
+                        fileId=existing.id,
+                        body=metadata,
+                        media_body=media,
+                        fields=(
+                            "id, name, mimeType, size, createdTime, modifiedTime, "
+                            "parents, appProperties, description"
+                        ),
+                        supportsAllDrives=True,
+                    )
+                    .execute()
+                )
+                return DriveFile.from_api(updated)
+
+            metadata["parents"] = [folder_id]
+            created = (
+                self.service.files()
+                .create(
+                    body=metadata,
+                    media_body=media,
+                    fields=(
+                        "id, name, mimeType, size, createdTime, modifiedTime, "
+                        "parents, appProperties, description"
+                    ),
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+            return DriveFile.from_api(created)
+        finally:
+            fd = getattr(media, "_fd", None)
+            if fd is not None and not fd.closed:
+                fd.close()
+
+    def upload_clip_with_metadata(
+        self,
+        clip: ExtractedClip,
+        folder: str = "Aclips",
+        overwrite: bool = True,
+    ) -> tuple[DriveFile, DriveFile]:
+        """Upload an extracted MP4 clip and its JSON metadata sidecar to Drive."""
+        app_props = clip_to_app_properties(clip)
+        video_file = self.upload_file(
+            local_path=clip.clip_path,
+            folder=folder,
+            mimetype="video/mp4",
+            app_properties=app_props,
+            description=f"{clip.channel_name} | {clip.hook_title} | score={clip.composite_score:.4f}",
+            overwrite=overwrite,
+        )
+        meta_file = self.upload_file(
+            local_path=clip.metadata_path,
+            folder=folder,
+            mimetype="application/json",
+            app_properties={"clip_id": app_props["clip_id"], "kind": "clip_metadata"},
+            overwrite=overwrite,
+        )
+        return video_file, meta_file
+
+    def download_file(self, file_id: str, destination_path: Path) -> Path:
+        """Download a Drive file by fileId into destination_path."""
+        destination_path = Path(destination_path)
+        destination_path.parent.mkdir(parents=True, exist_ok=True)
+        request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
+        with io.FileIO(str(destination_path), mode="wb") as fh:
+            downloader = MediaIoBaseDownload(fh, request, chunksize=DEFAULT_CHUNK_SIZE)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+        return destination_path
+
+    def read_json_file(self, file_id: str) -> dict[str, Any]:
+        """Download a small JSON file from Drive into memory and parse it."""
+        request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
+        buf = io.BytesIO()
+        downloader = MediaIoBaseDownload(buf, request, chunksize=DEFAULT_CHUNK_SIZE)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        return json.loads(buf.getvalue().decode("utf-8"))
+
+    def move_file(
+        self,
+        file_id: str,
+        target_folder: str,
+        remove_from_folder: str | None = None,
+    ) -> DriveFile:
+        """Move a Drive file from its current parent(s) into target_folder."""
+        target_id = self.resolve_folder_id(target_folder)
+        if remove_from_folder:
+            remove_parents = self.resolve_folder_id(remove_from_folder)
+        else:
+            meta = (
+                self.service.files()
+                .get(fileId=file_id, fields="parents", supportsAllDrives=True)
+                .execute()
+            )
+            remove_parents = ",".join(meta.get("parents") or [])
+
+        updated = (
+            self.service.files()
+            .update(
+                fileId=file_id,
+                addParents=target_id,
+                removeParents=remove_parents,
+                fields=(
+                    "id, name, mimeType, size, createdTime, modifiedTime, "
+                    "parents, appProperties, description"
+                ),
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        return DriveFile.from_api(updated)
+
+    def update_app_properties(self, file_id: str, app_properties: dict[str, str]) -> DriveFile:
+        """Update Drive appProperties on an existing file."""
+        updated = (
+            self.service.files()
+            .update(
+                fileId=file_id,
+                body={"appProperties": app_properties},
+                fields=(
+                    "id, name, mimeType, size, createdTime, modifiedTime, "
+                    "parents, appProperties, description"
+                ),
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        return DriveFile.from_api(updated)
+
+    def delete_file(self, file_id: str) -> None:
+        """Permanently delete a Drive file by fileId."""
+        self.service.files().delete(fileId=file_id, supportsAllDrives=True).execute()

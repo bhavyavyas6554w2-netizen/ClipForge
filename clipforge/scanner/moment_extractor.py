@@ -1,0 +1,914 @@
+"""Phase 2 Step 4: Hybrid best-moment detector and extractor.
+
+Combines:
+1. FFmpeg 16kHz mono audio extraction
+2. Librosa RMS + onset-strength audio energy peak detection
+3. faster-whisper speech-to-text with word-level timestamps
+4. OpenAI-compatible FreeLLMAPI viral-potential scoring (with heuristic fallback)
+5. FFmpeg sub-clip cutting + JSON sidecar metadata persistence
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import re
+import subprocess
+import tempfile
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+import librosa
+import numpy as np
+import requests
+from faster_whisper import WhisperModel
+
+from clipforge.config import FreeLLMConfig, MomentsConfig
+from clipforge.scanner.chunker import get_video_duration
+
+logger = logging.getLogger(__name__)
+
+TARGET_SAMPLE_RATE = 16000
+HOP_LENGTH = 512
+FRAME_LENGTH = 2048
+
+
+DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+
+
+@dataclass(frozen=True)
+class TranscriptWord:
+    """Single word with start/end timestamps from faster-whisper."""
+
+    word: str
+    start: float
+    end: float
+    probability: float
+
+
+DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+
+
+@dataclass(frozen=True)
+class TranscriptSegment:
+    """Transcribed speech segment containing word-level timestamps."""
+
+    start: float
+    end: float
+    text: str
+    words: list[TranscriptWord] = field(default_factory=list)
+
+
+DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+
+
+@dataclass(frozen=True)
+class EnergyPeak:
+    """Audio energy peak detected via librosa RMS + onset strength."""
+
+    peak_time: float
+    start: float
+    end: float
+    z_score: float
+    audio_score: float
+
+
+DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+
+
+@dataclass(frozen=True)
+class MomentCandidate:
+    """Candidate short-form clip window ready for LLM/heuristic scoring."""
+
+    candidate_id: str
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    audio_score: float
+    speech_score: float
+    transcript: str
+    words: list[TranscriptWord] = field(default_factory=list)
+    peak_time: float | None = None
+
+
+DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+
+
+@dataclass(frozen=True)
+class ScoredMoment:
+    """Candidate enriched with FreeLLMAPI or heuristic composite score."""
+
+    candidate: MomentCandidate
+    llm_score: float | None
+    composite_score: float
+    scoring_mode: str
+    hook_title: str
+    reason: str
+    tags: list[str] = field(default_factory=list)
+
+
+DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+
+
+@dataclass(frozen=True)
+class ExtractedClip:
+    """Cut raw short-form MP4 clip and its sidecar metadata."""
+
+    clip_id: str
+    clip_path: Path
+    metadata_path: Path
+    channel_name: str
+    channel_id: str
+    video_id: str
+    video_title: str
+    source_url: str
+    chunk_filename: str
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    audio_score: float
+    speech_score: float
+    llm_score: float | None
+    composite_score: float
+    scoring_mode: str
+    hook_title: str
+    reason: str
+    tags: list[str]
+    language: str
+    transcript: str
+    words: list[dict[str, Any]]
+    created_at: str
+
+
+def _slugify(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", value.strip()).strip("_")
+    return cleaned.lower() or "unknown"
+
+
+def _has_audio_stream(video_path: Path) -> bool:
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "stream=codec_type",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(video_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def extract_audio_wav(video_path: Path, wav_path: Path) -> bool:
+    """Extract 16kHz mono PCM WAV from video. Returns False if no audio stream exists."""
+    if not video_path.is_file():
+        raise FileNotFoundError(f"Video chunk not found: {video_path}")
+    if not _has_audio_stream(video_path):
+        logger.warning("Chunk %s has no audio stream; skipping.", video_path.name)
+        return False
+
+    wav_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        str(video_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        str(TARGET_SAMPLE_RATE),
+        "-c:a",
+        "pcm_s16le",
+        str(wav_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"ffmpeg audio extraction failed for {video_path} (exit {proc.returncode}): "
+            f"{proc.stderr.strip()}"
+        )
+    return wav_path.is_file() and wav_path.stat().st_size > 0
+
+
+def _compute_energy_curve(y: np.ndarray, sr: int) -> tuple[np.ndarray, np.ndarray]:
+    """Return (frame_times, combined_z_scores) from RMS energy and onset strength."""
+    if y.size == 0:
+        return np.array([], dtype=np.float32), np.array([], dtype=np.float32)
+
+    rms = librosa.feature.rms(
+        y=y,
+        frame_length=FRAME_LENGTH,
+        hop_length=HOP_LENGTH,
+    )[0]
+    onset = librosa.onset.onset_strength(y=y, sr=sr, hop_length=HOP_LENGTH)
+
+    min_len = min(len(rms), len(onset))
+    if min_len == 0:
+        return np.array([], dtype=np.float32), np.array([], dtype=np.float32)
+
+    rms = rms[:min_len].astype(np.float64)
+    onset = onset[:min_len].astype(np.float64)
+
+    smooth_frames = max(1, int(round(1.5 * sr / HOP_LENGTH)))
+    if smooth_frames > 1 and min_len >= smooth_frames:
+        kernel = np.ones(smooth_frames, dtype=np.float64) / float(smooth_frames)
+        rms = np.convolve(rms, kernel, mode="same")
+        onset = np.convolve(onset, kernel, mode="same")
+
+    def _zscore(arr: np.ndarray) -> np.ndarray:
+        std = float(np.std(arr))
+        if std < 1e-9:
+            return np.zeros_like(arr)
+        return (arr - float(np.mean(arr))) / std
+
+    combined_z = 0.65 * _zscore(rms) + 0.35 * _zscore(onset)
+    times = librosa.frames_to_time(np.arange(min_len), sr=sr, hop_length=HOP_LENGTH)
+    return times, combined_z
+
+
+def _z_to_audio_score(z_val: float) -> float:
+    return float(max(0.0, min(1.0, 1.0 / (1.0 + math.exp(-0.9 * (z_val - 0.5))))))
+
+
+def _clamp_window(
+    start: float,
+    end: float,
+    chunk_duration: float,
+    min_seconds: float,
+    max_seconds: float,
+) -> tuple[float, float] | None:
+    start = max(0.0, start)
+    end = min(chunk_duration, end)
+    if end - start > max_seconds:
+        center = 0.5 * (start + end)
+        start = max(0.0, center - 0.5 * max_seconds)
+        end = min(chunk_duration, start + max_seconds)
+
+    if end - start < min_seconds:
+        needed = min_seconds - (end - start)
+        expand_left = min(start, needed * 0.4)
+        start -= expand_left
+        needed -= expand_left
+        expand_right = min(chunk_duration - end, needed)
+        end += expand_right
+        needed -= expand_right
+        if needed > 0 and start > 0:
+            start = max(0.0, start - needed)
+
+    if end - start < min_seconds - 1e-3:
+        return None
+    return round(start, 3), round(end, 3)
+
+
+def detect_audio_energy_peaks(
+    wav_path: Path,
+    chunk_duration: float,
+    moments_cfg: MomentsConfig,
+) -> tuple[list[EnergyPeak], np.ndarray, np.ndarray]:
+    """Detect non-overlapping audio energy peaks using librosa RMS + onset strength."""
+    y, sr = librosa.load(str(wav_path), sr=TARGET_SAMPLE_RATE, mono=True)
+    times, combined_z = _compute_energy_curve(y, int(sr))
+    if times.size == 0:
+        return [], times, combined_z
+
+    working_z = combined_z.copy()
+    peaks: list[EnergyPeak] = []
+    pre_roll = 0.35 * moments_cfg.target_clip_seconds
+    post_roll = 0.65 * moments_cfg.target_clip_seconds
+
+    while True:
+        best_idx = int(np.argmax(working_z))
+        best_z = float(working_z[best_idx])
+        if not math.isfinite(best_z) or best_z < moments_cfg.energy_threshold_z:
+            break
+
+        peak_t = float(times[best_idx])
+        clamped = _clamp_window(
+            peak_t - pre_roll,
+            peak_t + post_roll,
+            chunk_duration=chunk_duration,
+            min_seconds=moments_cfg.min_clip_seconds,
+            max_seconds=moments_cfg.max_clip_seconds,
+        )
+        if clamped is None:
+            working_z[best_idx] = -np.inf
+            continue
+
+        win_start, win_end = clamped
+        peaks.append(
+            EnergyPeak(
+                peak_time=round(peak_t, 3),
+                start=win_start,
+                end=win_end,
+                z_score=round(best_z, 3),
+                audio_score=round(_z_to_audio_score(best_z), 4),
+            )
+        )
+
+        supp_start = max(0.0, win_start - moments_cfg.min_gap_seconds)
+        supp_end = min(chunk_duration, win_end + moments_cfg.min_gap_seconds)
+        mask = (times >= supp_start) & (times <= supp_end)
+        working_z[mask] = -np.inf
+
+    peaks.sort(key=lambda p: p.start)
+    return peaks, times, combined_z
+
+
+def _window_audio_score(
+    times: np.ndarray,
+    combined_z: np.ndarray,
+    start: float,
+    end: float,
+) -> float:
+    if times.size == 0:
+        return 0.35
+    mask = (times >= start) & (times <= end)
+    if not np.any(mask):
+        return 0.35
+    local_z = combined_z[mask]
+    p90 = float(np.percentile(local_z, 90))
+    return round(_z_to_audio_score(p90), 4)
+
+
+def transcribe_audio_with_words(
+    wav_path: Path,
+    moments_cfg: MomentsConfig,
+    whisper_model: Any | None = None,
+    audio_array: np.ndarray | None = None,
+) -> tuple[list[TranscriptSegment], str]:
+    """Transcribe WAV audio with faster-whisper and return word-timestamped segments."""
+    if audio_array is None:
+        loaded, _ = librosa.load(str(wav_path), sr=TARGET_SAMPLE_RATE, mono=True)
+        audio_input = loaded.astype(np.float32, copy=False)
+    else:
+        audio_input = audio_array.astype(np.float32, copy=False)
+
+    if audio_input.size == 0:
+        return [], "unknown"
+
+    model = whisper_model or WhisperModel(
+        moments_cfg.whisper_model,
+        device="cpu",
+        compute_type="int8",
+        cpu_threads=2,
+    )
+    segments_iter, info = model.transcribe(
+        audio_input,
+        language=moments_cfg.whisper_language,
+        beam_size=5,
+        word_timestamps=True,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+    )
+
+    segments: list[TranscriptSegment] = []
+    for seg in segments_iter:
+        words: list[TranscriptWord] = []
+        for w in getattr(seg, "words", None) or []:
+            text_w = str(getattr(w, "word", "")).strip()
+            if not text_w:
+                continue
+            words.append(
+                TranscriptWord(
+                    word=text_w,
+                    start=round(float(w.start), 3),
+                    end=round(float(w.end), 3),
+                    probability=round(float(getattr(w, "probability", 1.0)), 4),
+                )
+            )
+        seg_text = str(getattr(seg, "text", "")).strip()
+        if seg_text or words:
+            segments.append(
+                TranscriptSegment(
+                    start=round(float(seg.start), 3),
+                    end=round(float(seg.end), 3),
+                    text=seg_text,
+                    words=words,
+                )
+            )
+
+    lang = str(getattr(info, "language", None) or "unknown")
+    return segments, lang
+
+
+def _collect_words_in_window(
+    segments: list[TranscriptSegment],
+    start: float,
+    end: float,
+) -> tuple[str, list[TranscriptWord]]:
+    words_in_win: list[TranscriptWord] = []
+    seg_texts: list[str] = []
+    for seg in segments:
+        if seg.end < start or seg.start > end:
+            continue
+        if seg.words:
+            picked = [w for w in seg.words if w.end >= start and w.start <= end]
+            if picked:
+                words_in_win.extend(picked)
+        elif seg.text:
+            seg_texts.append(seg.text)
+
+    if words_in_win:
+        text = " ".join(w.word for w in words_in_win).strip()
+    else:
+        text = " ".join(seg_texts).strip()
+    return text, words_in_win
+
+
+def _snap_to_transcript_boundaries(
+    start: float,
+    end: float,
+    segments: list[TranscriptSegment],
+    chunk_duration: float,
+    moments_cfg: MomentsConfig,
+    snap_tolerance: float = 3.0,
+) -> tuple[float, float] | None:
+    new_start = start
+    new_end = end
+
+    if segments:
+        seg_starts = [s.start for s in segments]
+        seg_ends = [s.end for s in segments]
+        near_starts = [s for s in seg_starts if abs(s - start) <= snap_tolerance]
+        near_ends = [e for e in seg_ends if abs(e - end) <= snap_tolerance]
+        if near_starts:
+            new_start = min(near_starts, key=lambda s: abs(s - start))
+        if near_ends:
+            new_end = min(near_ends, key=lambda e: abs(e - end))
+        if new_end <= new_start:
+            new_start, new_end = start, end
+
+    return _clamp_window(
+        new_start,
+        new_end,
+        chunk_duration=chunk_duration,
+        min_seconds=moments_cfg.min_clip_seconds,
+        max_seconds=moments_cfg.max_clip_seconds,
+    )
+
+
+def _compute_speech_score(
+    transcript: str,
+    words: list[TranscriptWord],
+    duration_seconds: float,
+    target_seconds: float,
+) -> float:
+    if duration_seconds <= 0:
+        return 0.0
+    word_count = len(words) if words else len(transcript.split())
+    if word_count == 0:
+        return 0.1
+
+    words_per_sec = word_count / duration_seconds
+    density_score = min(1.0, words_per_sec / 2.6)
+    exclamations = transcript.count("!") + transcript.count("?")
+    hook_bonus = min(0.25, 0.06 * exclamations)
+    length_fit = max(0.0, 1.0 - abs(duration_seconds - target_seconds) / max(target_seconds, 1.0))
+    raw = 0.60 * density_score + 0.20 * length_fit + hook_bonus
+    return round(float(max(0.0, min(1.0, raw))), 4)
+
+
+def build_moment_candidates(
+    peaks: list[EnergyPeak],
+    segments: list[TranscriptSegment],
+    times: np.ndarray,
+    combined_z: np.ndarray,
+    chunk_duration: float,
+    moments_cfg: MomentsConfig,
+) -> list[MomentCandidate]:
+    """Merge audio energy peaks with speech-active windows and snap boundaries."""
+    raw_windows: list[tuple[float, float, float | None, float]] = [
+        (p.start, p.end, p.peak_time, p.audio_score) for p in peaks
+    ]
+
+    # Supplement with speech-dense windows in regions not covered by audio peaks
+    if segments:
+        step = max(moments_cfg.min_clip_seconds, moments_cfg.target_clip_seconds * 0.75)
+        cursor = 0.0
+        while cursor + moments_cfg.min_clip_seconds <= chunk_duration + 1e-3:
+            w_end = min(chunk_duration, cursor + moments_cfg.target_clip_seconds)
+            w_start = max(0.0, w_end - moments_cfg.target_clip_seconds)
+            overlaps_existing = any(
+                min(w_end, ex_end) - max(w_start, ex_start) > 0.35 * (w_end - w_start)
+                for ex_start, ex_end, _, _ in raw_windows
+            )
+            if not overlaps_existing:
+                text, words = _collect_words_in_window(segments, w_start, w_end)
+                word_cnt = len(words) if words else len(text.split())
+                if word_cnt >= 6:
+                    a_score = _window_audio_score(times, combined_z, w_start, w_end)
+                    raw_windows.append((w_start, w_end, None, a_score))
+            cursor += step
+
+    candidates: list[MomentCandidate] = []
+    for start, end, peak_t, a_score in raw_windows:
+        snapped = _snap_to_transcript_boundaries(
+            start,
+            end,
+            segments=segments,
+            chunk_duration=chunk_duration,
+            moments_cfg=moments_cfg,
+        )
+        if snapped is None:
+            continue
+        s_start, s_end = snapped
+        dur = round(s_end - s_start, 3)
+        transcript, words = _collect_words_in_window(segments, s_start, s_end)
+        speech_score = _compute_speech_score(
+            transcript=transcript,
+            words=words,
+            duration_seconds=dur,
+            target_seconds=moments_cfg.target_clip_seconds,
+        )
+        # Recompute audio score cleanly if window shifted
+        refined_a_score = max(a_score, _window_audio_score(times, combined_z, s_start, s_end))
+        candidates.append(
+            MomentCandidate(
+                candidate_id=f"cand_{len(candidates) + 1:03d}",
+                start_seconds=s_start,
+                end_seconds=s_end,
+                duration_seconds=dur,
+                audio_score=refined_a_score,
+                speech_score=speech_score,
+                transcript=transcript,
+                words=words,
+                peak_time=peak_t,
+            )
+        )
+
+    # Deduplicate overlapping candidates (keep higher preliminary score)
+    candidates.sort(key=lambda c: (0.55 * c.audio_score + 0.45 * c.speech_score), reverse=True)
+    kept: list[MomentCandidate] = []
+    for cand in candidates:
+        overlaps = False
+        for existing in kept:
+            inter = min(cand.end_seconds, existing.end_seconds) - max(
+                cand.start_seconds, existing.start_seconds
+            )
+            shorter = min(cand.duration_seconds, existing.duration_seconds)
+            if inter > 0 and shorter > 0 and (inter / shorter) > 0.45:
+                overlaps = True
+                break
+        if not overlaps:
+            kept.append(cand)
+
+    kept.sort(key=lambda c: c.start_seconds)
+    return [
+        MomentCandidate(
+            candidate_id=f"cand_{idx:03d}",
+            start_seconds=c.start_seconds,
+            end_seconds=c.end_seconds,
+            duration_seconds=c.duration_seconds,
+            audio_score=c.audio_score,
+            speech_score=c.speech_score,
+            transcript=c.transcript,
+            words=c.words,
+            peak_time=c.peak_time,
+        )
+        for idx, c in enumerate(kept, start=1)
+    ]
+
+
+def _build_chat_completions_url(base_url: str) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    return f"{cleaned}/chat/completions"
+
+
+def _extract_json_payload(content: str) -> dict[str, Any]:
+    text = content.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    try:
+        loaded = json.loads(text)
+        if isinstance(loaded, dict):
+            return loaded
+        if isinstance(loaded, list):
+            return {"scores": loaded}
+    except json.JSONDecodeError:
+        pass
+
+    match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+    if match:
+        loaded = json.loads(match.group(0))
+        if isinstance(loaded, dict):
+            return loaded
+    raise ValueError("LLM response did not contain a valid JSON object")
+
+
+def _heuristic_score_candidate(cand: MomentCandidate) -> ScoredMoment:
+    composite = round(0.55 * cand.audio_score + 0.45 * cand.speech_score, 4)
+    snippet = cand.transcript[:60].strip()
+    hook_title = snippet if snippet else f"High-energy moment ({cand.start_seconds:.0f}s)"
+    return ScoredMoment(
+        candidate=cand,
+        llm_score=None,
+        composite_score=composite,
+        scoring_mode="heuristic_fallback",
+        hook_title=hook_title,
+        reason=(
+            f"Audio energy={cand.audio_score:.2f}, speech_density={cand.speech_score:.2f}"
+        ),
+        tags=["audio_peak"] if cand.peak_time is not None else ["speech_highlight"],
+    )
+
+
+def score_candidates_with_freellm(
+    candidates: list[MomentCandidate],
+    freellm_cfg: FreeLLMConfig | None,
+    video_title: str = "",
+    channel_name: str = "",
+) -> list[ScoredMoment]:
+    """Score candidate windows via OpenAI-compatible FreeLLMAPI, with heuristic fallback."""
+    if not candidates:
+        return []
+
+    if freellm_cfg is None or not freellm_cfg.is_configured:
+        logger.info("FreeLLMAPI not configured; using heuristic audio+speech scoring fallback.")
+        return [_heuristic_score_candidate(c) for c in candidates]
+
+    url = _build_chat_completions_url(freellm_cfg.base_url or "")
+    candidate_summaries = [
+        {
+            "candidate_id": c.candidate_id,
+            "start_seconds": c.start_seconds,
+            "end_seconds": c.end_seconds,
+            "duration_seconds": c.duration_seconds,
+            "audio_score": c.audio_score,
+            "speech_score": c.speech_score,
+            "transcript": c.transcript[:1200],
+        }
+        for c in candidates
+    ]
+
+    system_prompt = (
+        "You are a viral short-form video editor (YouTube Shorts, Instagram Reels, TikTok). "
+        "Score each candidate clip window from 0.0 to 1.0 for standalone viral potential "
+        "(strong hook, emotional reaction, humor/shock/hype, clear payoff). "
+        "Return ONLY valid JSON of the form: "
+        '{"scores": [{"candidate_id": "cand_001", "score": 0.85, '
+        '"hook_title": "short catchy title", "reason": "1 sentence why", "tags": ["hype"]}]}'
+    )
+    user_payload = {
+        "channel_name": channel_name,
+        "video_title": video_title,
+        "candidates": candidate_summaries,
+    }
+
+    try:
+        resp = requests.post(
+            url,
+            headers={
+                "Authorization": f"Bearer {freellm_cfg.api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": freellm_cfg.model,
+                "temperature": 0.2,
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+                ],
+            },
+            timeout=max(DEFAULT_FREELM_TIMEOUT_SECONDS, int(freellm_cfg.timeout_seconds)),
+        )
+        resp.raise_for_status()
+        body = resp.json()
+        raw_content = body["choices"][0]["message"]["content"]
+        parsed = _extract_json_payload(raw_content)
+        by_id: dict[str, dict[str, Any]] = {}
+        for item in parsed.get("scores", []):
+            cid = str(item.get("candidate_id", "")).strip()
+            if cid:
+                by_id[cid] = item
+    except Exception as exc:
+        logger.warning("FreeLLMAPI scoring failed (%s); falling back to heuristic scoring.", exc)
+        return [_heuristic_score_candidate(c) for c in candidates]
+
+    scored: list[ScoredMoment] = []
+    for cand in candidates:
+        item = by_id.get(cand.candidate_id)
+        if not item:
+            scored.append(_heuristic_score_candidate(cand))
+            continue
+
+        raw_score = float(item.get("score", 0.0))
+        if raw_score > 1.0:
+            raw_score = raw_score / 10.0
+        llm_score = round(float(max(0.0, min(1.0, raw_score))), 4)
+        composite = round(0.35 * cand.audio_score + 0.15 * cand.speech_score + 0.50 * llm_score, 4)
+        hook_title = str(item.get("hook_title") or cand.transcript[:60] or cand.candidate_id).strip()
+        reason = str(item.get("reason") or "Scored by FreeLLMAPI").strip()
+        tags = [str(t) for t in (item.get("tags") or [])][:5]
+        scored.append(
+            ScoredMoment(
+                candidate=cand,
+                llm_score=llm_score,
+                composite_score=composite,
+                scoring_mode="hybrid_llm",
+                hook_title=hook_title,
+                reason=reason,
+                tags=tags,
+            )
+        )
+    return scored
+
+
+def cut_clip_ffmpeg(
+    source_video: Path,
+    output_path: Path,
+    start_seconds: float,
+    end_seconds: float,
+    reencode: bool = True,
+) -> Path:
+    """Cut [start_seconds, end_seconds] from source_video into output_path using FFmpeg."""
+    if end_seconds <= start_seconds:
+        raise ValueError(f"Invalid clip bounds: start={start_seconds}, end={end_seconds}")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        f"{start_seconds:.3f}",
+        "-to",
+        f"{end_seconds:.3f}",
+        "-i",
+        str(source_video),
+    ]
+    if reencode:
+        cmd.extend(
+            [
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "21",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "128k",
+                "-movflags",
+                "+faststart",
+            ]
+        )
+    else:
+        cmd.extend(["-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart"])
+    cmd.append(str(output_path))
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"ffmpeg sub-clip cut failed for {source_video} [{start_seconds:.2f}-{end_seconds:.2f}]: "
+            f"{proc.stderr.strip()}"
+        )
+    if not output_path.is_file() or output_path.stat().st_size == 0:
+        raise RuntimeError(f"ffmpeg produced empty clip at {output_path}")
+    return output_path
+
+
+def extract_best_moments(
+    chunk_path: Path,
+    moments_cfg: MomentsConfig,
+    freellm_cfg: FreeLLMConfig | None = None,
+    channel_name: str = "Local",
+    channel_id: str = "local",
+    video_id: str | None = None,
+    video_title: str = "",
+    source_url: str = "",
+    output_dir: Path | None = None,
+    whisper_model: Any | None = None,
+) -> list[ExtractedClip]:
+    """Run the full Phase 2 best-moment detection & extraction pipeline on one chunk."""
+    chunk_path = Path(chunk_path)
+    chunk_duration = get_video_duration(chunk_path)
+    resolved_video_id = video_id or chunk_path.stem
+    resolved_title = video_title or chunk_path.stem
+    dest_dir = (output_dir or moments_cfg.clips_dir) / _slugify(channel_name)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.TemporaryDirectory(prefix="clipforge_moment_") as tmp_dir:
+        wav_path = Path(tmp_dir) / f"{chunk_path.stem}.wav"
+        has_audio = extract_audio_wav(chunk_path, wav_path)
+        if not has_audio:
+            return []
+
+        peaks, times, combined_z = detect_audio_energy_peaks(
+            wav_path=wav_path,
+            chunk_duration=chunk_duration,
+            moments_cfg=moments_cfg,
+        )
+        segments, language = transcribe_audio_with_words(
+            wav_path=wav_path,
+            moments_cfg=moments_cfg,
+            whisper_model=whisper_model,
+        )
+
+    candidates = build_moment_candidates(
+        peaks=peaks,
+        segments=segments,
+        times=times,
+        combined_z=combined_z,
+        chunk_duration=chunk_duration,
+        moments_cfg=moments_cfg,
+    )
+    if not candidates:
+        logger.info("No candidate moments found in %s.", chunk_path.name)
+        return []
+
+    scored = score_candidates_with_freellm(
+        candidates=candidates,
+        freellm_cfg=freellm_cfg,
+        video_title=resolved_title,
+        channel_name=channel_name,
+    )
+
+    selected = [
+        item for item in scored if item.composite_score >= moments_cfg.min_score_threshold
+    ]
+    selected.sort(key=lambda item: item.candidate.start_seconds)
+    logger.info(
+        "Chunk %s: %d candidates scored, %d passed threshold %.2f.",
+        chunk_path.name,
+        len(scored),
+        len(selected),
+        moments_cfg.min_score_threshold,
+    )
+
+    extracted: list[ExtractedClip] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for idx, item in enumerate(selected, start=1):
+        cand = item.candidate
+        clip_id = f"{_slugify(channel_name)}_{_slugify(resolved_video_id)}_{_slugify(chunk_path.stem)}_m{idx:02d}"
+        clip_path = dest_dir / f"{clip_id}.mp4"
+        meta_path = dest_dir / f"{clip_id}.json"
+
+        cut_clip_ffmpeg(
+            source_video=chunk_path,
+            output_path=clip_path,
+            start_seconds=cand.start_seconds,
+            end_seconds=cand.end_seconds,
+            reencode=moments_cfg.reencode_clips,
+        )
+
+        # Shift word timestamps relative to the extracted clip start (0.0s) for Phase 3 subtitles
+        relative_words = [
+            {
+                "word": w.word,
+                "start": round(max(0.0, w.start - cand.start_seconds), 3),
+                "end": round(max(0.0, w.end - cand.start_seconds), 3),
+                "probability": w.probability,
+            }
+            for w in cand.words
+        ]
+
+        record = ExtractedClip(
+            clip_id=clip_id,
+            clip_path=clip_path,
+            metadata_path=meta_path,
+            channel_name=channel_name,
+            channel_id=channel_id,
+            video_id=resolved_video_id,
+            video_title=resolved_title,
+            source_url=source_url,
+            chunk_filename=chunk_path.name,
+            start_seconds=cand.start_seconds,
+            end_seconds=cand.end_seconds,
+            duration_seconds=cand.duration_seconds,
+            audio_score=cand.audio_score,
+            speech_score=cand.speech_score,
+            llm_score=item.llm_score,
+            composite_score=item.composite_score,
+            scoring_mode=item.scoring_mode,
+            hook_title=item.hook_title,
+            reason=item.reason,
+            tags=item.tags,
+            language=language,
+            transcript=cand.transcript,
+            words=relative_words,
+            created_at=now_iso,
+        )
+
+        payload = asdict(record)
+        payload["clip_path"] = str(clip_path)
+        payload["metadata_path"] = str(meta_path)
+        meta_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        extracted.append(record)
+
+    return extracted

@@ -1,0 +1,1026 @@
+"""Phase 4: Upload scheduler (5 AM edit, 7 AM upload, 10-min cadence, 6/day cap, 50/50 Pclips backlog)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import shutil
+import tempfile
+import time
+from dataclasses import asdict, dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone, tzinfo
+from pathlib import Path
+from typing import Any, Callable, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from clipforge.config import AppConfig, ScheduleConfig
+from clipforge.editor import edit_clip
+from clipforge.scanner import (
+    download_video,
+    extract_best_moments,
+    scan_channels_sequentially,
+    select_top_clips_from_drive,
+    select_top_clips_from_local,
+    split_into_chunks,
+)
+from clipforge.scheduler.alerts import (
+    AgedBacklogItem,
+    TelegramAlertResult,
+    find_aged_backlog_items,
+    format_backlog_alert_message,
+    parse_iso_datetime,
+    send_telegram_alert,
+)
+from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
+from clipforge.uploader import PlatformUploadResult, build_upload_metadata, upload_to_platforms
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class QueuedClip:
+    """Normalized edited clip waiting in Cclips/ (fresh) or Pclips/ (backlog)."""
+
+    clip_id: str
+    filename: str
+    source_folder: str  # "Cclips" or "Pclips"
+    created_at: datetime
+    queued_at: datetime | None = None
+    drive_video_file_id: str | None = None
+    drive_metadata_file_id: str | None = None
+    local_video_path: Path | None = None
+    local_metadata_path: Path | None = None
+    sidecar: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class ScheduledUploadItem:
+    """One slot in the daily upload plan."""
+
+    slot_index: int
+    scheduled_at: str
+    source_folder: str
+    clip: QueuedClip
+
+
+@dataclass(frozen=True)
+class DailyUploadPlan:
+    """Computed daily upload plan applying 6/day cap and 50/50 Cclips+Pclips split."""
+
+    plan_date: str
+    daily_cap: int
+    already_uploaded_today: int
+    remaining_cap: int
+    scheduled: list[ScheduledUploadItem]
+    overflow_to_pclips: list[QueuedClip]
+    aged_backlog: list[AgedBacklogItem]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_date": self.plan_date,
+            "daily_cap": self.daily_cap,
+            "already_uploaded_today": self.already_uploaded_today,
+            "remaining_cap": self.remaining_cap,
+            "scheduled_count": len(self.scheduled),
+            "scheduled": [
+                {
+                    "slot_index": s.slot_index,
+                    "scheduled_at": s.scheduled_at,
+                    "source_folder": s.source_folder,
+                    "clip_id": s.clip.clip_id,
+                    "filename": s.clip.filename,
+                }
+                for s in self.scheduled
+            ],
+            "overflow_to_pclips": [
+                {"clip_id": c.clip_id, "filename": c.filename} for c in self.overflow_to_pclips
+            ],
+            "aged_backlog": [a.to_dict() for a in self.aged_backlog],
+        }
+
+
+@dataclass(frozen=True)
+class SlotExecutionReport:
+    """Result of executing one scheduled upload slot."""
+
+    executed: bool
+    reason: str
+    plan_date: str
+    clip_id: str | None = None
+    source_folder: str | None = None
+    uploads_today_after: int = 0
+    platform_results: list[PlatformUploadResult] = field(default_factory=list)
+    overflow_moved_count: int = 0
+    alert_result: TelegramAlertResult | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "executed": self.executed,
+            "reason": self.reason,
+            "plan_date": self.plan_date,
+            "clip_id": self.clip_id,
+            "source_folder": self.source_folder,
+            "uploads_today_after": self.uploads_today_after,
+            "platform_results": [r.to_dict() for r in self.platform_results],
+            "overflow_moved_count": self.overflow_moved_count,
+            "alert_result": self.alert_result.to_dict() if self.alert_result else None,
+        }
+
+
+@dataclass(frozen=True)
+class DailyRunReport:
+    """Result of running a full daily upload schedule and backlog maintenance."""
+
+    plan: DailyUploadPlan
+    slot_reports: list[SlotExecutionReport]
+    overflow_moved_count: int
+    alert_result: TelegramAlertResult | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan": self.plan.to_dict(),
+            "slot_reports": [r.to_dict() for r in self.slot_reports],
+            "overflow_moved_count": self.overflow_moved_count,
+            "alert_result": self.alert_result.to_dict() if self.alert_result else None,
+        }
+
+
+class SchedulerState:
+    """JSON-persisted daily upload count & source split tracker."""
+
+    def __init__(self, state_file: Path) -> None:
+        self.state_file = Path(state_file)
+        self.data: dict[str, Any] = self._load()
+
+    def _load(self) -> dict[str, Any]:
+        if self.state_file.is_file():
+            try:
+                loaded = json.loads(self.state_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    loaded.setdefault("uploads_by_date", {})
+                    return loaded
+            except Exception as exc:
+                logger.warning("Could not load scheduler state %s: %s", self.state_file, exc)
+        return {"uploads_by_date": {}, "last_alert_date": None, "last_edit_run_date": None}
+
+    def save(self) -> None:
+        self.state_file.parent.mkdir(parents=True, exist_ok=True)
+        self.state_file.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+
+    def entries_for_date(self, day_str: str) -> list[dict[str, Any]]:
+        by_date = self.data.setdefault("uploads_by_date", {})
+        entries = by_date.get(day_str)
+        return list(entries) if isinstance(entries, list) else []
+
+    def counts_for_date(self, day_str: str) -> tuple[int, int, int]:
+        """Return (total, fresh_cclips_count, backlog_pclips_count) for day_str."""
+        entries = self.entries_for_date(day_str)
+        fresh = sum(1 for e in entries if str(e.get("source_folder")) == "Cclips")
+        backlog = sum(1 for e in entries if str(e.get("source_folder")) == "Pclips")
+        return len(entries), fresh, backlog
+
+    def uploaded_clip_ids(self, day_str: str | None = None) -> set[str]:
+        """Return clip_ids already recorded as uploaded (for day_str or all dates)."""
+        by_date = self.data.get("uploads_by_date") or {}
+        if day_str is not None:
+            return {str(e.get("clip_id")) for e in self.entries_for_date(day_str) if e.get("clip_id")}
+        ids: set[str] = set()
+        for entries in by_date.values():
+            if isinstance(entries, list):
+                for e in entries:
+                    if e.get("clip_id"):
+                        ids.add(str(e["clip_id"]))
+        return ids
+
+    def record_upload(
+        self,
+        day_str: str,
+        clip_id: str,
+        source_folder: str,
+        platforms: Sequence[str],
+        dry_run: bool,
+    ) -> None:
+        if dry_run:
+            return
+        by_date = self.data.setdefault("uploads_by_date", {})
+        day_list = by_date.setdefault(day_str, [])
+        day_list.append(
+            {
+                "clip_id": clip_id,
+                "source_folder": source_folder,
+                "platforms": list(platforms),
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
+        self.save()
+
+
+def get_timezone(tz_name: str) -> tzinfo:
+    """Resolve an IANA timezone name, falling back cleanly to UTC if tzdata is missing."""
+    clean = (tz_name or "UTC").strip()
+    if clean.upper() == "UTC":
+        return timezone.utc
+    try:
+        return ZoneInfo(clean)
+    except ZoneInfoNotFoundError:
+        logger.warning("Timezone '%s' not available on host; falling back to UTC.", clean)
+        return timezone.utc
+
+
+def parse_hhmm(hhmm: str) -> tuple[int, int]:
+    """Parse 'HH:MM' 24-hour string into (hour, minute)."""
+    parts = hhmm.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Expected HH:MM time string, got '{hhmm}'")
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError(f"Invalid HH:MM time values: '{hhmm}'")
+    return hour, minute
+
+
+def is_after_start_time(now_local: datetime, start_hhmm: str) -> bool:
+    """Return True if now_local's wall-clock time is >= start_hhmm."""
+    hour, minute = parse_hhmm(start_hhmm)
+    return (now_local.hour, now_local.minute) >= (hour, minute)
+
+
+def compute_upload_slots(
+    day: date,
+    tz: tzinfo,
+    upload_start_time: str = "07:00",
+    interval_minutes: int = 10,
+    count: int = 6,
+) -> list[datetime]:
+    """Compute upload slot timestamps starting at upload_start_time spaced by interval_minutes."""
+    hour, minute = parse_hhmm(upload_start_time)
+    start_dt = datetime(day.year, day.month, day.day, hour, minute, 0, tzinfo=tz)
+    return [start_dt + timedelta(minutes=interval_minutes * i) for i in range(count)]
+
+
+def _stem_base(name: str) -> str:
+    stem = Path(name).stem
+    return stem[:-7] if stem.endswith("_edited") else stem
+
+
+def _pair_sidecars(files: Sequence[DriveFile]) -> tuple[list[DriveFile], dict[str, DriveFile]]:
+    mp4s: list[DriveFile] = []
+    jsons: dict[str, DriveFile] = {}
+    for f in files:
+        if f.app_properties.get("upload_status") == "uploaded":
+            continue
+        lower = f.name.lower()
+        if lower.endswith(".mp4"):
+            mp4s.append(f)
+        elif lower.endswith(".json"):
+            jsons[Path(f.name).stem] = f
+            jsons[_stem_base(f.name)] = f
+    return mp4s, jsons
+
+
+def list_queued_clips_from_drive(
+    drive_client: GoogleDriveClient,
+    folder: str,
+) -> list[QueuedClip]:
+    """List pending edited MP4 clips and paired JSON metadata from Drive Cclips/ or Pclips/."""
+    files = drive_client.list_files(folder, order_by="createdTime asc")
+    mp4s, jsons = _pair_sidecars(files)
+    clips: list[QueuedClip] = []
+    for vf in mp4s:
+        stem = Path(vf.name).stem
+        base = _stem_base(vf.name)
+        meta_file = jsons.get(stem) or jsons.get(base)
+        sidecar: dict[str, Any] = {}
+        if meta_file is not None:
+            try:
+                sidecar = drive_client.read_json_file(meta_file.id)
+            except Exception as exc:
+                logger.warning("Failed reading Drive sidecar %s: %s", meta_file.name, exc)
+
+        clip_id = str(vf.app_properties.get("clip_id") or sidecar.get("clip_id") or base)
+        created_dt = (
+            parse_iso_datetime(sidecar.get("created_at"))
+            or parse_iso_datetime(vf.created_time)
+            or datetime.now(timezone.utc)
+        )
+        queued_dt = (
+            parse_iso_datetime(vf.app_properties.get("queued_at"))
+            or parse_iso_datetime(sidecar.get("queued_at"))
+            or (created_dt if folder.lower() == "pclips" else None)
+        )
+        clips.append(
+            QueuedClip(
+                clip_id=clip_id,
+                filename=vf.name,
+                source_folder=folder,
+                created_at=created_dt,
+                queued_at=queued_dt,
+                drive_video_file_id=vf.id,
+                drive_metadata_file_id=meta_file.id if meta_file else None,
+                sidecar=sidecar,
+            )
+        )
+    return clips
+
+
+def list_queued_clips_from_local(folder_dir: Path, source_folder: str) -> list[QueuedClip]:
+    """List pending edited MP4 clips and paired JSON metadata from a local directory."""
+    if not folder_dir.is_dir():
+        return []
+    clips: list[QueuedClip] = []
+    for mp4 in sorted(folder_dir.glob("*.mp4")):
+        meta = mp4.with_suffix(".json")
+        sidecar: dict[str, Any] = {}
+        if meta.is_file():
+            try:
+                loaded = json.loads(meta.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    sidecar = loaded
+            except Exception:
+                sidecar = {}
+        if sidecar.get("upload_status") == "uploaded":
+            continue
+
+        stat_mtime = datetime.fromtimestamp(mp4.stat().st_mtime, tz=timezone.utc)
+        created_dt = parse_iso_datetime(sidecar.get("created_at")) or stat_mtime
+        queued_dt = (
+            parse_iso_datetime(sidecar.get("queued_at"))
+            or (stat_mtime if source_folder.lower() == "pclips" else None)
+        )
+        clip_id = str(sidecar.get("clip_id") or _stem_base(mp4.name))
+        clips.append(
+            QueuedClip(
+                clip_id=clip_id,
+                filename=mp4.name,
+                source_folder=source_folder,
+                created_at=created_dt,
+                queued_at=queued_dt,
+                local_video_path=mp4,
+                local_metadata_path=meta if meta.is_file() else None,
+                sidecar=sidecar,
+            )
+        )
+    return clips
+
+
+def plan_daily_uploads(
+    cclips: Sequence[QueuedClip],
+    pclips: Sequence[QueuedClip],
+    schedule_cfg: ScheduleConfig,
+    fresh_uploaded_today: int = 0,
+    backlog_uploaded_today: int = 0,
+    now: datetime | None = None,
+) -> DailyUploadPlan:
+    """Build today's upload plan respecting 6/day cap, 50/50 Cclips/Pclips split, and 10-min cadence."""
+    tz = get_timezone(schedule_cfg.timezone)
+    now_local = (now.astimezone(tz) if now else datetime.now(tz))
+    day_str = now_local.date().isoformat()
+
+    daily_cap = max(0, int(schedule_cfg.daily_upload_cap))
+    already_today = fresh_uploaded_today + backlog_uploaded_today
+    remaining_cap = max(0, daily_cap - already_today)
+
+    sorted_cclips = sorted(cclips, key=lambda c: (c.created_at, c.filename))
+    sorted_pclips = sorted(pclips, key=lambda c: (c.queued_at or c.created_at, c.filename))
+
+    day_backlog_target = daily_cap // 2
+    day_fresh_target = daily_cap - day_backlog_target
+
+    need_backlog = min(len(sorted_pclips), max(0, day_backlog_target - backlog_uploaded_today), remaining_cap)
+    need_fresh = min(len(sorted_cclips), max(0, day_fresh_target - fresh_uploaded_today), remaining_cap - need_backlog)
+
+    chosen_fresh = list(sorted_cclips[:need_fresh])
+    chosen_backlog = list(sorted_pclips[:need_backlog])
+
+    # Fill any unused daily capacity if one pool has fewer items than its 50% share
+    leftover_cap = remaining_cap - (len(chosen_fresh) + len(chosen_backlog))
+    if leftover_cap > 0 and len(sorted_cclips) > len(chosen_fresh):
+        extra_fresh = sorted_cclips[len(chosen_fresh) : len(chosen_fresh) + leftover_cap]
+        chosen_fresh.extend(extra_fresh)
+        leftover_cap -= len(extra_fresh)
+    if leftover_cap > 0 and len(sorted_pclips) > len(chosen_backlog):
+        extra_backlog = sorted_pclips[len(chosen_backlog) : len(chosen_backlog) + leftover_cap]
+        chosen_backlog.extend(extra_backlog)
+
+    # Interleave fresh & backlog clips one at a time
+    ordered: list[QueuedClip] = []
+    i = j = 0
+    while i < len(chosen_fresh) or j < len(chosen_backlog):
+        if i < len(chosen_fresh):
+            ordered.append(chosen_fresh[i])
+            i += 1
+        if j < len(chosen_backlog):
+            ordered.append(chosen_backlog[j])
+            j += 1
+
+    all_slots = compute_upload_slots(
+        day=now_local.date(),
+        tz=tz,
+        upload_start_time=schedule_cfg.upload_start_time,
+        interval_minutes=schedule_cfg.upload_interval_minutes,
+        count=daily_cap,
+    )
+    start_slot_idx = already_today
+    scheduled: list[ScheduledUploadItem] = []
+    for offset, clip in enumerate(ordered):
+        slot_idx = start_slot_idx + offset
+        slot_dt = (
+            all_slots[slot_idx]
+            if slot_idx < len(all_slots)
+            else now_local + timedelta(minutes=schedule_cfg.upload_interval_minutes * offset)
+        )
+        scheduled.append(
+            ScheduledUploadItem(
+                slot_index=slot_idx,
+                scheduled_at=slot_dt.isoformat(),
+                source_folder=clip.source_folder,
+                clip=clip,
+            )
+        )
+
+    chosen_fresh_ids = {c.clip_id for c in chosen_fresh}
+    overflow = [c for c in sorted_cclips if c.clip_id not in chosen_fresh_ids]
+
+    aged = find_aged_backlog_items(
+        sorted_pclips,
+        max_age_days=schedule_cfg.backlog_alert_days,
+        now=now_local.astimezone(timezone.utc),
+    )
+
+    return DailyUploadPlan(
+        plan_date=day_str,
+        daily_cap=daily_cap,
+        already_uploaded_today=already_today,
+        remaining_cap=remaining_cap,
+        scheduled=scheduled,
+        overflow_to_pclips=overflow,
+        aged_backlog=aged,
+    )
+
+
+def move_overflow_clips_to_pclips(
+    overflow_clips: Sequence[QueuedClip],
+    drive_client: GoogleDriveClient | None = None,
+    local_pclips_dir: Path | None = None,
+    queued_at: datetime | None = None,
+    dry_run: bool = False,
+) -> int:
+    """Move excess Cclips beyond daily quota into Pclips/ and stamp queued_at."""
+    if not overflow_clips:
+        return 0
+    stamp = (queued_at or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat()
+    moved = 0
+
+    for clip in overflow_clips:
+        if dry_run:
+            logger.info("[DRY-RUN] Would move overflow clip %s from Cclips -> Pclips (queued_at=%s)", clip.clip_id, stamp)
+            moved += 1
+            continue
+
+        if drive_client is not None and clip.drive_video_file_id:
+            drive_client.move_file(clip.drive_video_file_id, "Pclips", remove_from_folder="Cclips")
+            drive_client.update_app_properties(
+                clip.drive_video_file_id,
+                {"stage": "pclips", "queued_at": stamp},
+            )
+            if clip.drive_metadata_file_id:
+                drive_client.move_file(clip.drive_metadata_file_id, "Pclips", remove_from_folder="Cclips")
+            moved += 1
+        elif clip.local_video_path and local_pclips_dir is not None:
+            local_pclips_dir.mkdir(parents=True, exist_ok=True)
+            dest_mp4 = local_pclips_dir / clip.local_video_path.name
+            shutil.move(str(clip.local_video_path), str(dest_mp4))
+            if clip.local_metadata_path and clip.local_metadata_path.is_file():
+                meta_payload = dict(clip.sidecar)
+                meta_payload["queued_at"] = stamp
+                dest_meta = local_pclips_dir / clip.local_metadata_path.name
+                dest_meta.write_text(json.dumps(meta_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+                clip.local_metadata_path.unlink(missing_ok=True)
+            moved += 1
+
+    return moved
+
+
+def _mark_clip_uploaded(
+    clip: QueuedClip,
+    drive_client: GoogleDriveClient | None,
+    local_uploaded_dir: Path | None,
+) -> None:
+    if drive_client is not None and clip.drive_video_file_id:
+        uploaded_folder_id = drive_client.ensure_folder("Uploaded")
+        drive_client.update_app_properties(
+            clip.drive_video_file_id,
+            {"upload_status": "uploaded", "uploaded_at": datetime.now(timezone.utc).isoformat()},
+        )
+        drive_client.move_file(
+            clip.drive_video_file_id,
+            uploaded_folder_id,
+            remove_from_folder=clip.source_folder,
+        )
+        if clip.drive_metadata_file_id:
+            drive_client.move_file(
+                clip.drive_metadata_file_id,
+                uploaded_folder_id,
+                remove_from_folder=clip.source_folder,
+            )
+    elif clip.local_video_path and local_uploaded_dir is not None:
+        local_uploaded_dir.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(clip.local_video_path), str(local_uploaded_dir / clip.local_video_path.name))
+        if clip.local_metadata_path and clip.local_metadata_path.is_file():
+            payload = dict(clip.sidecar)
+            payload["upload_status"] = "uploaded"
+            payload["uploaded_at"] = datetime.now(timezone.utc).isoformat()
+            dest_meta = local_uploaded_dir / clip.local_metadata_path.name
+            dest_meta.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            clip.local_metadata_path.unlink(missing_ok=True)
+
+
+def _upload_single_queued_clip(
+    clip: QueuedClip,
+    cfg: AppConfig,
+    drive_client: GoogleDriveClient | None,
+    platforms: Sequence[str],
+    dry_run: bool,
+    youtube_service: Any | None = None,
+    http_session: Any | None = None,
+) -> list[PlatformUploadResult]:
+    assert cfg.uploader is not None
+    if clip.local_video_path and clip.local_video_path.is_file():
+        meta = build_upload_metadata(
+            video_path=clip.local_video_path,
+            sidecar=clip.sidecar,
+            brand_name=cfg.brand_name,
+        )
+        return upload_to_platforms(
+            video_path=clip.local_video_path,
+            metadata=meta,
+            uploader_cfg=cfg.uploader,
+            platforms=platforms,
+            dry_run=dry_run,
+            youtube_service=youtube_service,
+            http_session=http_session,
+        )
+
+    if drive_client is not None and clip.drive_video_file_id:
+        with tempfile.TemporaryDirectory(prefix="clipforge_upload_") as tmp_dir_str:
+            local_mp4 = Path(tmp_dir_str) / clip.filename
+            drive_client.download_file(clip.drive_video_file_id, local_mp4)
+            meta = build_upload_metadata(
+                video_path=local_mp4,
+                sidecar=clip.sidecar,
+                brand_name=cfg.brand_name,
+            )
+            return upload_to_platforms(
+                video_path=local_mp4,
+                metadata=meta,
+                uploader_cfg=cfg.uploader,
+                platforms=platforms,
+                dry_run=dry_run,
+                youtube_service=youtube_service,
+                http_session=http_session,
+            )
+
+    raise FileNotFoundError(f"Clip {clip.clip_id} has neither local_video_path nor drive_video_file_id.")
+
+
+def _load_pools(
+    cfg: AppConfig,
+    source: str,
+    drive_client: GoogleDriveClient | None,
+    local_cclips_dir: Path | None,
+    local_pclips_dir: Path | None,
+) -> tuple[list[QueuedClip], list[QueuedClip], Path | None, Path | None, Path | None]:
+    base_cclips = local_cclips_dir or (cfg.editor.output_dir if cfg.editor else Path("temp/cclips"))
+    base_pclips = local_pclips_dir or (base_cclips.parent / "pclips")
+    base_uploaded = base_cclips.parent / "uploaded"
+
+    if source == "drive":
+        if drive_client is None:
+            assert cfg.drive is not None
+            drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+        cclips = list_queued_clips_from_drive(drive_client, "Cclips")
+        pclips = list_queued_clips_from_drive(drive_client, "Pclips")
+        return cclips, pclips, None, None, None
+
+    cclips = list_queued_clips_from_local(base_cclips, "Cclips")
+    pclips = list_queued_clips_from_local(base_pclips, "Pclips")
+    return cclips, pclips, base_cclips, base_pclips, base_uploaded
+
+
+def check_backlog_and_alert(
+    cfg: AppConfig,
+    source: str = "drive",
+    drive_client: GoogleDriveClient | None = None,
+    local_pclips_dir: Path | None = None,
+    now: datetime | None = None,
+    dry_run: bool = False,
+    http_session: Any | None = None,
+) -> tuple[list[AgedBacklogItem], TelegramAlertResult | None]:
+    """Check Pclips/ for clips aged >= backlog_alert_days and send Telegram alert if needed."""
+    assert cfg.schedule is not None
+    _, pclips, _, _, _ = _load_pools(
+        cfg=cfg,
+        source=source,
+        drive_client=drive_client,
+        local_cclips_dir=None,
+        local_pclips_dir=local_pclips_dir,
+    )
+    aged = find_aged_backlog_items(
+        pclips,
+        max_age_days=cfg.schedule.backlog_alert_days,
+        now=now,
+    )
+    if not aged:
+        return [], None
+
+    msg = format_backlog_alert_message(
+        aged,
+        max_age_days=cfg.schedule.backlog_alert_days,
+        brand_name=cfg.brand_name,
+    )
+    alert_res = send_telegram_alert(
+        telegram_cfg=cfg.telegram,
+        message=msg,
+        aged_count=len(aged),
+        session=http_session,
+        dry_run=dry_run,
+    )
+    return aged, alert_res
+
+
+def run_next_upload_slot(
+    cfg: AppConfig,
+    source: str = "drive",
+    drive_client: GoogleDriveClient | None = None,
+    local_cclips_dir: Path | None = None,
+    local_pclips_dir: Path | None = None,
+    platforms: Sequence[str] | None = None,
+    now: datetime | None = None,
+    force_window: bool = False,
+    dry_run: bool = True,
+    youtube_service: Any | None = None,
+    http_session: Any | None = None,
+) -> SlotExecutionReport:
+    """Execute the single next 10-minute upload slot (ideal for cron / GitHub Actions)."""
+    assert cfg.schedule is not None
+    tz = get_timezone(cfg.schedule.timezone)
+    now_local = now.astimezone(tz) if now else datetime.now(tz)
+    day_str = now_local.date().isoformat()
+
+    if not force_window and not is_after_start_time(now_local, cfg.schedule.upload_start_time):
+        return SlotExecutionReport(
+            executed=False,
+            reason=f"Before upload window start ({cfg.schedule.upload_start_time} {cfg.schedule.timezone}).",
+            plan_date=day_str,
+        )
+
+    state = SchedulerState(cfg.schedule.state_file)
+    total_today, fresh_today, backlog_today = state.counts_for_date(day_str)
+    if total_today >= cfg.schedule.daily_upload_cap:
+        return SlotExecutionReport(
+            executed=False,
+            reason=f"Daily upload cap reached ({total_today}/{cfg.schedule.daily_upload_cap}).",
+            plan_date=day_str,
+            uploads_today_after=total_today,
+        )
+
+    if source == "drive" and drive_client is None:
+        assert cfg.drive is not None
+        drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+
+    cclips, pclips, _, pclips_dir, uploaded_dir = _load_pools(
+        cfg=cfg,
+        source=source,
+        drive_client=drive_client,
+        local_cclips_dir=local_cclips_dir,
+        local_pclips_dir=local_pclips_dir,
+    )
+    plan = plan_daily_uploads(
+        cclips=cclips,
+        pclips=pclips,
+        schedule_cfg=cfg.schedule,
+        fresh_uploaded_today=fresh_today,
+        backlog_uploaded_today=backlog_today,
+        now=now_local,
+    )
+
+    if not plan.scheduled:
+        return SlotExecutionReport(
+            executed=False,
+            reason="No clips available in Cclips/ or Pclips/.",
+            plan_date=day_str,
+            uploads_today_after=total_today,
+        )
+
+    next_item = plan.scheduled[0]
+    target_platforms = tuple(platforms or cfg.schedule.platforms)
+    platform_results = _upload_single_queued_clip(
+        clip=next_item.clip,
+        cfg=cfg,
+        drive_client=drive_client,
+        platforms=target_platforms,
+        dry_run=dry_run,
+        youtube_service=youtube_service,
+        http_session=http_session,
+    )
+
+    any_success = any(r.success for r in platform_results)
+    if any_success and not dry_run:
+        _mark_clip_uploaded(next_item.clip, drive_client=drive_client, local_uploaded_dir=uploaded_dir)
+        state.record_upload(
+            day_str=day_str,
+            clip_id=next_item.clip.clip_id,
+            source_folder=next_item.source_folder,
+            platforms=target_platforms,
+            dry_run=dry_run,
+        )
+
+    uploads_after = total_today + (1 if (any_success and not dry_run) else 0)
+    overflow_moved = 0
+    if plan.overflow_to_pclips and (uploads_after >= cfg.schedule.daily_upload_cap or len(plan.scheduled) == 1):
+        overflow_moved = move_overflow_clips_to_pclips(
+            overflow_clips=plan.overflow_to_pclips,
+            drive_client=drive_client if source == "drive" else None,
+            local_pclips_dir=pclips_dir,
+            queued_at=now_local.astimezone(timezone.utc),
+            dry_run=dry_run,
+        )
+
+    alert_res: TelegramAlertResult | None = None
+    if plan.aged_backlog:
+        msg = format_backlog_alert_message(
+            plan.aged_backlog,
+            max_age_days=cfg.schedule.backlog_alert_days,
+            brand_name=cfg.brand_name,
+        )
+        alert_res = send_telegram_alert(
+            telegram_cfg=cfg.telegram,
+            message=msg,
+            aged_count=len(plan.aged_backlog),
+            session=http_session,
+            dry_run=dry_run,
+        )
+
+    return SlotExecutionReport(
+        executed=True,
+        reason="dry_run" if dry_run else ("uploaded" if any_success else "all_platforms_failed"),
+        plan_date=day_str,
+        clip_id=next_item.clip.clip_id,
+        source_folder=next_item.source_folder,
+        uploads_today_after=uploads_after,
+        platform_results=platform_results,
+        overflow_moved_count=overflow_moved,
+        alert_result=alert_res,
+    )
+
+
+def run_daily_upload_batch(
+    cfg: AppConfig,
+    source: str = "drive",
+    drive_client: GoogleDriveClient | None = None,
+    local_cclips_dir: Path | None = None,
+    local_pclips_dir: Path | None = None,
+    platforms: Sequence[str] | None = None,
+    now: datetime | None = None,
+    force_window: bool = False,
+    wait_cadence: bool = False,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    dry_run: bool = True,
+    youtube_service: Any | None = None,
+    http_session: Any | None = None,
+) -> DailyRunReport:
+    """Execute today's full 6-clip upload batch (10-min cadence) + Pclips overflow + 7-day alert."""
+    assert cfg.schedule is not None
+    tz = get_timezone(cfg.schedule.timezone)
+    now_local = now.astimezone(tz) if now else datetime.now(tz)
+    day_str = now_local.date().isoformat()
+
+    if not force_window and not is_after_start_time(now_local, cfg.schedule.upload_start_time):
+        empty_plan = DailyUploadPlan(
+            plan_date=day_str,
+            daily_cap=cfg.schedule.daily_upload_cap,
+            already_uploaded_today=0,
+            remaining_cap=cfg.schedule.daily_upload_cap,
+            scheduled=[],
+            overflow_to_pclips=[],
+            aged_backlog=[],
+        )
+        return DailyRunReport(
+            plan=empty_plan,
+            slot_reports=[],
+            overflow_moved_count=0,
+            alert_result=None,
+        )
+
+    if source == "drive" and drive_client is None:
+        assert cfg.drive is not None
+        drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+
+    state = SchedulerState(cfg.schedule.state_file)
+    total_today, fresh_today, backlog_today = state.counts_for_date(day_str)
+
+    cclips, pclips, _, pclips_dir, uploaded_dir = _load_pools(
+        cfg=cfg,
+        source=source,
+        drive_client=drive_client,
+        local_cclips_dir=local_cclips_dir,
+        local_pclips_dir=local_pclips_dir,
+    )
+    plan = plan_daily_uploads(
+        cclips=cclips,
+        pclips=pclips,
+        schedule_cfg=cfg.schedule,
+        fresh_uploaded_today=fresh_today,
+        backlog_uploaded_today=backlog_today,
+        now=now_local,
+    )
+
+    target_platforms = tuple(platforms or cfg.schedule.platforms)
+    slot_reports: list[SlotExecutionReport] = []
+
+    for idx, item in enumerate(plan.scheduled):
+        if idx > 0 and wait_cadence and cfg.schedule.upload_interval_minutes > 0:
+            sleep_fn(cfg.schedule.upload_interval_minutes * 60.0)
+
+        platform_results = _upload_single_queued_clip(
+            clip=item.clip,
+            cfg=cfg,
+            drive_client=drive_client,
+            platforms=target_platforms,
+            dry_run=dry_run,
+            youtube_service=youtube_service,
+            http_session=http_session,
+        )
+        any_success = any(r.success for r in platform_results)
+        if any_success and not dry_run:
+            _mark_clip_uploaded(item.clip, drive_client=drive_client, local_uploaded_dir=uploaded_dir)
+            state.record_upload(
+                day_str=day_str,
+                clip_id=item.clip.clip_id,
+                source_folder=item.source_folder,
+                platforms=target_platforms,
+                dry_run=dry_run,
+            )
+        total_now = total_today + idx + 1 if (any_success or dry_run) else total_today + idx
+        slot_reports.append(
+            SlotExecutionReport(
+                executed=True,
+                reason="dry_run" if dry_run else ("uploaded" if any_success else "all_platforms_failed"),
+                plan_date=day_str,
+                clip_id=item.clip.clip_id,
+                source_folder=item.source_folder,
+                uploads_today_after=total_now,
+                platform_results=platform_results,
+            )
+        )
+
+    overflow_moved = move_overflow_clips_to_pclips(
+        overflow_clips=plan.overflow_to_pclips,
+        drive_client=drive_client if source == "drive" else None,
+        local_pclips_dir=pclips_dir,
+        queued_at=now_local.astimezone(timezone.utc),
+        dry_run=dry_run,
+    )
+
+    alert_res: TelegramAlertResult | None = None
+    if plan.aged_backlog:
+        msg = format_backlog_alert_message(
+            plan.aged_backlog,
+            max_age_days=cfg.schedule.backlog_alert_days,
+            brand_name=cfg.brand_name,
+        )
+        alert_res = send_telegram_alert(
+            telegram_cfg=cfg.telegram,
+            message=msg,
+            aged_count=len(plan.aged_backlog),
+            session=http_session,
+            dry_run=dry_run,
+        )
+
+    return DailyRunReport(
+        plan=plan,
+        slot_reports=slot_reports,
+        overflow_moved_count=overflow_moved,
+        alert_result=alert_res,
+    )
+
+
+def run_edit_window(
+    cfg: AppConfig,
+    now: datetime | None = None,
+    force_window: bool = False,
+    upload_drive: bool = True,
+    dry_run: bool = False,
+    drive_client: GoogleDriveClient | None = None,
+) -> dict[str, Any]:
+    """Run the 5:00 AM daily pipeline: scan -> download/chunk -> moments -> Top-6 -> edit -> Cclips/."""
+    assert cfg.schedule is not None and cfg.moments is not None and cfg.drive is not None and cfg.editor is not None
+    tz = get_timezone(cfg.schedule.timezone)
+    now_local = now.astimezone(tz) if now else datetime.now(tz)
+
+    if not force_window and not is_after_start_time(now_local, cfg.schedule.edit_start_time):
+        return {
+            "executed": False,
+            "reason": f"Before edit window start ({cfg.schedule.edit_start_time} {cfg.schedule.timezone}).",
+            "date": now_local.date().isoformat(),
+        }
+
+    videos = scan_channels_sequentially(
+        channels=cfg.channels,
+        scanner_config=cfg.scanner,
+        cookies_file=cfg.download.cookies_file,
+    )
+    if dry_run:
+        return {
+            "executed": True,
+            "dry_run": True,
+            "date": now_local.date().isoformat(),
+            "videos_found": len(videos),
+            "videos": [{"channel": v.channel_name, "video_id": v.video_id, "title": v.title} for v in videos],
+        }
+
+    client = drive_client or (
+        GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False) if upload_drive else None
+    )
+
+    extracted_clips = []
+    for video in videos:
+        local_video = download_video(
+            url=video.url,
+            download_config=cfg.download,
+            channel_id=video.channel_id,
+        )
+        chunk_res = split_into_chunks(
+            video_path=local_video,
+            chunks_dir=cfg.download.chunks_dir,
+            chunk_duration_seconds=cfg.download.chunk_duration_seconds,
+        )
+        for chunk in chunk_res.chunks:
+            clips = extract_best_moments(
+                chunk_path=chunk,
+                moments_cfg=cfg.moments,
+                freellm_cfg=cfg.freellm,
+                channel_name=video.channel_name,
+                channel_id=video.channel_id,
+                video_id=video.video_id,
+                video_title=video.title,
+                source_url=video.url,
+            )
+            extracted_clips.extend(clips)
+            if upload_drive and client is not None:
+                for c in clips:
+                    client.upload_clip_with_metadata(c, folder="Aclips")
+
+    if upload_drive and client is not None:
+        selection = select_top_clips_from_drive(
+            drive_client=client,
+            top_k=cfg.drive.top_k,
+            target_clip_seconds=cfg.moments.target_clip_seconds,
+            tag_selected_on_drive=True,
+        )
+    else:
+        selection = select_top_clips_from_local(
+            clips_dir=cfg.moments.clips_dir,
+            top_k=cfg.drive.top_k,
+            target_clip_seconds=cfg.moments.target_clip_seconds,
+        )
+
+    edited_ids: list[str] = []
+    for ranked in selection.selected:
+        clip_rec = ranked.clip
+        if upload_drive and client is not None and clip_rec.drive_file_id:
+            with tempfile.TemporaryDirectory(prefix="clipforge_editwin_") as tmp_dir_str:
+                tmp_dir = Path(tmp_dir_str)
+                raw_mp4 = tmp_dir / clip_rec.filename
+                client.download_file(clip_rec.drive_file_id, raw_mp4)
+                raw_meta: Path | None = None
+                if clip_rec.metadata_file_id:
+                    raw_meta = tmp_dir / f"{raw_mp4.stem}.json"
+                    client.download_file(clip_rec.metadata_file_id, raw_meta)
+                edited = edit_clip(
+                    clip_path=raw_mp4,
+                    editor_cfg=cfg.editor,
+                    metadata_path=raw_meta,
+                    drive_client=client,
+                    upload_to_drive=True,
+                )
+        else:
+            local_mp4 = cfg.moments.clips_dir / clip_rec.filename
+            if not local_mp4.is_file():
+                continue
+            edited = edit_clip(
+                clip_path=local_mp4,
+                editor_cfg=cfg.editor,
+                drive_client=client,
+                upload_to_drive=upload_drive and client is not None,
+            )
+        edited_ids.append(edited.clip_id)
+
+    return {
+        "executed": True,
+        "dry_run": False,
+        "date": now_local.date().isoformat(),
+        "videos_found": len(videos),
+        "raw_clips_extracted": len(extracted_clips),
+        "top_selected": len(selection.selected),
+        "edited_clip_ids": edited_ids,
+    }

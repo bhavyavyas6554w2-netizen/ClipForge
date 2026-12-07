@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clipforge"
+version = "0.1.0"
+description = "Automated YouTube clipping, editing, and multi-platform upload pipeline"
+requires-python = ">=3.12"
+dependencies = [
+    "yt-dlp>=2024.10.0",
+    "python-dotenv>=1.0.1",
+    "requests>=2.32.3",
+    "faster-whisper>=1.1.0",
+    "librosa>=0.10.2",
+    "google-api-python-client>=2.150.0",
+    "google-auth-httplib2>=0.2.0",
+    "google-auth-oauthlib>=1.2.1",
+    "mediapipe>=0.10.14",
+    "opencv-python>=4.10.0",
+    "Pillow>=10.0.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["clipforge*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

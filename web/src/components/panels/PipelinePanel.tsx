@@ -1,0 +1,304 @@
+import type { ClipForgeConfig } from '../../types/config';
+import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+
+interface PipelinePanelProps {
+  config: ClipForgeConfig;
+  onChange: (updater: (prev: ClipForgeConfig) => ClipForgeConfig) => void;
+}
+
+export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
+  const { download, moments, drive } = config;
+
+  const updateDownload = (patch: Partial<typeof download>) => {
+    onChange((prev) => ({ ...prev, download: { ...prev.download, ...patch } }));
+  };
+
+  const updateMoments = (patch: Partial<typeof moments>) => {
+    onChange((prev) => ({ ...prev, moments: { ...prev.moments, ...patch } }));
+  };
+
+  const updateDrive = (patch: Partial<typeof drive>) => {
+    onChange((prev) => ({ ...prev, drive: { ...prev.drive, ...patch } }));
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Best Moments & Whisper + FreeLLM */}
+      <StudioCard
+        title="Best-Moment Extraction & AI Scoring"
+        description="librosa audio energy peaks + faster-whisper (CPU int8) + OpenAI-compatible FreeLLMAPI ranking."
+        badge={`${moments.min_clip_seconds}s–${moments.max_clip_seconds}s`}
+      >
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <SliderField
+              id="moments-min-sec"
+              label="Min Clip Length"
+              value={moments.min_clip_seconds}
+              min={5}
+              max={60}
+              step={1}
+              unit="s"
+              onChange={(min_clip_seconds) => updateMoments({ min_clip_seconds })}
+            />
+            <SliderField
+              id="moments-max-sec"
+              label="Max Clip Length"
+              value={moments.max_clip_seconds}
+              min={15}
+              max={120}
+              step={1}
+              unit="s"
+              onChange={(max_clip_seconds) => updateMoments({ max_clip_seconds })}
+            />
+            <SliderField
+              id="moments-target-sec"
+              label="Target Clip Length"
+              value={moments.target_clip_seconds}
+              min={15}
+              max={90}
+              step={1}
+              unit="s"
+              onChange={(target_clip_seconds) => updateMoments({ target_clip_seconds })}
+            />
+            <SliderField
+              id="moments-min-gap"
+              label="Minimum Peak Gap"
+              value={moments.min_gap_seconds}
+              min={5}
+              max={60}
+              step={1}
+              unit="s"
+              onChange={(min_gap_seconds) => updateMoments({ min_gap_seconds })}
+            />
+            <SliderField
+              id="moments-energy-z"
+              label="Energy Threshold (Z-Score)"
+              value={moments.energy_threshold_z}
+              min={0.2}
+              max={3.0}
+              step={0.1}
+              displayValue={moments.energy_threshold_z.toFixed(1)}
+              onChange={(energy_threshold_z) => updateMoments({ energy_threshold_z })}
+            />
+            <SliderField
+              id="moments-score-threshold"
+              label="Min Composite Score"
+              value={moments.min_score_threshold}
+              min={0.1}
+              max={0.95}
+              step={0.05}
+              displayValue={moments.min_score_threshold.toFixed(2)}
+              onChange={(min_score_threshold) => updateMoments({ min_score_threshold })}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <FieldLabel htmlFor="moments-clips-dir">Stage 1 Clips Dir</FieldLabel>
+              <input
+                id="moments-clips-dir"
+                type="text"
+                value={moments.clips_dir}
+                onChange={(e) => updateMoments({ clips_dir: e.target.value })}
+                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="moments-whisper-model">Whisper Model</FieldLabel>
+              <select
+                id="moments-whisper-model"
+                value={moments.whisper_model}
+                onChange={(e) => updateMoments({ whisper_model: e.target.value })}
+                className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+              >
+                {['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="moments-freellm-model">FreeLLM Model</FieldLabel>
+              <input
+                id="moments-freellm-model"
+                type="text"
+                value={moments.freellm_model}
+                onChange={(e) => updateMoments({ freellm_model: e.target.value })}
+                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="moments-whisper-lang">Whisper Language (blank = auto)</FieldLabel>
+              <input
+                id="moments-whisper-lang"
+                type="text"
+                value={moments.whisper_language ?? ''}
+                placeholder="auto"
+                onChange={(e) =>
+                  updateMoments({
+                    whisper_language: e.target.value.trim() === '' ? null : e.target.value.trim(),
+                  })
+                }
+                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="moments-cpu-threads">Whisper CPU Threads</FieldLabel>
+              <input
+                id="moments-cpu-threads"
+                type="number"
+                min={1}
+                max={16}
+                value={moments.whisper_cpu_threads}
+                onChange={(e) => updateMoments({ whisper_cpu_threads: Number(e.target.value) })}
+                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="moments-freellm-timeout">FreeLLM Timeout (s)</FieldLabel>
+              <input
+                id="moments-freellm-timeout"
+                type="number"
+                min={30}
+                max={300}
+                value={moments.freellm_timeout_seconds}
+                onChange={(e) =>
+                  updateMoments({ freellm_timeout_seconds: Number(e.target.value) })
+                }
+                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              />
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-border/70 bg-muted/25 px-4 py-3">
+            <ToggleSwitch
+              id="moments-reencode"
+              checked={moments.reencode_clips}
+              onChange={(reencode_clips) => updateMoments({ reencode_clips })}
+              label="Frame-Accurate Clip Re-Encode"
+              description="Re-encode extracted Stage 1 Aclips/ cleanly at keyframe boundaries."
+            />
+          </div>
+        </div>
+      </StudioCard>
+
+      {/* Downloader & 1-Hour Chunker */}
+      <StudioCard
+        title="yt-dlp Downloader & 1-Hour Chunker"
+        description="Controls download paths, H.264/MP4 stream sorting, Node.js runtime, cookies.txt, and FFmpeg chunk duration."
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <FieldLabel htmlFor="dl-output-dir">Downloads Dir</FieldLabel>
+            <input
+              id="dl-output-dir"
+              type="text"
+              value={download.output_dir}
+              onChange={(e) => updateDownload({ output_dir: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="dl-chunks-dir">Chunks Dir</FieldLabel>
+            <input
+              id="dl-chunks-dir"
+              type="text"
+              value={download.chunks_dir}
+              onChange={(e) => updateDownload({ chunks_dir: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="dl-cookies-file">Cookies File Path</FieldLabel>
+            <input
+              id="dl-cookies-file"
+              type="text"
+              value={download.cookies_file}
+              onChange={(e) => updateDownload({ cookies_file: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="dl-chunk-secs" hint="3600 = 1 hour">
+              Chunk Duration (seconds)
+            </FieldLabel>
+            <input
+              id="dl-chunk-secs"
+              type="number"
+              min={60}
+              max={14400}
+              step={60}
+              value={download.chunk_duration_seconds}
+              onChange={(e) => updateDownload({ chunk_duration_seconds: Number(e.target.value) })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <FieldLabel htmlFor="dl-format-spec">yt-dlp Format Spec</FieldLabel>
+            <input
+              id="dl-format-spec"
+              type="text"
+              value={download.format_spec}
+              onChange={(e) => updateDownload({ format_spec: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-primary"
+            />
+          </div>
+        </div>
+      </StudioCard>
+
+      {/* Google Drive Stage Folders */}
+      <StudioCard
+        title="Google Drive Stage Folders & Top-K Selector"
+        description="Stage folder names on Google Drive and cross-channel Top-K ranking count."
+        badge={`Top-${drive.top_k}`}
+      >
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <FieldLabel htmlFor="drive-aclips">Stage 1 Folder</FieldLabel>
+            <input
+              id="drive-aclips"
+              type="text"
+              value={drive.aclips_folder_name}
+              onChange={(e) => updateDrive({ aclips_folder_name: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="drive-cclips">Stage 2 Folder</FieldLabel>
+            <input
+              id="drive-cclips"
+              type="text"
+              value={drive.cclips_folder_name}
+              onChange={(e) => updateDrive({ cclips_folder_name: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="drive-pclips">Backlog Folder</FieldLabel>
+            <input
+              id="drive-pclips"
+              type="text"
+              value={drive.pclips_folder_name}
+              onChange={(e) => updateDrive({ pclips_folder_name: e.target.value })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+          <div>
+            <FieldLabel htmlFor="drive-topk">Daily Top-K Pick</FieldLabel>
+            <input
+              id="drive-topk"
+              type="number"
+              min={1}
+              max={20}
+              value={drive.top_k}
+              onChange={(e) => updateDrive({ top_k: Number(e.target.value) })}
+              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+            />
+          </div>
+        </div>
+      </StudioCard>
+    </div>
+  );
+}
