@@ -32,3 +32,53 @@ jobs:
 
       - name: Run pytest suite
         run: pytest -v
+
+  web-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Lint web app
+        working-directory: web
+        run: npm run lint
+
+      - name: Build web app
+        working-directory: web
+        run: npm run build
+
+  landing-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: landing/package-lock.json
+
+      - name: Install dependencies
+        working-directory: landing
+        run: npm ci
+
+      - name: Lint landing page
+        working-directory: landing
+        run: npm run lint
+
+      - name: Build landing page
+        working-directory: landing
+        run: npm run build

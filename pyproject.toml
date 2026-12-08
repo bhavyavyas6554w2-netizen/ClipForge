@@ -4,9 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "clipforge"
-version = "0.1.0"
+version = "1.0.0"
 description = "Automated YouTube clipping, editing, and multi-platform upload pipeline"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Bhavya Vyas" }]
 requires-python = ">=3.12"
+keywords = [
+    "youtube-shorts",
+    "ffmpeg",
+    "faster-whisper",
+    "video-automation",
+    "mediapipe",
+    "instagram-reels",
+    "facebook-reels",
+]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+]
 dependencies = [
     "yt-dlp>=2024.10.0",
     "python-dotenv>=1.0.1",
@@ -19,7 +40,15 @@ dependencies = [
     "mediapipe>=0.10.14",
     "opencv-python>=4.10.0",
     "Pillow>=10.0.0",
+    "fonttools>=4.53.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/bhavyavyas6554w2-netizen/ClipForge"
+Repository = "https://github.com/bhavyavyas6554w2-netizen/ClipForge"
+
+[project.scripts]
+clipforge = "clipforge.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["clipforge*"]

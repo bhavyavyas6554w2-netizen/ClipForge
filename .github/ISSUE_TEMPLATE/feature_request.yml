@@ -1,0 +1,44 @@
+name: Feature Request
+description: Suggest a new capability or improvement for ClipForge
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make **ClipForge** better? Share your proposal below.
+
+  - type: dropdown
+    id: target_area
+    attributes:
+      label: Target Area
+      description: Which part of ClipForge does this feature apply to?
+      options:
+        - Scanner
+        - Moment Extractor
+        - Auto-Editor
+        - Uploader & Scheduler
+        - Analytics
+        - Studio Web App
+        - Landing Page
+        - CI & VPS
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      description: Describe the workflow gap, bottleneck, or problem this feature would solve.
+      placeholder: "When running ClipForge for ..., it would help to ..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposed_solution
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working (CLI flags, `config.json` schema, UI controls, or workflow changes).
+    validations:
+      required: true

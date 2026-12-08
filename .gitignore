@@ -29,10 +29,13 @@ assets/models/*.tflite
 *.wav
 *.mp3
 
-# Python caches & test artifacts
+# Python caches, build & test artifacts
 __pycache__/
 *.py[cod]
 *$py.class
+*.egg-info/
+build/
+dist/
 .pytest_cache/
 .coverage
 htmlcov/

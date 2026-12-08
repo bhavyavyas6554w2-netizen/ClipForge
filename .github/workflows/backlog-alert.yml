@@ -1,0 +1,105 @@
+name: ClipForge 7-Day Backlog Alert (8 AM)
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check backlog and format alert without sending Gmail"
+        required: false
+        default: true
+        type: boolean
+      force_window:
+        description: "Reserved for workflow dispatch parity (check-backlog runs unconditionally)"
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: clipforge-backlog-alert
+  cancel-in-progress: false
+
+jobs:
+  backlog-alert-on-vps:
+    if: ${{ vars.CLIPFORGE_USE_VPS == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run backlog alert check on external VPS over SSH
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_WORK_DIR: ${{ secrets.VPS_WORK_DIR }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE_WINDOW: ${{ inputs.force_window }}
+        run: |
+          set -euo pipefail
+          if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_SSH_KEY" ]; then
+            echo "Missing VPS_HOST, VPS_USER, or VPS_SSH_KEY secret." >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
+          chmod 600 ~/.ssh/vps_key
+          ssh-keyscan -p "${VPS_PORT:-22}" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          FLAGS=""
+          if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS="$FLAGS --dry-run"; fi
+
+          ssh -i ~/.ssh/vps_key -p "${VPS_PORT:-22}" -o StrictHostKeyChecking=accept-new \
+            "$VPS_USER@$VPS_HOST" \
+            "cd '${VPS_WORK_DIR:-~/ClipForge}' && bash scripts/vps_runner.sh check-backlog $FLAGS"
+
+  backlog-alert-on-github:
+    if: ${{ vars.CLIPFORGE_USE_VPS != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Restore credentials from GitHub Secrets
+        env:
+          GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+        run: |
+          set -euo pipefail
+          if [ -n "$GOOGLE_DRIVE_CREDENTIALS_JSON" ]; then
+            printf '%s' "$GOOGLE_DRIVE_CREDENTIALS_JSON" > credentials.json
+          fi
+          if [ -n "$GOOGLE_TOKEN_JSON" ]; then
+            printf '%s' "$GOOGLE_TOKEN_JSON" > token.json
+          fi
+
+      - name: Check Pclips/ backlog and send Gmail alert
+        env:
+          DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
+          DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
+          DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
+          GMAIL_ALERT_EMAIL: ${{ secrets.GMAIL_ALERT_EMAIL }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          GMAIL_ALERT_TO: ${{ secrets.GMAIL_ALERT_TO }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          FORCE_WINDOW: ${{ inputs.force_window }}
+        run: |
+          FLAGS="--source drive"
+          if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS="$FLAGS --dry-run"; fi
+          python -m clipforge.cli check-backlog $FLAGS
+
+      - name: Clean up credential files
+        if: always()
+        run: rm -f credentials.json token.json

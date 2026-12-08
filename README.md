@@ -1,37 +1,123 @@
-# ClipForge — Automated YouTube Clipping, Editing & Multi-Platform Upload Pipeline
+# ClipForge
 
-**ClipForge** monitors 8 YouTube channels for new uploads and ended livestreams (last 24h), splits long VODs into 1-hour chunks, extracts top moments using audio energy + `faster-whisper` + FreeLLMAPI scoring, auto-edits vertical `9:16` Shorts/Reels with facecam layout, animated subtitles, and ClipForge branding, and publishes on a daily schedule to **YouTube Shorts**, **Instagram Reels**, and **Facebook Reels**.
+**Automated YouTube clipping, 9:16 AI auto-editing, multi-platform Shorts/Reels scheduling, and companion studio & analytics dashboard.**
 
-> **Template Repo:** Click **"Use this template"** on GitHub to create your own **private** repository, then configure your secrets in **Settings → Secrets and variables → Actions** (or on an external VPS).
+[![CI](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/ci.yml/badge.svg)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/ci.yml)
+[![Deploy Landing](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/deploy-landing.yml/badge.svg)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/deploy-landing.yml)
+[![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
+[![React 19 / Vite](https://img.shields.io/badge/React-19%20%2F%20Vite-61DAFB?logo=react&logoColor=111111)](web/package.json)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
+[![Live Showcase](https://img.shields.io/badge/Live%20Showcase-GitHub%20Pages-0EA5E9?logo=githubpages&logoColor=white)](https://bhavyavyas6554w2-netizen.github.io/ClipForge/)
+
+> [!IMPORTANT]
+> **Using this GitHub Template:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**. Never run live automation workflows, OAuth tokens, browser cookies, or personal channel configurations from a public repository or fork. See [SECURITY.md](SECURITY.md) for secrets hygiene.
 
 ---
 
-## Architecture Overview
+## What's Included
+
+ClipForge (`v1.0.0`) ships as three cohesive layers in a single template repository:
+
+### 1. Automated Clipping, Editing & Scheduling Engine (`clipforge/`)
+- **8-Channel Zero-Quota Scanner (`clipforge/scanner/youtube_scanner.py`):** Sequentially polls YouTube Atom RSS feeds (`feeds/videos.xml`) and verifies metadata via `yt-dlp` for new uploads and ended livestreams (`was_live`) within the last 24 hours while skipping active/upcoming streams.
+- **Resilient Downloader & 1-Hour Chunker (`clipforge/scanner/downloader.py`, `chunker.py`):** Downloads H.264/MP4 streams via `yt-dlp` (with Node.js runtime & optional Netscape `cookies.txt`) and splits VODs over 1 hour using `ffprobe` + lossless FFmpeg `-f segment -segment_time 3600`.
+- **Hybrid AI Moment Extractor (`clipforge/scanner/moment_extractor.py`):** Combines FFmpeg 16 kHz WAV audio extraction, `librosa` RMS + onset-strength energy peaks, `faster-whisper` word-level transcripts, and OpenAI-compatible FreeLLMAPI scoring (with an automatic offline heuristic fallback).
+- **Cross-Channel Top-6 Selector (`clipforge/scanner/selector.py`):** Ranks raw candidate clips across all monitored channels in `Aclips/` and picks the Top 6 overall each day.
+- **9:16 Auto-Editor (`clipforge/editor/`):**
+  - **Facecam Auto-Detection (`facecam.py`):** MediaPipe BlazeFace + OpenCV Haar/Sobel edge refinement supporting 6 configurable layouts (`round`, `square`, `top_half`, `bottom_half`, `left_split`, `right_split`) with adjustable radius, size, split ratio, and position (skips facecam if none is detected).
+  - **Word-Level Subtitles (`fonts.py`, `subtitles.py`):** `faster-whisper` word timestamps rendered across **20 font presets** (including `Cinzel`), **10 text animations**, core FFmpeg/ASS visual filters (stroke, shadow, glow, box, karaoke highlight, vignette), and an optional overlay filter renderer.
+  - **Branding (`branding.py`, `pipeline.py`):** Configurable corner watermark pill with automatic safe placement plus a `9:16` end highlight card, exported to `1080x1920` MP4 with JSON sidecars.
+- **Multi-Platform Uploaders (`clipforge/uploader/`):** Sequential publishers for **YouTube Shorts** (`google-api-python-client` resumable upload), **Instagram Reels** (Meta Graph API `v21.0`), and **Facebook Page Reels** (3-step Graph API `v21.0`), all supporting `--dry-run`.
+- **5 AM / 7 AM Scheduler & 8 AM Backlog Alerts (`clipforge/scheduler/`):** Runs the `05:00` edit window, publishes at `07:00..07:50` on a **10-minute cadence** with a **6/day cap** tracked in `temp/scheduler_state.json`, enforces a **50/50 split** (`3` fresh clips from `Cclips/` + `3` oldest clips from `Pclips/`), moves excess clips to `Pclips/`, archives published clips to `Uploaded/`, and triggers **8:00 AM Gmail alerts** whenever any clip sits in `Pclips/` for `>= 7` days.
+
+### 2. Companion Studio & Analytics Dashboard (`web/` — `clipforge-studio`)
+- **Visual `config.json` Editor:** Interactive React 19 + TypeScript + Tailwind CSS studio with a live **`9:16` Shorts preview canvas** (`ShortsPreviewCanvas.tsx`) simulating all 6 facecam layouts, all 20 fonts, subtitle animations, visual filters, watermark auto-avoidance, Shorts UI safe-zone guides, and end cards.
+- **Schema-Validated Import / Export:** Live validation and alias normalization (`web/src/utils/configSchema.ts`) with full parity against `clipforge/config.py`.
+- **Multi-Platform Analytics & Insights:** Dedicated views for **Total Rollup**, **YouTube Studio**, **Instagram Insights**, and **Facebook Business Suite** (retention curves, active-hour heatmaps, `Cclips` vs `Pclips` slot performance, and clip drill-down modals) powered by `clipforge/analytics/` (`clipforge analytics-sync` and `clipforge analytics-serve`).
+
+### 3. Public Showcase Landing Page (`landing/` — `clipforge-landing`)
+- Standalone Vite + React 19 showcase auto-deployed to GitHub Pages via [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml), allowing the public template repo to demonstrate the pipeline, 8-channel mosaic, schedule scrubber, and VPS/Actions deployment guide without exposing private workflows.
+
+---
+
+## Architecture & Daily Pipeline
 
 ```text
-Google Drive
- ├── Aclips/    ← Raw best-moment clips (Stage 1)
- ├── Cclips/    ← Fully edited 9:16 clips ready to upload (Stage 2)
- ├── Pclips/    ← Overflow backlog (>6/day cap, max 7 days before Gmail alert)
- └── Uploaded/  ← Archived after successful social upload
+Google Drive Stage Folders (clipforge/storage/gdrive.py)
+ ├── Aclips/    ← Stage 1: Raw extracted best-moment clips + JSON sidecars
+ ├── Cclips/    ← Stage 2: Top-6 edited 9:16 Shorts/Reels ready to publish
+ ├── Pclips/    ← Backlog overflow (>6/day cap, tracked with queued_at timestamp)
+ └── Uploaded/  ← Archived clips & metadata after successful multi-platform upload
 
-Daily Schedule (configurable in config.json)
- ├── 05:00  Edit window: scan 8 channels → chunk → extract moments → Top-6 → edit → Cclips/
- ├── 07:00  Upload window starts (1 video every 10 min: 07:00..07:50, max 6/day)
- ├── 50/50  Backlog rule: 3 fresh from Cclips/ + 3 oldest from Pclips/ (when available)
- └── 08:00  7-day backlog check: Gmail email alert if any clip sits in Pclips/ >= 7 days
+Daily Automation Schedule (configurable in config.json / CLIPFORGE_TIMEZONE)
+ ├── 05:00  Edit Window (edit-pipeline.yml)
+ │          Scan 8 channels (24h RSS) → Download & 1h chunk → Extract moments (Aclips/)
+ │          → Select Top-6 overall → 9:16 Auto-Edit (facecam + ASS subs + branding) → Cclips/
+ │
+ ├── 07:00..07:50  Upload Window (upload-scheduler.yml · 10-min cadence · max 6/day)
+ │          07:00  Slot 1 ─┐
+ │          07:10  Slot 2  │  50/50 Split: 3 fresh from Cclips/ + 3 oldest from Pclips/
+ │          07:20  Slot 3  ├─► Publish sequentially: YouTube Shorts → IG Reels → FB Reels
+ │          07:30  Slot 4  │   Archive published clip → Uploaded/
+ │          07:40  Slot 5  │   Move excess Cclips/ beyond daily cap → Pclips/
+ │          07:50  Slot 6 ─┘
+ │
+ └── 08:00  Backlog Aging Check (backlog-alert.yml)
+            Inspect Pclips/ → Send Gmail alert if any clip has waited >= 7 days
 ```
 
 ---
 
-## 1. Local Setup (Python 3.12 `.venv`)
+## Repository Structure
+
+```text
+ClipForge/
+├── .github/
+│   ├── ISSUE_TEMPLATE/         # Bug report, feature request & security advisory links
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/
+│       ├── ci.yml              # Pytest + web & landing lint/build checks
+│       ├── edit-pipeline.yml   # 05:00 daily edit window (GitHub runner or VPS SSH)
+│       ├── upload-scheduler.yml# 07:00–07:50 10-min upload slots (GitHub runner or VPS SSH)
+│       ├── backlog-alert.yml   # 08:00 7-day Pclips/ Gmail alert check
+│       └── deploy-landing.yml  # Auto-deploy landing/ to GitHub Pages
+├── clipforge/
+│   ├── analytics/              # YouTube/IG/FB analytics aggregator + local HTTP bridge (:8765)
+│   ├── editor/                 # Facecam (MediaPipe/OpenCV), 20 fonts, ASS subtitles, branding, 9:16 render
+│   ├── scanner/                # Zero-quota RSS scanner, yt-dlp downloader, 1h chunker, moments, Top-6
+│   ├── scheduler/              # 5 AM/7 AM orchestration, 50/50 Pclips split, state & Gmail alerts
+│   ├── storage/                # Google Drive v3 client (Aclips/, Cclips/, Pclips/, Uploaded/)
+│   ├── uploader/               # YouTube Shorts, Instagram Reels & Facebook Reels uploaders
+│   ├── cli.py                  # `clipforge` CLI entrypoint
+│   └── config.py               # Strongly-typed config.json + .env loader
+├── web/                        # Companion Studio & Analytics Dashboard (`clipforge-studio`)
+├── landing/                    # Public Showcase Website (`clipforge-landing`, deployed to Pages)
+├── scripts/
+│   ├── dry_run_phase2.py       # Offline Phase 2 moment extraction & Top-6 dry run
+│   ├── dry_run_phase3.py       # Offline Phase 3 9:16 edit dry run
+│   ├── dry_run_phase4.py       # Offline Phase 4 scheduler, 50/50 split & Gmail alert dry run
+│   └── vps_runner.sh           # External Linux VPS setup, flock locking & cron/SSH runner
+├── tests/                      # Pytest suite (Phases 1–4 & Phase 6 analytics)
+├── config.json                 # Master pipeline, editor, channels & schedule configuration
+├── pyproject.toml              # Package metadata & `clipforge` console script definition
+├── requirements.txt            # Python dependencies
+├── .env.example                # Environment variable template
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── LICENSE
+└── SECURITY.md
+```
+
+---
+
+## Quick Start
 
 ### Prerequisites
-- **Python 3.12**
-- **FFmpeg** (`ffmpeg` and `ffprobe` on `PATH`)
-- **Node.js** (recommended runtime for `yt-dlp` YouTube extraction)
+- **Python 3.12+**
+- **FFmpeg** (`ffmpeg` and `ffprobe` available on `PATH`)
+- **Node.js** (`20+` recommended for `yt-dlp` YouTube extraction; `22` used in CI for `web/` and `landing/`)
 
-### Install
+### 1. Local Python 3.12 Setup
 
 ```bash
 git clone <your-private-repo-url>
@@ -43,114 +129,186 @@ source .venv/bin/activate
 # Windows PowerShell:
 # .\.venv\Scripts\Activate.ps1
 
-pip install --upgrade pip
+python -m pip install --upgrade pip
 pip install -r requirements.txt
 pip install -e .
 ```
 
-### Configure `.env`
+### 2. Configure `.env`
 
-Copy `.env.example` to `.env` (never commit `.env`, `credentials.json`, `token.json`, or `cookies.txt`):
+Copy `.env.example` to `.env` (never commit `.env`, `credentials.json`, `token.json`, `youtube_token.json`, or `cookies.txt`):
 
 ```bash
 cp .env.example .env
 ```
 
-Fill in the credentials you use:
+| Variable | Default / Example | Purpose |
+|---|---|---|
+| `YT_COOKIES_FILE` | `cookies.txt` | Optional Netscape-format cookies file for `yt-dlp` (age-restricted or rate-limited videos) |
+| `FREELLM_API_KEY` | — | API key for OpenAI-compatible FreeLLMAPI moment scoring (heuristic fallback used if unset) |
+| `FREELLM_BASE_URL` | — | Base URL for OpenAI-compatible FreeLLMAPI endpoint |
+| `FREELLM_MODEL` | — | Model override for FreeLLMAPI (defaults to `moments.freellm_model` in `config.json`) |
+| `GOOGLE_DRIVE_CREDENTIALS_FILE` | `credentials.json` | Google OAuth2 client secrets or Service Account JSON for Google Drive v3 |
+| `GOOGLE_TOKEN_FILE` | `token.json` | Cached Google OAuth2 token file for Drive |
+| `DRIVE_ACLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Aclips/` folder ID |
+| `DRIVE_CCLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Cclips/` folder ID |
+| `DRIVE_PCLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Pclips/` folder ID |
+| `YOUTUBE_CLIENT_SECRETS_FILE` | `credentials.json` | YouTube Data API v3 OAuth2 client secrets JSON (`youtube.upload` scope) |
+| `YOUTUBE_TOKEN_FILE` | `token.json` | Cached YouTube Data API v3 OAuth2 token JSON |
+| `INSTAGRAM_ACCESS_TOKEN` | — | Meta Graph API access token for Instagram Reels publishing & insights |
+| `INSTAGRAM_IG_USER_ID` | — | Instagram Business/Creator Account ID |
+| `FACEBOOK_ACCESS_TOKEN` | — | Meta Graph API Page access token for Facebook Reels & insights |
+| `FACEBOOK_PAGE_ID` | — | Target Facebook Page ID |
+| `PUBLIC_VIDEO_BASE_URL` | — | Optional public HTTPS base URL hosting edited MP4s for Instagram Reels Graph API |
+| `CLIPFORGE_TIMEZONE` | `UTC` | IANA timezone for `05:00` edit and `07:00` upload windows (e.g. `America/New_York`) |
+| `GMAIL_ALERT_EMAIL` | — | Gmail sender address for 7-day `Pclips/` backlog SMTP alerts |
+| `GMAIL_APP_PASSWORD` | — | Gmail App Password for SMTP (`smtp.gmail.com:465`) |
+| `GMAIL_ALERT_TO` | — | Recipient address for backlog alerts (defaults to `GMAIL_ALERT_EMAIL` if blank) |
 
-| Variable | Purpose |
-|---|---|
-| `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL` | OpenAI-compatible LLM scoring for best-moment selection |
-| `GOOGLE_DRIVE_CREDENTIALS_FILE`, `GOOGLE_TOKEN_FILE` | Google Drive v3 (`Aclips/`, `Cclips/`, `Pclips/`) |
-| `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID` | Optional pre-created Drive folder IDs |
-| `YOUTUBE_CLIENT_SECRETS_FILE`, `YOUTUBE_TOKEN_FILE` | YouTube Data API v3 OAuth2 (`youtube.upload` scope) |
-| `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL` | Instagram Graph API Reels publishing |
-| `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Facebook Page Reels Graph API |
-| `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | 7-day `Pclips/` backlog Gmail alert notifications |
-| `YT_COOKIES_FILE` | Optional Netscape `cookies.txt` for `yt-dlp` |
-| `CLIPFORGE_TIMEZONE` | IANA timezone for 5 AM / 7 AM windows (default `UTC`) |
+### 3. CLI Reference (`clipforge`)
 
----
-
-## 2. CLI Quick Reference
+Installing editable mode (`pip install -e .`) registers the `clipforge` entrypoint (equivalent to `python -m clipforge.cli`):
 
 ```bash
-# Phase 1: Scan 8 channels & download/chunk
-python -m clipforge.cli scan
-python -m clipforge.cli ingest
+# Phase 1 — Scan channels, download VODs, and split >1h videos into chunks
+clipforge scan
+clipforge scan --channel IShowSpeed --hours 24 --json
+clipforge ingest
+clipforge download "https://www.youtube.com/watch?v=VIDEO_ID"
+clipforge chunk temp/downloads/sample.mp4 --chunk-seconds 3600
 
-# Phase 2: Extract best moments, init Drive folders, select Top-6
-python -m clipforge.cli drive-init
-python -m clipforge.cli extract-moments temp/chunks/chunk_000.mp4 --upload-drive
-python -m clipforge.cli select-top --source drive --tag-drive
+# Phase 2 — Initialize Drive folders, extract best moments, and select Top-6
+clipforge drive-init
+clipforge drive-list --folder Aclips
+clipforge extract-moments temp/chunks/chunk_000.mp4 --upload-drive
+clipforge select-top --source drive --tag-drive --manifest temp/top6.json
 
-# Phase 3: Edit 9:16 vertical clip (facecam + subtitles + branding)
-python -m clipforge.cli edit-clip temp/aclips/clip_01.mp4 --upload-drive
+# Phase 3 — Auto-edit into 9:16 vertical MP4 (facecam + ASS subtitles + branding)
+clipforge edit-clip temp/aclips/clip_01.mp4 --upload-drive
+clipforge edit-clip temp/aclips/clip_01.mp4 --layout top_half --font "Cinzel" --animation karaoke_color_fill
 
-# Phase 4: Upload, preview schedule, execute 10-min slot, check 7-day backlog
-python -m clipforge.cli upload-clip temp/cclips/clip_01_edited.mp4 --dry-run
-python -m clipforge.cli schedule-plan --source drive
-python -m clipforge.cli schedule-slot --source drive --dry-run
-python -m clipforge.cli schedule-day --source drive --dry-run
-python -m clipforge.cli check-backlog --source drive --dry-run
-python -m clipforge.cli run-edit-window --dry-run
+# Phase 4 — Upload, preview/run daily schedule, and check 7-day Pclips/ backlog
+clipforge run-edit-window --dry-run
+clipforge upload-clip temp/cclips/clip_01_edited.mp4 --dry-run
+clipforge schedule-plan --source drive
+clipforge schedule-slot --source drive --dry-run
+clipforge schedule-day --source drive --dry-run
+clipforge check-backlog --source drive --dry-run
+
+# Phase 6 — Export cross-platform analytics snapshot or start the local Studio API bridge
+clipforge analytics-sync --range 28d --output temp/analytics.json --dry-run
+clipforge analytics-serve --host 127.0.0.1 --port 8765
+```
+
+### 4. Companion Studio & Analytics Dashboard (`web/`)
+
+Run the interactive `clipforge-studio` app to customize `config.json` visually with live `9:16` Shorts previews and inspect cross-platform analytics:
+
+```bash
+cd web
+npm ci
+npm run dev
+```
+
+To sync live YouTube, Instagram, and Facebook telemetry directly into the Studio's **Analytics & Insights** tab, keep `clipforge analytics-serve` running in your Python `.venv` (default bridge URL: `http://127.0.0.1:8765`), or generate a snapshot with `clipforge analytics-sync` and import the JSON file in the UI.
+
+### 5. Public Showcase Landing Page (`landing/`)
+
+Run the standalone public showcase locally:
+
+```bash
+cd landing
+npm ci
+npm run dev
 ```
 
 ---
 
-## 3. GitHub Actions + External VPS Setup
+## GitHub Actions & External VPS Deployment
 
-Heavy video processing (`faster-whisper`, `mediapipe`, `ffmpeg`) runs faster and without free-runner limits on an external Linux VPS, while GitHub Actions orchestrates the schedule.
+Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and without GitHub-hosted runner time limits on an external Linux VPS, while GitHub Actions schedules and dispatches every window.
 
-### Repository Secrets (Settings → Secrets and variables → Actions)
+### Included Workflows
 
-Add these **Secrets**:
-- `GOOGLE_DRIVE_CREDENTIALS` (contents of `credentials.json`)
-- `GOOGLE_TOKEN_JSON` (contents of `token.json` with Drive + YouTube scopes)
-- `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`
-- `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`
-- `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID`
-- `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO`
-- Optional for VPS offload: `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR`
+| Workflow | Trigger / Schedule | Purpose |
+|---|---|---|
+| [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Push & PR (`main`, `master`) | Runs `pytest -v`, `web/` lint + build, and `landing/` lint + build |
+| [`.github/workflows/edit-pipeline.yml`](.github/workflows/edit-pipeline.yml) | Daily `05:00 UTC` + manual dispatch | Runs `run-edit-window` (on GitHub runner or via SSH to VPS) |
+| [`.github/workflows/upload-scheduler.yml`](.github/workflows/upload-scheduler.yml) | `0,10,20,30,40,50 7 * * *` + manual dispatch | Executes one 10-min slot (`schedule-slot`) or full day (`schedule-day`) |
+| [`.github/workflows/backlog-alert.yml`](.github/workflows/backlog-alert.yml) | Daily `08:00 UTC` + manual dispatch | Checks `Pclips/` for clips `>= 7` days old and sends Gmail alert |
+| [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml) | Push to `main` touching `landing/**` | Builds `landing/` and deploys to GitHub Pages |
 
-Add these **Variables** (optional):
-- `CLIPFORGE_USE_VPS`: set to `true` to offload `.github/workflows/edit-pipeline.yml` and `.github/workflows/upload-scheduler.yml` to your VPS over SSH.
-- `CLIPFORGE_TIMEZONE`: e.g. `UTC` or `America/New_York`.
+### Repository Variables & Secrets (`Settings → Secrets and variables → Actions`)
 
-### External VPS Setup
+#### Variables
+| Variable | Values / Default | Purpose |
+|---|---|---|
+| `CLIPFORGE_USE_VPS` | `true` / unset | Set to `true` to offload edit, upload, and backlog jobs to your VPS over SSH |
+| `CLIPFORGE_TIMEZONE` | `UTC` (default) | IANA timezone passed to the pipeline (`edit-pipeline`, `upload-scheduler`, `backlog-alert`) |
 
-On your Ubuntu/Debian VPS:
+#### Secrets
+| Category | Secret Names | Notes |
+|---|---|---|
+| **Google Drive & YouTube** | `GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON` | Full JSON contents of `credentials.json` and `token.json` |
+| **YouTube Overrides (Optional)** | `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON` | Separate YouTube OAuth secrets/tokens if distinct from Drive |
+| **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID` | Pin pre-created stage folders in Drive |
+| **Moment Scoring & Cookies** | `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`, `YT_COOKIES_TXT` | OpenAI-compatible scoring credentials and optional `cookies.txt` |
+| **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
+| **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |
+| **External VPS Offload** | `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR` | SSH connection details when `CLIPFORGE_USE_VPS == 'true'` |
+
+### External Linux VPS Setup (`scripts/vps_runner.sh`)
+
+On an Ubuntu/Debian VPS with Python 3.12, `ffmpeg`, and `node` installed:
 
 ```bash
 git clone <your-private-repo-url> ~/ClipForge
 cd ~/ClipForge
-cp .env.example .env   # populate secrets on VPS
+cp .env.example .env   # populate your credentials & chmod 600 .env
+
 bash scripts/vps_runner.sh setup
 bash scripts/vps_runner.sh status
 ```
 
-You can either trigger `vps_runner.sh` from GitHub Actions (`CLIPFORGE_USE_VPS=true`) or run it directly via VPS `crontab`:
+`vps_runner.sh` manages `.venv` activation, `flock` concurrency locks, and daily logs under `temp/logs/`. Trigger it automatically from GitHub Actions (`CLIPFORGE_USE_VPS=true`) or directly via `crontab -e` on the VPS:
 
 ```cron
-0 5 * * * cd /home/ubuntu/ClipForge && bash scripts/vps_runner.sh edit >> temp/logs/cron.log 2>&1
-0,10,20,30,40,50 7 * * * cd /home/ubuntu/ClipForge && bash scripts/vps_runner.sh upload-slot >> temp/logs/cron.log 2>&1
-0 8 * * * cd /home/ubuntu/ClipForge && bash scripts/vps_runner.sh check-backlog >> temp/logs/cron.log 2>&1
+0 5 * * * cd ~/ClipForge && bash scripts/vps_runner.sh edit
+0,10,20,30,40,50 7 * * * cd ~/ClipForge && bash scripts/vps_runner.sh upload-slot
+0 8 * * * cd ~/ClipForge && bash scripts/vps_runner.sh check-backlog
 ```
 
 ---
 
-## 4. Verification & Dry-Run Scripts
+## Verification & Quality Checks
+
+Run the full test suite, dry-run simulators, and frontend checks before pushing changes:
 
 ```bash
-# Run full automated test suite
+# 1. Automated Python test suite (runs offline/mocked without live API keys)
 pytest -v
 
-# Run Phase 4 scheduler + multi-platform dry-run simulation
+# 2. End-to-end offline dry-run scripts
+python scripts/dry_run_phase2.py --whisper-model tiny
+python scripts/dry_run_phase3.py
 python scripts/dry_run_phase4.py
+
+# 3. Companion Studio (`web/`) lint & production build
+cd web && npm run lint && npm run build
+
+# 4. Public Showcase (`landing/`) lint & production build
+cd ../landing && npm run lint && npm run build
 ```
 
 ---
 
-## 5. Copyright & Platform ToS Notice
+## Documentation, Security & Legal
 
-ClipForge automates re-clipping and re-publishing third-party creator content. Ensure you have proper rights, licenses, or transformative fair-use justification and comply with YouTube, Instagram, and Facebook Terms of Service before enabling live uploads.
+- **Security Policy:** [SECURITY.md](SECURITY.md) — private deployment checklist, credential rules, and private advisory reporting.
+- **Contributing Guide:** [CONTRIBUTING.md](CONTRIBUTING.md) — local setup, PR checklists, and CI verification steps.
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md) — release notes for `v1.0.0`.
+- **License:** [MIT License](LICENSE).
+
+### Copyright & Platform ToS Notice
+
+ClipForge automates discovering, re-clipping, editing, and re-publishing content from creator channels. Before enabling live uploads, ensure you hold explicit permission, licenses, or valid transformative fair-use rights for all source material and comply with YouTube, Instagram, and Facebook Terms of Service and monetization policies.

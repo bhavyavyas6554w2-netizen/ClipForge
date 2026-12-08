@@ -1,0 +1,76 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in ClipForge
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue in **ClipForge**! Please fill out the details below so we can reproduce and fix it quickly.
+        **Security reminder:** Do NOT paste `.env` files, OAuth JSON, access tokens, or `cookies.txt` anywhere in this issue.
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of ClipForge is affected?
+      options:
+        - Scanner
+        - Moment Extractor
+        - Auto-Editor
+        - Uploader & Scheduler
+        - Analytics
+        - Studio Web App
+        - Landing Page
+        - CI & VPS
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS & Python/Node Version
+      description: Share your operating system, Python version (e.g., 3.12.x), FFmpeg version, and Node.js version (if applicable).
+      placeholder: "e.g., Ubuntu 24.04 / Windows 11, Python 3.12.7, FFmpeg 7.0, Node 22.11"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Provide exact CLI commands, workflow triggers, or UI steps needed to reproduce the issue.
+      placeholder: |
+        1. Run `python -m clipforge.cli ...`
+        2. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: Expected vs Actual Behavior
+      description: Describe what you expected to happen and what actually happened.
+      placeholder: |
+        **Expected:** ...
+        **Actual:** ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Output
+      description: Paste relevant stack traces or terminal output (redacting any private paths, tokens, or credentials).
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: security_confirmation
+    attributes:
+      label: Secrets & Credentials Confirmation
+      description: Confirm no sensitive data is included in this report.
+      options:
+        - label: I confirm that I have NOT pasted any `.env` values, OAuth JSON (`credentials.json`, `token.json`, `youtube_token.json`), `cookies.txt`, API keys, or passwords.
+          required: true
