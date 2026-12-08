@@ -158,11 +158,6 @@ body {
   animation-delay: -18s;
 }
 
-.cf-creators-wall:hover .cf-creators-track-a,
-.cf-creators-wall:hover .cf-creators-track-b {
-  animation-play-state: paused;
-}
-
 .cf-creators-mask {
   mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
