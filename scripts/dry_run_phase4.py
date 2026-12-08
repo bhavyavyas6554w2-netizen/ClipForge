@@ -1,4 +1,4 @@
-"""Dry-run test script for ClipForge Phase 4 (scheduler, 50/50 Pclips split, 7-day Telegram alert, uploaders)."""
+"""Dry-run test script for ClipForge Phase 4 (scheduler, 50/50 Pclips split, 7-day Gmail alert, uploaders)."""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def _seed_dry_run_pool(sim_root: Path, base_clip: Path | None) -> tuple[Path, Pa
             encoding="utf-8",
         )
 
-    # Seed 4 backlog clips in Pclips/ (oldest one is 8 days old -> triggers 7-day Telegram alert)
+    # Seed 4 backlog clips in Pclips/ (oldest one is 8 days old -> triggers 7-day Gmail alert)
     ages_days = [8.2, 4.0, 2.5, 1.0]
     for idx, age in enumerate(ages_days, start=1):
         cid = f"backlog_clip_{idx:02d}"

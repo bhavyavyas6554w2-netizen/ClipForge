@@ -1,4 +1,4 @@
-"""Tests for ClipForge Phase 4: scheduler, 50/50 Pclips backlog, Telegram alerts, and uploaders."""
+"""Tests for ClipForge Phase 4: scheduler, 50/50 Pclips backlog, Gmail alerts, and uploaders."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from clipforge.cli import main as cli_main
-from clipforge.config import TelegramConfig, UploaderConfig, load_config
+from clipforge.config import GmailAlertConfig, UploaderConfig, load_config
 from clipforge.scheduler import (
     QueuedClip,
     check_backlog_and_alert,
@@ -87,8 +87,9 @@ def test_load_config_phase4_sections_and_env(tmp_path: Path, monkeypatch: pytest
                 "FACEBOOK_ACCESS_TOKEN=fb_tok",
                 "FACEBOOK_PAGE_ID=fb_456",
                 "PUBLIC_VIDEO_BASE_URL=https://cdn.example.com/clips",
-                "TELEGRAM_BOT_TOKEN=tg_bot",
-                "TELEGRAM_CHAT_ID=tg_chat",
+                "GMAIL_ALERT_EMAIL=alerts@example.com",
+                "GMAIL_APP_PASSWORD=abcd efgh ijkl mnop",
+                "GMAIL_ALERT_TO=owner@example.com",
                 "CLIPFORGE_TIMEZONE=America/New_York",
             ]
         ),
@@ -100,8 +101,9 @@ def test_load_config_phase4_sections_and_env(tmp_path: Path, monkeypatch: pytest
         "FACEBOOK_ACCESS_TOKEN",
         "FACEBOOK_PAGE_ID",
         "PUBLIC_VIDEO_BASE_URL",
-        "TELEGRAM_BOT_TOKEN",
-        "TELEGRAM_CHAT_ID",
+        "GMAIL_ALERT_EMAIL",
+        "GMAIL_APP_PASSWORD",
+        "GMAIL_ALERT_TO",
         "CLIPFORGE_TIMEZONE",
     ):
         monkeypatch.delenv(var, raising=False)
@@ -124,8 +126,9 @@ def test_load_config_phase4_sections_and_env(tmp_path: Path, monkeypatch: pytest
     assert cfg.uploader.facebook_page_id == "fb_456"
     assert cfg.uploader.public_video_base_url == "https://cdn.example.com/clips"
 
-    assert cfg.telegram is not None
-    assert cfg.telegram.is_configured is True
+    assert cfg.gmail_alert is not None
+    assert cfg.gmail_alert.is_configured is True
+    assert cfg.gmail_alert.recipient_email == "owner@example.com"
 
 
 def test_youtube_instagram_facebook_dry_run_and_mocks(tmp_path: Path) -> None:
@@ -257,7 +260,7 @@ def test_scheduler_50_50_split_cadence_cap_and_slots(tmp_path: Path) -> None:
     assert [s.clip.clip_id for s in backlog_chosen] == ["old_1", "old_2", "old_3"]
     # Remaining 2 fresh clips overflow to Pclips
     assert [c.clip_id for c in plan.overflow_to_pclips] == ["fresh_4", "fresh_5"]
-    # Clips >= 7 days old flagged for Telegram alert
+    # Clips >= 7 days old flagged for Gmail alert
     assert [a.clip_id for a in plan.aged_backlog] == ["old_1", "old_2", "old_3"]
 
     # Edge case: empty Pclips -> all 5 fresh clips fill daily cap without wasting slots
@@ -266,15 +269,19 @@ def test_scheduler_50_50_split_cadence_cap_and_slots(tmp_path: Path) -> None:
     assert plan_no_backlog.overflow_to_pclips == []
 
 
-def test_run_next_upload_slot_6_day_cap_overflow_and_telegram_alert(
+def test_run_next_upload_slot_6_day_cap_overflow_and_gmail_alert(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg_path = tmp_path / "config.json"
     cfg_path.write_text((Path("config.json")).read_text(encoding="utf-8"), encoding="utf-8")
     env_path = tmp_path / ".env"
-    env_path.write_text("TELEGRAM_BOT_TOKEN=bot123\nTELEGRAM_CHAT_ID=chat999\n", encoding="utf-8")
-    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
-    monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
+    env_path.write_text(
+        "GMAIL_ALERT_EMAIL=sender@example.com\nGMAIL_APP_PASSWORD=app_pw_123\nGMAIL_ALERT_TO=dest@example.com\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("GMAIL_ALERT_EMAIL", raising=False)
+    monkeypatch.delenv("GMAIL_APP_PASSWORD", raising=False)
+    monkeypatch.delenv("GMAIL_ALERT_TO", raising=False)
     with patch.dict(os.environ, {}, clear=False):
         cfg = load_config(cfg_path, env_path=env_path)
     assert cfg.schedule is not None
@@ -322,8 +329,10 @@ def test_run_next_upload_slot_6_day_cap_overflow_and_telegram_alert(
     fake_yt.videos.return_value.insert.return_value.next_chunk.side_effect = [
         (None, {"id": f"yt_{idx}"}) for idx in range(1, 10)
     ]
-    fake_http = MagicMock()
-    fake_http.post.return_value = MagicMock(json=lambda: {"ok": True})
+    fake_smtp_server = MagicMock()
+    fake_smtp_cm = MagicMock()
+    fake_smtp_cm.__enter__.return_value = fake_smtp_server
+    fake_smtp_factory = MagicMock(return_value=fake_smtp_cm)
 
     # Execute 6 slots one by one -> exact 3 fresh + 3 backlog split!
     slot_reports = []
@@ -336,7 +345,7 @@ def test_run_next_upload_slot_6_day_cap_overflow_and_telegram_alert(
             now=now_utc + timedelta(minutes=10 * idx),
             dry_run=False,
             youtube_service=fake_yt,
-            http_session=fake_http,
+            smtp_factory=fake_smtp_factory,
         )
         assert rep.executed is True
         slot_reports.append(rep)
@@ -359,10 +368,12 @@ def test_run_next_upload_slot_6_day_cap_overflow_and_telegram_alert(
     assert seventh.executed is False
     assert "Daily upload cap reached" in seventh.reason
 
-    # Verify Telegram alert posted for the 8-day aged clip
-    assert fake_http.post.called
-    tg_url = fake_http.post.call_args_list[0].args[0]
-    assert "api.telegram.org/botbot123/sendMessage" in tg_url
+    # Verify Gmail alert sent for the 8-day aged clip
+    assert fake_smtp_factory.called
+    assert fake_smtp_server.login.called
+    assert fake_smtp_server.send_message.called
+    sent_email = fake_smtp_server.send_message.call_args_list[0].args[0]
+    assert sent_email["To"] == "dest@example.com"
 
 
 def test_drive_mode_batch_cadence_and_7day_alert(tmp_path: Path) -> None:
@@ -378,7 +389,11 @@ def test_drive_mode_batch_cadence_and_7day_alert(tmp_path: Path) -> None:
             state_file=tmp_path / "drive_state.json",
             platforms=("youtube",),
         ),
-        telegram=TelegramConfig(bot_token="tg_tok", chat_id="tg_chat"),
+        gmail_alert=GmailAlertConfig(
+            email="sender@example.com",
+            app_password="app_pw_123",
+            to_email="owner@example.com",
+        ),
     )
 
     drive_service = _FakeDriveService()
@@ -419,8 +434,10 @@ def test_drive_mode_batch_cadence_and_7day_alert(tmp_path: Path) -> None:
     fake_yt.videos.return_value.insert.return_value.next_chunk.side_effect = [
         (None, {"id": f"yt_d_{i}"}) for i in range(1, 10)
     ]
-    fake_http = MagicMock()
-    fake_http.post.return_value = MagicMock(json=lambda: {"ok": True})
+    fake_smtp_server = MagicMock()
+    fake_smtp_cm = MagicMock()
+    fake_smtp_cm.__enter__.return_value = fake_smtp_server
+    fake_smtp_factory = MagicMock(return_value=fake_smtp_cm)
     sleeps: list[float] = []
 
     with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
@@ -430,7 +447,7 @@ def test_drive_mode_batch_cadence_and_7day_alert(tmp_path: Path) -> None:
             drive_client=drive_client,
             now=now_utc,
             dry_run=False,
-            http_session=fake_http,
+            smtp_factory=fake_smtp_factory,
         )
         assert len(aged) == 1
         assert aged[0].clip_id == "dp_old"
@@ -446,7 +463,7 @@ def test_drive_mode_batch_cadence_and_7day_alert(tmp_path: Path) -> None:
             sleep_fn=sleeps.append,
             dry_run=False,
             youtube_service=fake_yt,
-            http_session=fake_http,
+            smtp_factory=fake_smtp_factory,
         )
 
     assert len(report.slot_reports) == 5  # 4 Cclips + 1 Pclips

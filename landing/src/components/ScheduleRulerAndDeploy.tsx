@@ -14,16 +14,13 @@ import {
   DAILY_AUTOMATION_TIMELINE,
   FAQ_ITEMS,
 } from '../data/clipforgeLandingData';
-
-interface ScheduleRulerAndDeployProps {
-  onOpenStudioPreview: () => void;
-}
+import { GitHubIcon } from './PlatformIcons';
 
 const TEMPLATE_STEPS = [
   'Click "Use this template" on GitHub to spawn your private repository',
   'Connect Google Drive folders (Aclips, Cclips, Pclips) & .env credentials',
   'Run ClipForge Studio locally to pick facecam modes, Cinzel/Anton fonts & filters',
-  'Enable Telegram bot alerts + 05:00 / 07:00 schedule',
+  'Enable Gmail backlog alerts + 05:00 / 07:00 schedule',
 ];
 
 const VPS_STEPS = [
@@ -33,9 +30,7 @@ const VPS_STEPS = [
   'Expose private ClipForge Studio & Multi-Platform Analytics over Tailscale / SSH',
 ];
 
-export function ScheduleRulerAndDeploy({
-  onOpenStudioPreview: _onOpenStudioPreview,
-}: ScheduleRulerAndDeployProps) {
+export function ScheduleRulerAndDeploy() {
   const [activeTickIdx, setActiveTickIdx] = useState(3);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [copiedCmd, setCopiedCmd] = useState(false);
@@ -68,7 +63,7 @@ export function ScheduleRulerAndDeploy({
             Every morning window runs on exact schedule.
           </h2>
           <p className="mt-3 text-sm leading-relaxed text-[var(--cf-ink-soft)] sm:text-base">
-            Scrub or click any tick between 05:00 and 08:00 to inspect how ClipForge sequences ingestion, editing, 10-minute publishing cadence, and Telegram backlog health checks.
+            Scrub or click any tick between 05:00 and 08:00 to inspect how ClipForge sequences ingestion, editing, 10-minute publishing cadence, and Gmail backlog health checks.
           </p>
         </div>
 
@@ -163,10 +158,10 @@ export function ScheduleRulerAndDeploy({
             <div className="rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] p-4">
               <BellRing className="h-4 w-4 text-amber-400" />
               <div className="mt-2.5 text-sm font-semibold text-[var(--cf-ink)]">
-                7-Day Telegram Guard
+                7-Day Gmail Guard
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[var(--cf-ink-soft)]">
-                Messages your Bot ID whenever fewer than 42 ready clips remain in queue.
+                Emails your Gmail alert address whenever fewer than 42 ready clips remain in queue.
               </p>
             </div>
             <div className="rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] p-4">
@@ -238,6 +233,7 @@ export function ScheduleRulerAndDeploy({
                 rel="noreferrer"
                 className="cf-cta-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
               >
+                <GitHubIcon className="h-4 w-4" />
                 Open GitHub Repo
               </a>
               <button
@@ -281,6 +277,7 @@ export function ScheduleRulerAndDeploy({
                 rel="noreferrer"
                 className="cf-cta-secondary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
               >
+                <GitHubIcon className="h-4 w-4" />
                 View GitHub Releases
               </a>
               <a

@@ -3,7 +3,6 @@ import { Navbar } from './components/Navbar';
 import { HeroSection } from './components/HeroSection';
 import { CreatorsAndWalkthrough } from './components/CreatorsAndWalkthrough';
 import { ScheduleRulerAndDeploy } from './components/ScheduleRulerAndDeploy';
-import { StudioPreviewModal } from './components/StudioPreviewModal';
 import { Footer, type ThemeMode } from './components/Footer';
 
 const THEME_STORAGE_KEY = 'clipforge_landing_theme';
@@ -30,8 +29,6 @@ export function App() {
     }
     return 'dark';
   });
-
-  const [studioModalOpen, setStudioModalOpen] = useState(false);
 
   useEffect(() => {
     const applyResolvedTheme = () => {
@@ -65,37 +62,17 @@ export function App() {
 
   return (
     <div id="top" className="cf-surface min-h-screen antialiased">
-      <Navbar
-        onOpenStudioPreview={() => setStudioModalOpen(true)}
-        onScrollToSection={scrollToSection}
-      />
+      <Navbar onScrollToSection={scrollToSection} />
 
       <main>
-        <HeroSection
-          onOpenStudioPreview={() => setStudioModalOpen(true)}
-          onUseTemplate={() => scrollToSection('deploy')}
-        />
+        <HeroSection onUseTemplate={() => scrollToSection('deploy')} />
 
-        <CreatorsAndWalkthrough
-          onOpenStudioPreview={() => setStudioModalOpen(true)}
-          onUseTemplate={() => scrollToSection('deploy')}
-        />
+        <CreatorsAndWalkthrough onUseTemplate={() => scrollToSection('deploy')} />
 
-        <ScheduleRulerAndDeploy
-          onOpenStudioPreview={() => setStudioModalOpen(true)}
-        />
+        <ScheduleRulerAndDeploy />
       </main>
 
-      <Footer
-        themeMode={themeMode}
-        onThemeChange={setThemeMode}
-        onOpenStudioPreview={() => setStudioModalOpen(true)}
-      />
-
-      <StudioPreviewModal
-        open={studioModalOpen}
-        onClose={() => setStudioModalOpen(false)}
-      />
+      <Footer themeMode={themeMode} onThemeChange={setThemeMode} />
     </div>
   );
 }

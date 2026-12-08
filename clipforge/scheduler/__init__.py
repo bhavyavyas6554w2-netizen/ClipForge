@@ -1,12 +1,12 @@
-"""ClipForge scheduler module (Phase 4: daily windows, 50/50 Pclips backlog, Telegram alerts)."""
+"""ClipForge scheduler module (Phase 4: daily windows, 50/50 Pclips backlog, Gmail alerts)."""
 
 from clipforge.scheduler.alerts import (
     AgedBacklogItem,
-    TelegramAlertResult,
+    GmailAlertResult,
     find_aged_backlog_items,
     format_backlog_alert_message,
     parse_iso_datetime,
-    send_telegram_alert,
+    send_gmail_alert,
 )
 from clipforge.scheduler.manager import (
     DailyRunReport,
@@ -37,7 +37,7 @@ __all__ = [
     "ScheduledUploadItem",
     "SchedulerState",
     "SlotExecutionReport",
-    "TelegramAlertResult",
+    "GmailAlertResult",
     "check_backlog_and_alert",
     "compute_upload_slots",
     "find_aged_backlog_items",
@@ -53,5 +53,5 @@ __all__ = [
     "run_daily_upload_batch",
     "run_edit_window",
     "run_next_upload_slot",
-    "send_telegram_alert",
+    "send_gmail_alert",
 ]

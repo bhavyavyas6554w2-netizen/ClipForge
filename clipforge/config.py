@@ -207,16 +207,24 @@ class UploaderConfig:
 
 
 @dataclass(frozen=True)
-class TelegramConfig:
-    """Configuration for Telegram Bot API 7-day backlog alerts."""
+class GmailAlertConfig:
+    """Configuration for Gmail SMTP 7-day backlog alerts."""
 
-    bot_token: str | None = None
-    chat_id: str | None = None
+    email: str | None = None
+    app_password: str | None = None
+    to_email: str | None = None
+    smtp_host: str = "smtp.gmail.com"
+    smtp_port: int = 465
+
+    @property
+    def recipient_email(self) -> str | None:
+        """Return the destination email address (defaults to sender email)."""
+        return self.to_email or self.email
 
     @property
     def is_configured(self) -> bool:
-        """Return True when both bot token and chat ID are configured."""
-        return bool(self.bot_token and self.chat_id)
+        """Return True when sender Gmail address and app password are configured."""
+        return bool(self.email and self.app_password)
 
 
 @dataclass(frozen=True)
@@ -233,7 +241,7 @@ class AppConfig:
     editor: EditorConfig | None = None
     schedule: ScheduleConfig | None = None
     uploader: UploaderConfig | None = None
-    telegram: TelegramConfig | None = None
+    gmail_alert: GmailAlertConfig | None = None
     raw: dict[str, Any] = field(default_factory=dict)
 
     def get_channel(self, identifier: str) -> ChannelConfig | None:
@@ -454,9 +462,12 @@ def load_config(
         request_timeout_seconds=int(uploader_raw.get("request_timeout_seconds", 120)),
     )
 
-    telegram = TelegramConfig(
-        bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip() or None,
-        chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip() or None,
+    gmail_alert = GmailAlertConfig(
+        email=os.getenv("GMAIL_ALERT_EMAIL", "").strip() or None,
+        app_password=os.getenv("GMAIL_APP_PASSWORD", "").strip() or None,
+        to_email=os.getenv("GMAIL_ALERT_TO", "").strip() or None,
+        smtp_host=os.getenv("GMAIL_SMTP_HOST", "smtp.gmail.com").strip() or "smtp.gmail.com",
+        smtp_port=int(os.getenv("GMAIL_SMTP_PORT", "465").strip() or "465"),
     )
 
     return AppConfig(
@@ -470,6 +481,6 @@ def load_config(
         editor=editor,
         schedule=schedule,
         uploader=uploader,
-        telegram=telegram,
+        gmail_alert=gmail_alert,
         raw=data,
     )

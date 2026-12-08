@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import {
-  Activity,
   ArrowRight,
   Check,
   Cpu,
@@ -17,7 +16,6 @@ import { SOURCE_CREATORS } from '../data/clipforgeLandingData';
 import { FacebookIcon, InstagramIcon, YouTubeIcon } from './PlatformIcons';
 
 interface CreatorsAndWalkthroughProps {
-  onOpenStudioPreview: () => void;
   onUseTemplate: () => void;
 }
 
@@ -60,7 +58,6 @@ const SAMPLE_FONTS = [
 ];
 
 export function CreatorsAndWalkthrough({
-  onOpenStudioPreview,
   onUseTemplate,
 }: CreatorsAndWalkthroughProps) {
   const [selectedCreatorIdx, setSelectedCreatorIdx] = useState(0);
@@ -86,7 +83,7 @@ export function CreatorsAndWalkthrough({
               Zero-Quota RSS Channel Matrix
             </div>
             <h2 className="mt-4 text-3xl font-semibold tracking-tight text-[var(--cf-ink)] sm:text-4xl">
-              8 default creators tracked with 0 YouTube Data API quota burnt.
+              {SOURCE_CREATORS.length} top creators tracked with 0 YouTube Data API quota burnt.
             </h2>
             <p className="mt-3 text-sm leading-relaxed text-[var(--cf-ink-soft)] sm:text-base">
               ClipForge polls XML RSS feeds and runs lightweight <code className="text-[var(--cf-ink)]">yt-dlp</code> metadata checks for uploads and ended livestreams from the past 24 hours—saving 100% of your OAuth API quota for publishing.
@@ -94,12 +91,11 @@ export function CreatorsAndWalkthrough({
           </div>
 
           <div className="cf-card flex items-center gap-3 px-4 py-3 text-xs">
-            <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xs font-bold text-white"
-              style={{ background: activeCreator.accent }}
-            >
-              {activeCreator.initials}
-            </div>
+            <img
+              src={`${import.meta.env.BASE_URL}${activeCreator.imageSrc}`}
+              alt={activeCreator.name}
+              className="h-10 w-10 shrink-0 rounded-xl border border-[var(--cf-border-strong)] object-cover object-top"
+            />
             <div className="min-w-0">
               <div className="truncate font-semibold text-[var(--cf-ink)]">
                 {activeCreator.name}{' '}
@@ -116,65 +112,70 @@ export function CreatorsAndWalkthrough({
           </div>
         </div>
 
-        <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {SOURCE_CREATORS.map((creator, index) => {
-            const selected = index === selectedCreatorIdx;
-            const clipSrc = `${import.meta.env.BASE_URL}videos/clip-${(index % 3) + 1}.mp4`;
+        {/* Clipping.net-style 2-row continuous horizontal creator portrait wall */}
+        <div className="cf-creators-wall cf-creators-mask mt-8 space-y-3.5 overflow-hidden py-1">
+          {[0, 1].map((rowIdx) => {
+            const rowCreators =
+              rowIdx === 0
+                ? SOURCE_CREATORS
+                : [...SOURCE_CREATORS.slice(4), ...SOURCE_CREATORS.slice(0, 4)];
+            const loopCreators = [...rowCreators, ...rowCreators];
             return (
-              <button
-                key={creator.channelId}
-                type="button"
-                onMouseEnter={() => setSelectedCreatorIdx(index)}
-                onFocus={() => setSelectedCreatorIdx(index)}
-                onClick={() => setSelectedCreatorIdx(index)}
-                className={`cf-card group relative flex flex-col justify-between overflow-hidden p-4 text-left transition-all duration-300 ${
-                  selected
-                    ? 'border-[var(--cf-border-strong)] ring-1 ring-[var(--cf-border-strong)] -translate-y-1 shadow-xl'
-                    : 'hover:border-[var(--cf-border-strong)] hover:-translate-y-0.5'
-                }`}
+              <div
+                key={rowIdx}
+                className={
+                  rowIdx === 0
+                    ? 'cf-creators-track-a gap-3.5'
+                    : 'cf-creators-track-b gap-3.5'
+                }
               >
-                <video
-                  src={clipSrc}
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
-                  className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-top transition-transform duration-700 ${
-                    selected ? 'scale-105 opacity-35' : 'opacity-20 group-hover:scale-105 group-hover:opacity-30'
-                  }`}
-                />
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[var(--cf-bg-card)] via-[var(--cf-bg-card)]/75 to-transparent" />
-                <div className="relative z-10 flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className="flex h-9 w-9 items-center justify-center rounded-xl text-xs font-bold text-white shadow-sm"
-                      style={{ background: creator.accent }}
+                {loopCreators.map((creator, copyIndex) => {
+                  const origIdx = SOURCE_CREATORS.findIndex(
+                    (c) => c.channelId === creator.channelId,
+                  );
+                  const selected = origIdx === selectedCreatorIdx;
+                  return (
+                    <button
+                      key={`${rowIdx}-${creator.channelId}-${copyIndex}`}
+                      type="button"
+                      onMouseEnter={() => setSelectedCreatorIdx(origIdx)}
+                      onFocus={() => setSelectedCreatorIdx(origIdx)}
+                      onClick={() => setSelectedCreatorIdx(origIdx)}
+                      className={`group relative h-40 w-40 shrink-0 cursor-pointer overflow-hidden rounded-2xl border bg-zinc-950 text-left transition-all duration-300 sm:h-44 sm:w-44 ${
+                        selected
+                          ? 'border-white/50 ring-2 ring-white/25 -translate-y-1 shadow-xl'
+                          : 'border-[var(--cf-border)] hover:border-[var(--cf-border-strong)] hover:-translate-y-0.5'
+                      }`}
                     >
-                      {creator.initials}
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-[var(--cf-ink)]">
-                        {creator.name}
-                      </div>
-                      <div className="text-[11px] text-[var(--cf-ink-muted)]">
-                        {creator.handle}
-                      </div>
-                    </div>
-                  </div>
-                  <span className="rounded-md border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--cf-ink-muted)]">
-                    #{index + 1}
-                  </span>
-                </div>
+                      <img
+                        src={`${import.meta.env.BASE_URL}${creator.imageSrc}`}
+                        alt={creator.name}
+                        loading="lazy"
+                        className={`h-full w-full object-cover object-top transition-transform duration-500 ${
+                          selected ? 'scale-105' : 'group-hover:scale-105'
+                        }`}
+                      />
+                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 
-                <div className="mt-4 flex items-center justify-between border-t border-[var(--cf-border)] pt-3 text-[11px]">
-                  <span className="truncate pr-2 text-[var(--cf-ink-soft)]">
-                    {creator.niche}
-                  </span>
-                  <span className="shrink-0 font-semibold text-emerald-400">
-                    {creator.avgScore}
-                  </span>
-                </div>
-              </button>
+                      <div className="absolute top-2.5 right-2.5 rounded-md border border-white/15 bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white/90 backdrop-blur-sm">
+                        #{origIdx + 1}
+                      </div>
+
+                      <div className="absolute inset-x-0 bottom-0 p-3 text-white">
+                        <div className="truncate text-xs font-bold leading-tight">
+                          {creator.name}
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px]">
+                          <span className="truncate text-zinc-300">{creator.handle}</span>
+                          <span className="shrink-0 font-mono font-semibold text-emerald-400">
+                            {creator.avgScore}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             );
           })}
         </div>
@@ -341,7 +342,7 @@ export function CreatorsAndWalkthrough({
                 Auto-publish at 07:00 + inspect YouTube, IG & FB telemetry
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--cf-ink-soft)]">
-                Scheduled runners publish cleanly via YouTube Data API, Meta Graph Reels, and Facebook Pages, alert Telegram if processed backlog dips below 7 days, and stream full retention + reach curves into ClipForge Studio.
+                Scheduled runners publish cleanly via YouTube Data API, Meta Graph Reels, and Facebook Pages, send Gmail alerts if processed backlog dips below 7 days, and stream full retention + reach curves into ClipForge Studio.
               </p>
 
               <div className="mt-4 grid grid-cols-3 gap-2.5">
@@ -421,10 +422,10 @@ export function CreatorsAndWalkthrough({
               </div>
               {(walkthroughMode === 'solo'
                 ? [
-                    'Private repo owns config.json, Drive folders & Telegram chat ID',
+                    'Private repo owns config.json, Drive folders & Gmail alert address',
                     'Companion Studio UI edits 20 fonts, 10 caption motions & 12 filters',
                     '50/50 split between clean (Cclips) and styled (Pclips) queues',
-                    '7-day queue starvation check alerts Telegram automatically',
+                    '7-day queue starvation check emails Gmail automatically',
                   ]
                 : [
                     'Runs heavier faster-whisper + BlazeFace batches at 05:00 daily',
@@ -442,7 +443,7 @@ export function CreatorsAndWalkthrough({
               ))}
             </div>
 
-            <div className="mt-6 flex flex-wrap gap-3">
+            <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={onUseTemplate}
@@ -452,14 +453,10 @@ export function CreatorsAndWalkthrough({
                 Start From Template
                 <ArrowRight className="h-4 w-4" />
               </button>
-              <button
-                type="button"
-                onClick={onOpenStudioPreview}
-                className="cf-cta-secondary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-medium"
-              >
-                <Activity className="h-4 w-4" />
-                Inspect Analytics Studio
-              </button>
+              <span className="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-4 py-2 text-xs font-semibold text-emerald-400">
+                <Sparkles className="h-3.5 w-3.5" />
+                Includes Studio &amp; Multi-Platform Analytics
+              </span>
             </div>
 
             <div className="mt-4 flex items-center gap-2 text-xs text-[var(--cf-ink-muted)]">

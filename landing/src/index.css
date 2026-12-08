@@ -135,6 +135,39 @@ body {
   animation-play-state: paused;
 }
 
+/* Clipping.net-style 2-row continuous creator portrait wall */
+@keyframes cf-creators-scroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.cf-creators-track-a {
+  display: flex;
+  width: max-content;
+  animation: cf-creators-scroll 38s linear infinite;
+}
+
+.cf-creators-track-b {
+  display: flex;
+  width: max-content;
+  animation: cf-creators-scroll 46s linear infinite;
+  animation-delay: -18s;
+}
+
+.cf-creators-wall:hover .cf-creators-track-a,
+.cf-creators-wall:hover .cf-creators-track-b {
+  animation-play-state: paused;
+}
+
+.cf-creators-mask {
+  mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, black 6%, black 94%, transparent 100%);
+}
+
 /* Staggered reveal on scroll / tab switch */
 @keyframes cf-rise-in {
   0% {
@@ -183,6 +216,8 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .cf-marquee-track,
+  .cf-creators-track-a,
+  .cf-creators-track-b,
   .cf-dropdown-enter,
   .cf-rise-in,
   .cf-word-active {

@@ -12,14 +12,14 @@
 Google Drive
  ├── Aclips/    ← Raw best-moment clips (Stage 1)
  ├── Cclips/    ← Fully edited 9:16 clips ready to upload (Stage 2)
- ├── Pclips/    ← Overflow backlog (>6/day cap, max 7 days before Telegram alert)
+ ├── Pclips/    ← Overflow backlog (>6/day cap, max 7 days before Gmail alert)
  └── Uploaded/  ← Archived after successful social upload
 
 Daily Schedule (configurable in config.json)
  ├── 05:00  Edit window: scan 8 channels → chunk → extract moments → Top-6 → edit → Cclips/
  ├── 07:00  Upload window starts (1 video every 10 min: 07:00..07:50, max 6/day)
  ├── 50/50  Backlog rule: 3 fresh from Cclips/ + 3 oldest from Pclips/ (when available)
- └── 08:00  7-day backlog check: Telegram Bot alert if any clip sits in Pclips/ >= 7 days
+ └── 08:00  7-day backlog check: Gmail email alert if any clip sits in Pclips/ >= 7 days
 ```
 
 ---
@@ -66,7 +66,7 @@ Fill in the credentials you use:
 | `YOUTUBE_CLIENT_SECRETS_FILE`, `YOUTUBE_TOKEN_FILE` | YouTube Data API v3 OAuth2 (`youtube.upload` scope) |
 | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL` | Instagram Graph API Reels publishing |
 | `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Facebook Page Reels Graph API |
-| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | 7-day `Pclips/` backlog alert notifications |
+| `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | 7-day `Pclips/` backlog Gmail alert notifications |
 | `YT_COOKIES_FILE` | Optional Netscape `cookies.txt` for `yt-dlp` |
 | `CLIPFORGE_TIMEZONE` | IANA timezone for 5 AM / 7 AM windows (default `UTC`) |
 
@@ -110,7 +110,7 @@ Add these **Secrets**:
 - `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`
 - `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`
 - `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID`
-- `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
+- `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO`
 - Optional for VPS offload: `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR`
 
 Add these **Variables** (optional):

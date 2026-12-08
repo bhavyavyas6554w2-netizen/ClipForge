@@ -196,11 +196,11 @@ def main(argv: list[str] | None = None) -> int:
 
     backlog_parser = subparsers.add_parser(
         "check-backlog",
-        help="Check Pclips/ for clips >= 7 days old and send Telegram alert",
+        help="Check Pclips/ for clips >= 7 days old and send Gmail alert",
     )
     backlog_parser.add_argument("--source", choices=["drive", "local"], default="drive")
     backlog_parser.add_argument("--pclips-dir", type=Path, default=None)
-    backlog_parser.add_argument("--dry-run", action="store_true", help="Format alert without calling Telegram API")
+    backlog_parser.add_argument("--dry-run", action="store_true", help="Format alert without sending Gmail")
 
     edit_win_parser = subparsers.add_parser(
         "run-edit-window",

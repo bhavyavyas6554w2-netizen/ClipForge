@@ -15,16 +15,15 @@ import {
   UserSquare2,
   X,
 } from 'lucide-react';
-import { FacebookIcon, InstagramIcon, YouTubeIcon } from './PlatformIcons';
+import { FacebookIcon, GitHubIcon, InstagramIcon, YouTubeIcon } from './PlatformIcons';
 
 type MenuKey = 'pipeline' | 'destinations' | 'playbooks' | 'compare' | null;
 
 interface NavbarProps {
-  onOpenStudioPreview: () => void;
   onScrollToSection: (id: string) => void;
 }
 
-export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) {
+export function Navbar({ onScrollToSection }: NavbarProps) {
   const [openMenu, setOpenMenu] = useState<MenuKey>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -99,9 +98,9 @@ export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) 
             href="https://github.com/bhavyavyas6554w2-netizen/ClipForge"
             target="_blank"
             rel="noreferrer"
-            className="cf-cta-primary inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
+            className="cf-cta-primary inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold"
           >
-            <FolderGit2 className="h-3.5 w-3.5" />
+            <GitHubIcon className="h-3.5 w-3.5" />
             GitHub Repo
             <ArrowUpRight className="h-3.5 w-3.5" />
           </a>
@@ -149,7 +148,7 @@ export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) 
                       icon: BarChart3,
                       title: 'Studio Analytics Rollup',
                       desc: 'Full YouTube Studio, Instagram Insights, Facebook Reels & Total view.',
-                      target: 'studio-showcase',
+                      target: 'walkthrough',
                     },
                   ].map((card) => {
                     const Icon = card.icon;
@@ -157,14 +156,7 @@ export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) 
                       <button
                         key={card.title}
                         type="button"
-                        onClick={() => {
-                          if (card.target === 'studio-showcase') {
-                            setOpenMenu(null);
-                            onOpenStudioPreview();
-                          } else {
-                            jumpTo(card.target);
-                          }
-                        }}
+                        onClick={() => jumpTo(card.target)}
                         className="cf-card flex cursor-pointer items-start gap-3 rounded-xl p-3.5 text-left"
                       >
                         <span
@@ -263,7 +255,7 @@ export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) 
                 {[
                   { icon: FolderGit2, title: 'GitHub Template Guide', desc: 'Click "Use this template", isolate your private repo & configure Actions secrets.', target: 'deploy' },
                   { icon: Server, title: 'External VPS Offload', desc: 'Connect scripts/vps_runner.sh over SSH for fast Whisper + FFmpeg 9:16 renders.', target: 'deploy' },
-                  { icon: BookOpen, title: '50/50 Backlog & Telegram', desc: 'How Cclips/ & Pclips/ split 3+3 daily with 7-day Telegram backlog alerts.', target: 'faq' },
+                  { icon: BookOpen, title: '50/50 Backlog & Gmail', desc: 'How Cclips/ & Pclips/ split 3+3 daily with 7-day Gmail backlog alerts.', target: 'faq' },
                 ].map((pb) => {
                   const Icon = pb.icon;
                   return (
@@ -338,16 +330,17 @@ export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) 
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => {
-                setMobileOpen(false);
-                onOpenStudioPreview();
-              }}
-              className="cf-cta-primary mt-2 cursor-pointer rounded-lg px-4 py-2.5 text-xs font-semibold"
+            <a
+              href="https://github.com/bhavyavyas6554w2-netizen/ClipForge"
+              target="_blank"
+              rel="noreferrer"
+              onClick={() => setMobileOpen(false)}
+              className="cf-cta-primary mt-2 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold"
             >
-              Open Studio Preview
-            </button>
+              <GitHubIcon className="h-3.5 w-3.5" />
+              GitHub Repo
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </a>
           </div>
         </div>
       )}

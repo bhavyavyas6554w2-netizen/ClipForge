@@ -25,7 +25,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     platformLabel: 'YouTube Shorts',
     creator: 'IShowSpeed',
     handle: '@IShowSpeed',
-    title: '0.01s Last-Frame Clutch Reaction',
+    title: 'He Was A Cop The Whole Time!',
     captionWords: ['WAIT', 'FOR', 'THE', 'FINAL', 'SECOND!'],
     facecamLayout: 'Round PiP',
     fontName: 'Montserrat Captions',
@@ -40,10 +40,10 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     id: 'ig-clip',
     platform: 'instagram',
     platformLabel: 'Instagram Reels',
-    creator: 'MrBeast Gaming',
-    handle: '@MrBeastGaming',
-    title: '100-Player Secret Trap Challenge',
-    captionWords: ['NO', 'ONE', 'SURVIVED', 'THIS', 'TRAP'],
+    creator: 'IShowSpeed',
+    handle: '@IShowSpeed',
+    title: '1 Second Left Escape in GTA 6!',
+    captionWords: ['1', 'SECOND', 'LEFT', 'ESCAPE', 'NOW!'],
     facecamLayout: 'Top Half Cam',
     fontName: 'Bangers',
     viewsLabel: '571.5K plays',
@@ -57,10 +57,10 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     id: 'fb-clip',
     platform: 'facebook',
     platformLabel: 'Facebook Reels',
-    creator: 'Mikecrack',
-    handle: '@Mikecrack',
-    title: 'Diamond Base Trolling Moment',
-    captionWords: ['HE', 'FELL', 'RIGHT', 'INTO', 'IT!'],
+    creator: 'IShowSpeed',
+    handle: '@IShowSpeed',
+    title: 'GTA 6 Million Dollar Challenge!',
+    captionWords: ['MILLION', 'DOLLAR', 'CHALLENGE', 'WIN!'],
     facecamLayout: 'Left Split Cam',
     fontName: 'Cinzel',
     viewsLabel: '417.7K views',
@@ -72,7 +72,18 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
   },
 ];
 
-export const SOURCE_CREATORS = [
+export interface SourceCreator {
+  name: string;
+  handle: string;
+  channelId: string;
+  niche: string;
+  avgScore: string;
+  accent: string;
+  initials: string;
+  imageSrc: string;
+}
+
+export const SOURCE_CREATORS: SourceCreator[] = [
   {
     name: 'IShowSpeed',
     handle: '@IShowSpeed',
@@ -81,6 +92,7 @@ export const SOURCE_CREATORS = [
     avgScore: '0.94',
     accent: 'from-red-500/30 to-amber-500/20',
     initials: 'IS',
+    imageSrc: 'creators/ishowspeed.jpg',
   },
   {
     name: 'MrBeast Gaming',
@@ -90,6 +102,7 @@ export const SOURCE_CREATORS = [
     avgScore: '0.91',
     accent: 'from-sky-500/30 to-indigo-500/20',
     initials: 'MB',
+    imageSrc: 'creators/mrbeast-gaming.jpg',
   },
   {
     name: 'Mikecrack',
@@ -99,6 +112,7 @@ export const SOURCE_CREATORS = [
     avgScore: '0.89',
     accent: 'from-amber-500/30 to-orange-500/20',
     initials: 'MK',
+    imageSrc: 'creators/mikecrack.jpg',
   },
   {
     name: 'JuegaGerman',
@@ -108,6 +122,7 @@ export const SOURCE_CREATORS = [
     avgScore: '0.87',
     accent: 'from-emerald-500/30 to-teal-500/20',
     initials: 'JG',
+    imageSrc: 'creators/juegagerman.jpg',
   },
   {
     name: 'Jess No Limit',
@@ -117,6 +132,17 @@ export const SOURCE_CREATORS = [
     avgScore: '0.86',
     accent: 'from-violet-500/30 to-purple-500/20',
     initials: 'JN',
+    imageSrc: 'creators/jess-no-limit.jpg',
+  },
+  {
+    name: 'Techno Gamerz',
+    handle: '@TechnoGamerzOfficial',
+    channelId: 'UCX8pnu3DYUnx8qy8V_c6oHg',
+    niche: 'GTA & Story Gaming',
+    avgScore: '0.86',
+    accent: 'from-amber-500/30 to-yellow-500/20',
+    initials: 'TG',
+    imageSrc: 'creators/techno-gamerz.jpg',
   },
   {
     name: 'Fernanfloo',
@@ -126,15 +152,17 @@ export const SOURCE_CREATORS = [
     avgScore: '0.85',
     accent: 'from-lime-500/30 to-emerald-500/20',
     initials: 'FF',
+    imageSrc: 'creators/fernanfloo.jpg',
   },
   {
-    name: 'Skibidi Toilet',
-    handle: '@skibidi',
-    channelId: 'UCsSsgPaZ2GSmO6il8Cb5iGA',
-    niche: 'Viral Animation Shorts',
-    avgScore: '0.84',
-    accent: 'from-cyan-500/30 to-blue-500/20',
-    initials: 'ST',
+    name: 'Total Gaming',
+    handle: '@TotalGaming093',
+    channelId: 'UC5c9VlYTSvDGyyIDBrNVBkw',
+    niche: 'Battle Royale & Commentary',
+    avgScore: '0.83',
+    accent: 'from-orange-500/30 to-red-500/20',
+    initials: 'TA',
+    imageSrc: 'creators/total-gaming.jpg',
   },
   {
     name: 'TheDonato',
@@ -144,18 +172,33 @@ export const SOURCE_CREATORS = [
     avgScore: '0.82',
     accent: 'from-rose-500/30 to-pink-500/20',
     initials: 'TD',
+    imageSrc: 'creators/thedonato.jpg',
   },
 ];
 
-export const MARQUEE_STACK_ITEMS = [
-  'YouTube Data API v3',
-  'YouTube Analytics API',
-  'Instagram Graph API',
-  'Facebook Graph API',
-  'Google Drive API',
-  'FreeLLM API',
-  'Telegram Bot API',
-  'YouTube RSS Feeds',
+export type MarqueeIconKey =
+  | 'youtube'
+  | 'instagram'
+  | 'facebook'
+  | 'drive'
+  | 'freellm'
+  | 'gmail'
+  | 'rss';
+
+export interface MarqueeStackItem {
+  label: string;
+  icon: MarqueeIconKey;
+}
+
+export const MARQUEE_STACK_ITEMS: MarqueeStackItem[] = [
+  { label: 'YouTube Data API v3', icon: 'youtube' },
+  { label: 'YouTube Analytics API', icon: 'youtube' },
+  { label: 'Instagram Graph API', icon: 'instagram' },
+  { label: 'Facebook Graph API', icon: 'facebook' },
+  { label: 'Google Drive API', icon: 'drive' },
+  { label: 'FreeLLM API', icon: 'freellm' },
+  { label: 'Gmail Alert API', icon: 'gmail' },
+  { label: 'YouTube RSS Feeds', icon: 'rss' },
 ];
 
 export interface ScheduleMilestone {
@@ -171,7 +214,7 @@ export const DAILY_AUTOMATION_TIMELINE: ScheduleMilestone[] = [
     time: '05:00',
     phase: 'Scan & Chunk',
     title: '24h RSS channel scan + 1h FFmpeg chunks',
-    detail: 'Checks all 8 YouTube channels via Atom RSS + yt-dlp without burning YouTube search quota, then segments long VODs.',
+    detail: 'Checks your configured YouTube channels via Atom RSS + yt-dlp without burning YouTube search quota, then segments long VODs.',
     folder: 'temp/chunks/',
   },
   {
@@ -205,19 +248,19 @@ export const DAILY_AUTOMATION_TIMELINE: ScheduleMilestone[] = [
   {
     time: '08:00',
     phase: 'Backlog Guard',
-    title: '7-day aging check + Telegram Bot alert',
-    detail: 'Pings your Telegram chat if any clip waits 7+ days in Pclips/, and updates analytics telemetry.',
-    folder: 'Telegram Bot',
+    title: '7-day aging check + Gmail email alert',
+    detail: 'Sends a Gmail alert if any clip waits 7+ days in Pclips/, and updates analytics telemetry.',
+    folder: 'Gmail Alert',
   },
 ];
 
 export const FAQ_ITEMS = [
   {
     q: 'How does "Use this template" work for my own channels?',
-    a: 'Click "Use this template" on GitHub to spin up your own private repository. Add your Google Drive, YouTube OAuth, Meta Graph API, FreeLLM, and Telegram secrets in GitHub Settings, then customize everything from the included ClipForge Studio UI.',
+    a: 'Click "Use this template" on GitHub to spin up your own private repository. Add your Google Drive, YouTube OAuth, Meta Graph API, FreeLLM, and Gmail alert secrets in GitHub Settings, then customize everything from the included ClipForge Studio UI.',
   },
   {
-    q: 'Does scanning 8 YouTube channels burn daily YouTube API quota?',
+    q: 'Does scanning YouTube channels burn daily YouTube API quota?',
     a: 'No. ClipForge uses zero-quota YouTube channel Atom RSS feeds combined with yt-dlp metadata checks to detect new uploads and ended livestreams from the last 24 hours, saving your YouTube Data API quota strictly for Shorts uploads and Analytics.',
   },
   {

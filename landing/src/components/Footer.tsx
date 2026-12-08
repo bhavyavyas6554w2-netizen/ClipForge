@@ -6,7 +6,6 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 interface FooterProps {
   themeMode: ThemeMode;
   onThemeChange: (mode: ThemeMode) => void;
-  onOpenStudioPreview: () => void;
 }
 
 const FOOTER_COLUMNS = [
@@ -34,7 +33,7 @@ const FOOTER_COLUMNS = [
       { label: 'Use GitHub Template', href: '#deploy' },
       { label: 'External Linux VPS', href: '#deploy' },
       { label: '50/50 Cclips & Pclips', href: '#walkthrough' },
-      { label: '7-Day Telegram Guard', href: '#timeline' },
+      { label: '7-Day Gmail Guard', href: '#timeline' },
     ],
   },
   {
@@ -60,7 +59,6 @@ const FOOTER_COLUMNS = [
 export function Footer({
   themeMode,
   onThemeChange,
-  onOpenStudioPreview,
 }: FooterProps) {
   return (
     <footer className="relative overflow-hidden border-t border-[var(--cf-border)] bg-[var(--cf-bg-elevated)] pt-16">
@@ -137,12 +135,8 @@ export function Footer({
                   <li key={link.label}>
                     <a
                       href={link.href}
-                      onClick={(e) => {
-                        if (link.label === 'Studio Config UI') {
-                          e.preventDefault();
-                          onOpenStudioPreview();
-                        }
-                      }}
+                      target={link.href.startsWith('http') ? '_blank' : undefined}
+                      rel={link.href.startsWith('http') ? 'noreferrer' : undefined}
                       className="text-xs text-[var(--cf-ink-soft)] transition hover:text-[var(--cf-ink)]"
                     >
                       {link.label}
@@ -159,13 +153,10 @@ export function Footer({
           <span>
             ClipForge Open Template Showcase · Zero credentials shipped in public source.
           </span>
-          <button
-            type="button"
-            onClick={onOpenStudioPreview}
-            className="font-medium text-[var(--cf-ink-soft)] hover:text-[var(--cf-ink)]"
-          >
-            Launch Private Studio Setup →
-          </button>
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--cf-border)] bg-[var(--cf-bg-card)] px-3 py-1 font-medium text-[var(--cf-ink-soft)]">
+            <Sparkles className="h-3 w-3 text-amber-400" />
+            Private Studio UI &amp; Analytics included in repo
+          </span>
         </div>
       </div>
 

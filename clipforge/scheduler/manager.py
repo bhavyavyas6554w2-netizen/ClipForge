@@ -25,11 +25,11 @@ from clipforge.scanner import (
 )
 from clipforge.scheduler.alerts import (
     AgedBacklogItem,
-    TelegramAlertResult,
+    GmailAlertResult,
     find_aged_backlog_items,
     format_backlog_alert_message,
     parse_iso_datetime,
-    send_telegram_alert,
+    send_gmail_alert,
 )
 from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
 from clipforge.uploader import PlatformUploadResult, build_upload_metadata, upload_to_platforms
@@ -111,7 +111,7 @@ class SlotExecutionReport:
     uploads_today_after: int = 0
     platform_results: list[PlatformUploadResult] = field(default_factory=list)
     overflow_moved_count: int = 0
-    alert_result: TelegramAlertResult | None = None
+    alert_result: GmailAlertResult | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -134,7 +134,7 @@ class DailyRunReport:
     plan: DailyUploadPlan
     slot_reports: list[SlotExecutionReport]
     overflow_moved_count: int
-    alert_result: TelegramAlertResult | None
+    alert_result: GmailAlertResult | None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -614,8 +614,10 @@ def check_backlog_and_alert(
     now: datetime | None = None,
     dry_run: bool = False,
     http_session: Any | None = None,
-) -> tuple[list[AgedBacklogItem], TelegramAlertResult | None]:
-    """Check Pclips/ for clips aged >= backlog_alert_days and send Telegram alert if needed."""
+    smtp_factory: Callable[..., Any] | None = None,
+) -> tuple[list[AgedBacklogItem], GmailAlertResult | None]:
+    """Check Pclips/ for clips aged >= backlog_alert_days and send Gmail alert if needed."""
+    _ = http_session
     assert cfg.schedule is not None
     _, pclips, _, _, _ = _load_pools(
         cfg=cfg,
@@ -637,11 +639,12 @@ def check_backlog_and_alert(
         max_age_days=cfg.schedule.backlog_alert_days,
         brand_name=cfg.brand_name,
     )
-    alert_res = send_telegram_alert(
-        telegram_cfg=cfg.telegram,
+    alert_res = send_gmail_alert(
+        gmail_cfg=cfg.gmail_alert,
         message=msg,
         aged_count=len(aged),
-        session=http_session,
+        brand_name=cfg.brand_name,
+        smtp_factory=smtp_factory,
         dry_run=dry_run,
     )
     return aged, alert_res
@@ -659,6 +662,7 @@ def run_next_upload_slot(
     dry_run: bool = True,
     youtube_service: Any | None = None,
     http_session: Any | None = None,
+    smtp_factory: Callable[..., Any] | None = None,
 ) -> SlotExecutionReport:
     """Execute the single next 10-minute upload slot (ideal for cron / GitHub Actions)."""
     assert cfg.schedule is not None
@@ -745,18 +749,19 @@ def run_next_upload_slot(
             dry_run=dry_run,
         )
 
-    alert_res: TelegramAlertResult | None = None
+    alert_res: GmailAlertResult | None = None
     if plan.aged_backlog:
         msg = format_backlog_alert_message(
             plan.aged_backlog,
             max_age_days=cfg.schedule.backlog_alert_days,
             brand_name=cfg.brand_name,
         )
-        alert_res = send_telegram_alert(
-            telegram_cfg=cfg.telegram,
+        alert_res = send_gmail_alert(
+            gmail_cfg=cfg.gmail_alert,
             message=msg,
             aged_count=len(plan.aged_backlog),
-            session=http_session,
+            brand_name=cfg.brand_name,
+            smtp_factory=smtp_factory,
             dry_run=dry_run,
         )
 
@@ -787,6 +792,7 @@ def run_daily_upload_batch(
     dry_run: bool = True,
     youtube_service: Any | None = None,
     http_session: Any | None = None,
+    smtp_factory: Callable[..., Any] | None = None,
 ) -> DailyRunReport:
     """Execute today's full 6-clip upload batch (10-min cadence) + Pclips overflow + 7-day alert."""
     assert cfg.schedule is not None
@@ -881,18 +887,19 @@ def run_daily_upload_batch(
         dry_run=dry_run,
     )
 
-    alert_res: TelegramAlertResult | None = None
+    alert_res: GmailAlertResult | None = None
     if plan.aged_backlog:
         msg = format_backlog_alert_message(
             plan.aged_backlog,
             max_age_days=cfg.schedule.backlog_alert_days,
             brand_name=cfg.brand_name,
         )
-        alert_res = send_telegram_alert(
-            telegram_cfg=cfg.telegram,
+        alert_res = send_gmail_alert(
+            gmail_cfg=cfg.gmail_alert,
             message=msg,
             aged_count=len(plan.aged_backlog),
-            session=http_session,
+            brand_name=cfg.brand_name,
+            smtp_factory=smtp_factory,
             dry_run=dry_run,
         )
 

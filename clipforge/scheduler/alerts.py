@@ -1,20 +1,18 @@
-"""Phase 4: 7-day Pclips/ backlog aging detection and Telegram Bot API alerts."""
+"""Phase 4: 7-day Pclips/ backlog aging detection and Gmail email alerts."""
 
 from __future__ import annotations
 
 import logging
+import smtplib
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from email.message import EmailMessage
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
-import requests
-
-from clipforge.config import TelegramConfig
+from clipforge.config import GmailAlertConfig
 
 logger = logging.getLogger(__name__)
-
-TELEGRAM_API_BASE = "https://api.telegram.org"
 
 
 @dataclass(frozen=True)
@@ -35,14 +33,15 @@ class AgedBacklogItem:
 
 
 @dataclass(frozen=True)
-class TelegramAlertResult:
-    """Result of checking backlog aging and sending a Telegram alert."""
+class GmailAlertResult:
+    """Result of checking backlog aging and sending a Gmail alert."""
 
     sent: bool
     dry_run: bool
     aged_count: int
     message: str
     status: str
+    recipient: str | None = None
     error: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,7 +107,7 @@ def format_backlog_alert_message(
     max_age_days: int = 7,
     brand_name: str = "ClipForge",
 ) -> str:
-    """Format a concise Telegram alert listing clips stuck in Pclips/ >= max_age_days."""
+    """Format a concise Gmail alert listing clips stuck in Pclips/ >= max_age_days."""
     lines = [
         f"⚠️ {brand_name} Backlog Alert: {len(aged_items)} clip(s) in Pclips/ for >= {max_age_days} days"
     ]
@@ -122,65 +121,70 @@ def format_backlog_alert_message(
     return "\n".join(lines)
 
 
-def send_telegram_alert(
-    telegram_cfg: TelegramConfig | None,
+def send_gmail_alert(
+    gmail_cfg: GmailAlertConfig | None,
     message: str,
     aged_count: int = 0,
-    session: Any | None = None,
+    brand_name: str = "ClipForge",
+    smtp_factory: Callable[..., Any] | None = None,
     dry_run: bool = False,
     timeout_seconds: int = 20,
-) -> TelegramAlertResult:
-    """Send a Telegram Bot API message (or simulate in dry-run mode)."""
+) -> GmailAlertResult:
+    """Send a Gmail SMTP email alert (or simulate in dry-run mode)."""
+    recipient = gmail_cfg.recipient_email if gmail_cfg else None
     if dry_run:
-        logger.info("[DRY-RUN] Telegram alert (%d aged items):\n%s", aged_count, message)
-        return TelegramAlertResult(
+        logger.info("[DRY-RUN] Gmail alert (%d aged items):\n%s", aged_count, message)
+        return GmailAlertResult(
             sent=False,
             dry_run=True,
             aged_count=aged_count,
             message=message,
             status="dry_run",
+            recipient=recipient,
         )
 
-    if telegram_cfg is None or not telegram_cfg.is_configured:
-        return TelegramAlertResult(
+    if gmail_cfg is None or not gmail_cfg.is_configured:
+        return GmailAlertResult(
             sent=False,
             dry_run=False,
             aged_count=aged_count,
             message=message,
             status="unconfigured",
-            error="TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID must be set in .env.",
+            recipient=recipient,
+            error="GMAIL_ALERT_EMAIL and GMAIL_APP_PASSWORD must be set in .env.",
         )
 
-    http = session or requests
-    url = f"{TELEGRAM_API_BASE}/bot{telegram_cfg.bot_token}/sendMessage"
+    assert gmail_cfg.email is not None
+    assert gmail_cfg.app_password is not None
+    to_addr = gmail_cfg.recipient_email or gmail_cfg.email
+
+    email_msg = EmailMessage()
+    email_msg["Subject"] = f"[{brand_name}] Backlog Alert: {aged_count} aged clip(s) in Pclips/"
+    email_msg["From"] = gmail_cfg.email
+    email_msg["To"] = to_addr
+    email_msg.set_content(message)
+
+    connector = smtp_factory or smtplib.SMTP_SSL
     try:
-        resp = http.post(
-            url,
-            json={
-                "chat_id": telegram_cfg.chat_id,
-                "text": message,
-                "disable_web_page_preview": True,
-            },
-            timeout=timeout_seconds,
-        )
-        resp.raise_for_status()
-        data = resp.json() or {}
-        ok = bool(data.get("ok", True))
-        return TelegramAlertResult(
-            sent=ok,
+        with connector(gmail_cfg.smtp_host, gmail_cfg.smtp_port, timeout=timeout_seconds) as server:
+            server.login(gmail_cfg.email, gmail_cfg.app_password)
+            server.send_message(email_msg)
+        return GmailAlertResult(
+            sent=True,
             dry_run=False,
             aged_count=aged_count,
             message=message,
-            status="sent" if ok else "api_error",
-            error=None if ok else f"Telegram API returned ok=false: {data}",
+            status="sent",
+            recipient=to_addr,
         )
     except Exception as exc:
-        logger.error("Failed to send Telegram alert: %s", exc)
-        return TelegramAlertResult(
+        logger.error("Failed to send Gmail alert: %s", exc)
+        return GmailAlertResult(
             sent=False,
             dry_run=False,
             aged_count=aged_count,
             message=message,
             status="failed",
+            recipient=to_addr,
             error=str(exc),
         )
