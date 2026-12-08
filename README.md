@@ -9,6 +9,10 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
 [![Live Showcase](https://img.shields.io/badge/Live%20Showcase-GitHub%20Pages-0EA5E9?logo=githubpages&logoColor=white)](https://bhavyavyas6554w2-netizen.github.io/ClipForge/)
 
+### Live Output Preview
+
+https://github.com/user-attachments/assets/d408a225-dc00-4793-a82a-d1eb4d362c76
+
 > [!IMPORTANT]
 > **Using this GitHub Template:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**. Never run live automation workflows, OAuth tokens, browser cookies, or personal channel configurations from a public repository or fork. See [SECURITY.md](SECURITY.md) for secrets hygiene.
 
