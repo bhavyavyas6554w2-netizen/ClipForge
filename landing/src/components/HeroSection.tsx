@@ -96,8 +96,16 @@ export function HeroSection({
                 key={activeClip.id}
                 className="cf-rise-in relative z-20 flex h-[385px] w-[228px] flex-col justify-between overflow-hidden rounded-2xl border border-white/20 bg-zinc-950 p-4 text-white shadow-2xl"
               >
+                <video
+                  src={`${import.meta.env.BASE_URL}${activeClip.videoSrc}`}
+                  autoPlay={playing}
+                  loop
+                  muted={muted}
+                  playsInline
+                  className="pointer-events-none absolute inset-0 h-full w-full object-cover"
+                />
                 <div
-                  className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${activeClip.gradient} opacity-90`}
+                  className={`pointer-events-none absolute inset-0 bg-gradient-to-b ${activeClip.gradient} opacity-45`}
                 />
 
                 {/* Top Facecam + Brand Watermark */}
@@ -246,10 +254,10 @@ export function HeroSection({
         {/* Rearranged Bento 4-Stat Strip Spanning Full Container Width */}
         <div className="mt-14 grid grid-cols-2 gap-3.5 sm:grid-cols-4">
           {[
-            { label: 'Monitored YouTube channels', value: '8 Channels', sub: 'Zero search quota RSS' },
-            { label: 'Subtitle font presets', value: '20 Fonts', sub: '10 animations • 12 filters' },
-            { label: 'Scheduled daily uploads', value: '6 / day', sub: '50/50 fresh + backlog' },
-            { label: 'Multi-platform delivery', value: '3 Feeds', sub: 'YT Shorts • IG • FB Reels' },
+            { label: 'Monitored YouTube channels', value: 'Select Channel', sub: 'Zero search quota RSS' },
+            { label: 'Subtitle font presets', value: '20 Subtitles', sub: '10 animations • 12 filters' },
+            { label: 'MediaPipe auto-framing', value: 'Facecam', sub: '6 auto-detected layouts' },
+            { label: 'Visual config & branding', value: 'Full Customization', sub: 'Studio UI + config.json' },
           ].map((stat) => (
             <div key={stat.label} className="cf-card rounded-xl p-4">
               <div className="text-[11px] font-medium" style={{ color: 'var(--cf-ink-muted)' }}>

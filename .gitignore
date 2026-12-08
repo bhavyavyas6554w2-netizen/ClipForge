@@ -21,6 +21,7 @@ assets/fonts/*.ttf
 assets/fonts/*.otf
 assets/models/*.tflite
 *.mp4
+!landing/public/videos/*.mp4
 *.mkv
 *.webm
 *.part

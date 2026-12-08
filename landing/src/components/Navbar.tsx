@@ -93,25 +93,18 @@ export function Navbar({ onOpenStudioPreview, onScrollToSection }: NavbarProps) 
           </nav>
         </div>
 
-        {/* Right: Template CTA + Studio Preview */}
+        {/* Right: GitHub Repo */}
         <div className="hidden items-center gap-2.5 md:flex">
-          <button
-            type="button"
-            onClick={() => jumpTo('deploy')}
-            className="cf-cta-secondary inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold"
-          >
-            <FolderGit2 className="h-3.5 w-3.5" />
-            Use Template
-          </button>
-          <button
-            type="button"
-            onClick={onOpenStudioPreview}
-            data-testid="nav-studio-preview"
+          <a
+            href="https://github.com/bhavyavyas6554w2-netizen/ClipForge"
+            target="_blank"
+            rel="noreferrer"
             className="cf-cta-primary inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-4 py-2 text-xs font-semibold"
           >
-            Dashboard
+            <FolderGit2 className="h-3.5 w-3.5" />
+            GitHub Repo
             <ArrowUpRight className="h-3.5 w-3.5" />
-          </button>
+          </a>
         </div>
 
         {/* Mobile Menu Button */}

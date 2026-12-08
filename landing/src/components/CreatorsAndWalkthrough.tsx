@@ -119,6 +119,7 @@ export function CreatorsAndWalkthrough({
         <div className="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {SOURCE_CREATORS.map((creator, index) => {
             const selected = index === selectedCreatorIdx;
+            const clipSrc = `${import.meta.env.BASE_URL}videos/clip-${(index % 3) + 1}.mp4`;
             return (
               <button
                 key={creator.channelId}
@@ -126,13 +127,24 @@ export function CreatorsAndWalkthrough({
                 onMouseEnter={() => setSelectedCreatorIdx(index)}
                 onFocus={() => setSelectedCreatorIdx(index)}
                 onClick={() => setSelectedCreatorIdx(index)}
-                className={`cf-card group flex flex-col justify-between p-4 text-left transition-all duration-200 ${
+                className={`cf-card group relative flex flex-col justify-between overflow-hidden p-4 text-left transition-all duration-300 ${
                   selected
-                    ? 'border-[var(--cf-border-strong)] ring-1 ring-[var(--cf-border-strong)] -translate-y-0.5'
-                    : 'hover:border-[var(--cf-border-strong)]'
+                    ? 'border-[var(--cf-border-strong)] ring-1 ring-[var(--cf-border-strong)] -translate-y-1 shadow-xl'
+                    : 'hover:border-[var(--cf-border-strong)] hover:-translate-y-0.5'
                 }`}
               >
-                <div className="flex items-start justify-between gap-2">
+                <video
+                  src={clipSrc}
+                  autoPlay
+                  loop
+                  muted
+                  playsInline
+                  className={`pointer-events-none absolute inset-0 h-full w-full object-cover object-top transition-transform duration-700 ${
+                    selected ? 'scale-105 opacity-35' : 'opacity-20 group-hover:scale-105 group-hover:opacity-30'
+                  }`}
+                />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[var(--cf-bg-card)] via-[var(--cf-bg-card)]/75 to-transparent" />
+                <div className="relative z-10 flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5">
                     <div
                       className="flex h-9 w-9 items-center justify-center rounded-xl text-xs font-bold text-white shadow-sm"

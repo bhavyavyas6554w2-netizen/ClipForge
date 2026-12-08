@@ -34,7 +34,7 @@ const VPS_STEPS = [
 ];
 
 export function ScheduleRulerAndDeploy({
-  onOpenStudioPreview,
+  onOpenStudioPreview: _onOpenStudioPreview,
 }: ScheduleRulerAndDeployProps) {
   const [activeTickIdx, setActiveTickIdx] = useState(3);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
@@ -44,7 +44,7 @@ export function ScheduleRulerAndDeploy({
     DAILY_AUTOMATION_TIMELINE[activeTickIdx] ?? DAILY_AUTOMATION_TIMELINE[0];
 
   const handleCopyCommand = () => {
-    const cmd = 'git clone https://github.com/bhavyavyas6554w2-netizen/ClipForge.git && cd ClipForge';
+    const cmd = 'gh repo clone bhavyavyas6554w2-netizen/ClipForge';
     if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
       navigator.clipboard.writeText(cmd).catch(() => {});
     }
@@ -238,7 +238,7 @@ export function ScheduleRulerAndDeploy({
                 rel="noreferrer"
                 className="cf-cta-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
               >
-                Open GitHub Template Repo
+                Open GitHub Repo
               </a>
               <button
                 type="button"
@@ -275,13 +275,14 @@ export function ScheduleRulerAndDeploy({
             </div>
 
             <div className="mt-7 flex flex-wrap gap-3 border-t border-[var(--cf-border)] pt-5">
-              <button
-                type="button"
-                onClick={onOpenStudioPreview}
+              <a
+                href="https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases"
+                target="_blank"
+                rel="noreferrer"
                 className="cf-cta-secondary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
               >
-                Preview Private Studio UI
-              </button>
+                View GitHub Releases
+              </a>
               <a
                 href="#faq"
                 className="inline-flex items-center px-3 py-2.5 text-sm text-[var(--cf-ink-muted)] hover:text-[var(--cf-ink)]"

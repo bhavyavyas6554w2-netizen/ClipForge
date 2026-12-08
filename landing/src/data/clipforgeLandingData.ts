@@ -15,6 +15,7 @@ export interface ShowcaseClip {
   slotLabel: string;
   gradient: string;
   accentColor: string;
+  videoSrc: string;
 }
 
 export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
@@ -33,6 +34,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     slotLabel: '07:00 Cclips/',
     gradient: 'from-red-600/35 via-zinc-900 to-black',
     accentColor: '#ef4444',
+    videoSrc: 'videos/clip-1.mp4',
   },
   {
     id: 'ig-clip',
@@ -49,6 +51,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     slotLabel: '07:10 Pclips/',
     gradient: 'from-pink-600/35 via-purple-950/50 to-black',
     accentColor: '#ec4899',
+    videoSrc: 'videos/clip-2.mp4',
   },
   {
     id: 'fb-clip',
@@ -65,6 +68,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     slotLabel: '07:20 Cclips/',
     gradient: 'from-blue-600/35 via-zinc-900 to-black',
     accentColor: '#3b82f6',
+    videoSrc: 'videos/clip-3.mp4',
   },
 ];
 
@@ -144,18 +148,14 @@ export const SOURCE_CREATORS = [
 ];
 
 export const MARQUEE_STACK_ITEMS = [
-  'IShowSpeed',
-  'MrBeast Gaming',
-  'YouTube RSS',
-  'Faster-Whisper',
-  'MediaPipe BlazeFace',
-  'FFmpeg 9:16',
+  'YouTube Data API v3',
+  'YouTube Analytics API',
+  'Instagram Graph API',
+  'Facebook Graph API',
   'Google Drive API',
-  'YouTube Shorts',
-  'Instagram Reels',
-  'Facebook Reels',
-  'Telegram Alerts',
-  'GitHub Actions',
+  'FreeLLM API',
+  'Telegram Bot API',
+  'YouTube RSS Feeds',
 ];
 
 export interface ScheduleMilestone {
