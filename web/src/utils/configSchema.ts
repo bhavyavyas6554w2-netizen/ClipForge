@@ -320,6 +320,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         asInt(scannerRaw.request_timeout_seconds, defaults.scanner.request_timeout_seconds),
       ),
       include_shorts: asBool(scannerRaw.include_shorts, defaults.scanner.include_shorts),
+      english_only: asBool(scannerRaw.english_only, defaults.scanner.english_only),
+      allow_unknown_language: asBool(
+        scannerRaw.allow_unknown_language,
+        defaults.scanner.allow_unknown_language,
+      ),
     },
     download: {
       output_dir: asStr(dlRaw.output_dir, defaults.download.output_dir),
@@ -363,6 +368,21 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         asInt(momentsRaw.freellm_timeout_seconds, defaults.moments.freellm_timeout_seconds),
       ),
       reencode_clips: asBool(momentsRaw.reencode_clips, defaults.moments.reencode_clips),
+      deduplicate_clips: asBool(
+        momentsRaw.deduplicate_clips,
+        defaults.moments.deduplicate_clips,
+      ),
+      dedup_overlap_ratio: Math.min(
+        1.0,
+        Math.max(
+          0.1,
+          asFloat(momentsRaw.dedup_overlap_ratio, defaults.moments.dedup_overlap_ratio),
+        ),
+      ),
+      clip_history_file: asStr(
+        momentsRaw.clip_history_file,
+        defaults.moments.clip_history_file,
+      ),
     },
     drive: {
       aclips_folder_name: asStr(driveRaw.aclips_folder_name, defaults.drive.aclips_folder_name),
@@ -576,6 +596,8 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       max_rss_entries: Math.max(1, Math.round(cfg.scanner.max_rss_entries)),
       request_timeout_seconds: Math.max(1, Math.round(cfg.scanner.request_timeout_seconds)),
       include_shorts: Boolean(cfg.scanner.include_shorts),
+      english_only: Boolean(cfg.scanner.english_only),
+      allow_unknown_language: Boolean(cfg.scanner.allow_unknown_language),
     },
     download: {
       output_dir: cfg.download.output_dir.trim() || 'temp/downloads',
@@ -606,6 +628,11 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       freellm_model: cfg.moments.freellm_model.trim() || 'gpt-4o-mini',
       freellm_timeout_seconds: Math.max(10, Math.round(cfg.moments.freellm_timeout_seconds)),
       reencode_clips: Boolean(cfg.moments.reencode_clips),
+      deduplicate_clips: Boolean(cfg.moments.deduplicate_clips),
+      dedup_overlap_ratio: Number(
+        Math.min(1.0, Math.max(0.1, cfg.moments.dedup_overlap_ratio)).toFixed(2),
+      ),
+      clip_history_file: cfg.moments.clip_history_file.trim() || 'temp/clip_history.json',
     },
     drive: {
       aclips_folder_name: cfg.drive.aclips_folder_name.trim() || 'Aclips',
@@ -705,6 +732,13 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
     issues.push({
       path: 'moments.min_clip_seconds',
       message: 'Min clip seconds must be <= max clip seconds.',
+      severity: 'error',
+    });
+  }
+  if (cfg.moments.deduplicate_clips && !cfg.moments.clip_history_file.trim()) {
+    issues.push({
+      path: 'moments.clip_history_file',
+      message: 'Clip history file path is required when deduplication is enabled.',
       severity: 'error',
     });
   }

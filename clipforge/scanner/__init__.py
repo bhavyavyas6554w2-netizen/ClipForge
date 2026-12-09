@@ -1,7 +1,20 @@
 """ClipForge scanner package: YouTube scanner, downloader, chunker, moment extractor & Top-6 selector."""
 
 from clipforge.scanner.chunker import ChunkResult, get_video_duration, split_into_chunks
-from clipforge.scanner.downloader import download_video
+from clipforge.scanner.dedup import (
+    ClipHistoryEntry,
+    infer_chunk_offset_seconds,
+    is_duplicate_clip,
+    load_clip_history_file,
+    load_entries_from_drive,
+    load_entries_from_local_stage_dirs,
+    load_extraction_dedup_history,
+    load_selection_dedup_history,
+    parse_history_entry,
+    record_clips_in_history,
+    save_clip_history_file,
+)
+from clipforge.scanner.downloader import build_format_selector, download_video
 from clipforge.scanner.moment_extractor import (
     EnergyPeak,
     ExtractedClip,
@@ -26,8 +39,10 @@ from clipforge.scanner.selector import (
     select_top_clips_from_local,
 )
 from clipforge.scanner.youtube_scanner import (
+    LanguageDecision,
     ScannedVideo,
     build_rss_url,
+    evaluate_video_language,
     fetch_channel_rss,
     scan_channel,
     scan_channels_sequentially,
@@ -36,8 +51,10 @@ from clipforge.scanner.youtube_scanner import (
 __all__ = [
     "ChunkResult",
     "ClipCandidateRecord",
+    "ClipHistoryEntry",
     "EnergyPeak",
     "ExtractedClip",
+    "LanguageDecision",
     "MomentCandidate",
     "RankedClip",
     "ScannedVideo",
@@ -45,16 +62,28 @@ __all__ = [
     "SelectionResult",
     "TranscriptSegment",
     "TranscriptWord",
+    "build_format_selector",
     "build_moment_candidates",
     "build_rss_url",
     "cut_clip_ffmpeg",
     "detect_audio_energy_peaks",
     "download_video",
+    "evaluate_video_language",
     "extract_audio_wav",
     "extract_best_moments",
     "fetch_channel_rss",
     "get_video_duration",
+    "infer_chunk_offset_seconds",
+    "is_duplicate_clip",
+    "load_clip_history_file",
+    "load_entries_from_drive",
+    "load_entries_from_local_stage_dirs",
+    "load_extraction_dedup_history",
+    "load_selection_dedup_history",
+    "parse_history_entry",
     "rank_clips",
+    "record_clips_in_history",
+    "save_clip_history_file",
     "scan_channel",
     "scan_channels_sequentially",
     "score_candidates_with_freellm",

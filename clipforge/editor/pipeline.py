@@ -6,7 +6,7 @@ import json
 import logging
 import subprocess
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -58,6 +58,9 @@ class EditedClipResult:
     drive_video_file_id: str | None = None
     drive_metadata_file_id: str | None = None
     created_at: str = ""
+    video_id: str = ""
+    start_sec: float | None = None
+    end_sec: float | None = None
 
 
 def probe_video_info(video_path: Path) -> tuple[int, int, float, bool]:
@@ -124,6 +127,12 @@ def _edited_app_properties(result: EditedClipResult) -> dict[str, str]:
         "resolution": f"{result.width}x{result.height}",
         "stage": "cclips",
     }
+    if result.video_id:
+        raw["video_id"] = result.video_id
+    if result.start_sec is not None:
+        raw["start_sec"] = f"{result.start_sec:.3f}"
+    if result.end_sec is not None:
+        raw["end_sec"] = f"{result.end_sec:.3f}"
     safe: dict[str, str] = {}
     for k, v in raw.items():
         budget = max(0, 120 - len(k.encode("utf-8")))
@@ -155,26 +164,10 @@ def upload_edited_clip_to_cclips(
         overwrite=overwrite,
     )
 
-    updated = EditedClipResult(
-        clip_id=result.clip_id,
-        source_clip_path=result.source_clip_path,
-        output_path=result.output_path,
-        metadata_path=result.metadata_path,
-        channel_name=result.channel_name,
-        hook_title=result.hook_title,
-        width=result.width,
-        height=result.height,
-        duration_seconds=result.duration_seconds,
-        facecam_detected=result.facecam_detected,
-        facecam_layout=result.facecam_layout,
-        subtitle_font=result.subtitle_font,
-        subtitle_animation=result.subtitle_animation,
-        subtitle_filter=result.subtitle_filter,
-        word_count=result.word_count,
-        end_card_applied=result.end_card_applied,
+    updated = replace(
+        result,
         drive_video_file_id=video_file.id,
         drive_metadata_file_id=meta_file.id,
-        created_at=result.created_at,
     )
     payload = asdict(updated)
     payload["source_clip_path"] = str(updated.source_clip_path)
@@ -202,6 +195,11 @@ def edit_clip(
     clip_id = str(sidecar.get("clip_id") or clip_path.stem)
     channel_name = str(sidecar.get("channel_name") or "")
     hook_title = str(sidecar.get("hook_title") or clip_id)
+    video_id = str(sidecar.get("video_id") or "")
+    raw_start = sidecar.get("start_sec") if sidecar.get("start_sec") is not None else sidecar.get("start_seconds")
+    raw_end = sidecar.get("end_sec") if sidecar.get("end_sec") is not None else sidecar.get("end_seconds")
+    start_sec = float(raw_start) if raw_start not in (None, "") else None
+    end_sec = float(raw_end) if raw_end not in (None, "") else None
     existing_words = sidecar.get("words") if isinstance(sidecar.get("words"), list) else None
 
     src_w, src_h, src_duration, has_audio = probe_video_info(clip_path)
@@ -425,6 +423,9 @@ def edit_clip(
         word_count=len(words),
         end_card_applied=end_card_applied,
         created_at=created_at,
+        video_id=video_id,
+        start_sec=start_sec,
+        end_sec=end_sec,
     )
 
     payload = asdict(result)

@@ -18,6 +18,7 @@ from clipforge.editor import edit_clip
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
+    get_video_duration,
     scan_channels_sequentially,
     select_top_clips_from_drive,
     select_top_clips_from_local,
@@ -955,12 +956,14 @@ def run_edit_window(
             url=video.url,
             download_config=cfg.download,
             channel_id=video.channel_id,
+            scanner_config=cfg.scanner,
         )
         chunk_res = split_into_chunks(
             video_path=local_video,
             chunks_dir=cfg.download.chunks_dir,
             chunk_duration_seconds=cfg.download.chunk_duration_seconds,
         )
+        running_offset = 0.0
         for chunk in chunk_res.chunks:
             clips = extract_best_moments(
                 chunk_path=chunk,
@@ -971,11 +974,17 @@ def run_edit_window(
                 video_id=video.video_id,
                 video_title=video.title,
                 source_url=video.url,
+                chunk_offset_seconds=running_offset,
+                drive_client=client,
             )
             extracted_clips.extend(clips)
             if upload_drive and client is not None:
                 for c in clips:
                     client.upload_clip_with_metadata(c, folder="Aclips")
+            try:
+                running_offset += get_video_duration(chunk)
+            except Exception:
+                running_offset += float(cfg.download.chunk_duration_seconds)
 
     if upload_drive and client is not None:
         selection = select_top_clips_from_drive(
@@ -983,12 +992,23 @@ def run_edit_window(
             top_k=cfg.drive.top_k,
             target_clip_seconds=cfg.moments.target_clip_seconds,
             tag_selected_on_drive=True,
+            deduplicate_clips=cfg.moments.deduplicate_clips,
+            dedup_overlap_ratio=cfg.moments.dedup_overlap_ratio,
+            clip_history_file=cfg.moments.clip_history_file,
+            local_stage_dirs=[
+                cfg.editor.output_dir,
+                cfg.editor.output_dir.parent / "pclips",
+                cfg.editor.output_dir.parent / "uploaded",
+            ],
         )
     else:
         selection = select_top_clips_from_local(
             clips_dir=cfg.moments.clips_dir,
             top_k=cfg.drive.top_k,
             target_clip_seconds=cfg.moments.target_clip_seconds,
+            deduplicate_clips=cfg.moments.deduplicate_clips,
+            dedup_overlap_ratio=cfg.moments.dedup_overlap_ratio,
+            clip_history_file=cfg.moments.clip_history_file,
         )
 
     edited_ids: list[str] = []

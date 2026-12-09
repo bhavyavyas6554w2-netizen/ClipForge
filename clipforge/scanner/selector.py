@@ -7,8 +7,14 @@ import logging
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
+from clipforge.scanner.dedup import (
+    ClipHistoryEntry,
+    is_duplicate_clip,
+    load_selection_dedup_history,
+    record_clips_in_history,
+)
 from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
 
 logger = logging.getLogger(__name__)
@@ -39,6 +45,8 @@ class ClipCandidateRecord:
     local_clip_path: str | None = None
     local_metadata_path: str | None = None
     tags: list[str] = field(default_factory=list)
+    start_sec: float | None = None
+    end_sec: float | None = None
 
 
 @dataclass(frozen=True)
@@ -162,6 +170,14 @@ def _record_from_metadata_dict(
         if drive_video is not None
         else (Path(local_clip).name if local_clip else f"{clip_id}.mp4")
     )
+    start_seconds = _safe_float(data.get("start_seconds"), _safe_float(data.get("start_sec"), 0.0))
+    end_seconds = _safe_float(data.get("end_seconds"), _safe_float(data.get("end_sec"), 0.0))
+    start_sec = _safe_optional_float(data.get("start_sec"))
+    if start_sec is None:
+        start_sec = start_seconds
+    end_sec = _safe_optional_float(data.get("end_sec"))
+    if end_sec is None:
+        end_sec = end_seconds
     return ClipCandidateRecord(
         clip_id=clip_id,
         filename=filename,
@@ -173,8 +189,8 @@ def _record_from_metadata_dict(
         speech_score=_safe_float(data.get("speech_score"), 0.0),
         llm_score=_safe_optional_float(data.get("llm_score")),
         duration_seconds=_safe_float(data.get("duration_seconds"), 0.0),
-        start_seconds=_safe_float(data.get("start_seconds"), 0.0),
-        end_seconds=_safe_float(data.get("end_seconds"), 0.0),
+        start_seconds=start_seconds,
+        end_seconds=end_seconds,
         scoring_mode=str(data.get("scoring_mode") or "unknown"),
         hook_title=str(data.get("hook_title") or ""),
         reason=str(data.get("reason") or ""),
@@ -184,7 +200,87 @@ def _record_from_metadata_dict(
         local_clip_path=str(local_clip) if local_clip else None,
         local_metadata_path=str(meta_path) if meta_path else None,
         tags=[str(t) for t in (data.get("tags") or [])],
+        start_sec=start_sec,
+        end_sec=end_sec,
     )
+
+
+def _filter_duplicate_candidates(
+    candidates: list[ClipCandidateRecord],
+    known_history: Sequence[ClipHistoryEntry],
+    overlap_ratio: float,
+) -> list[ClipCandidateRecord]:
+    """Skip candidates whose (video_id, start_sec, end_sec) overlaps history or earlier picks."""
+    ordered = sorted(
+        candidates,
+        key=lambda c: (
+            -c.composite_score,
+            -(c.llm_score if c.llm_score is not None else -1.0),
+            c.clip_id,
+        ),
+    )
+    kept: list[ClipCandidateRecord] = []
+    batch_accepted: list[ClipHistoryEntry] = []
+
+    for cand in ordered:
+        vid = (cand.video_id or "").strip()
+        c_start = cand.start_sec if cand.start_sec is not None else cand.start_seconds
+        c_end = cand.end_sec if cand.end_sec is not None else cand.end_seconds
+        if vid and c_end > c_start:
+            applicable = [
+                entry
+                for entry in known_history
+                if not (entry.stage == "aclips" and entry.clip_name == cand.clip_id)
+            ]
+            if is_duplicate_clip(vid, c_start, c_end, applicable, overlap_ratio=overlap_ratio) or is_duplicate_clip(
+                vid, c_start, c_end, batch_accepted, overlap_ratio=overlap_ratio
+            ):
+                logger.info(
+                    "Selector skipping duplicate clip '%s' (video_id=%s, [%.2fs-%.2fs]).",
+                    cand.clip_id,
+                    vid,
+                    c_start,
+                    c_end,
+                )
+                continue
+            batch_accepted.append(
+                ClipHistoryEntry(
+                    video_id=vid,
+                    start_sec=c_start,
+                    end_sec=c_end,
+                    clip_name=cand.clip_id,
+                    stage="selected",
+                )
+            )
+        kept.append(cand)
+    return kept
+
+
+def _record_selected_in_history(
+    history_file: Path | None,
+    selected: Sequence[RankedClip],
+) -> None:
+    if history_file is None or not selected:
+        return
+    now_iso = datetime.now(timezone.utc).isoformat()
+    entries: list[ClipHistoryEntry] = []
+    for item in selected:
+        c = item.clip
+        c_start = c.start_sec if c.start_sec is not None else c.start_seconds
+        c_end = c.end_sec if c.end_sec is not None else c.end_seconds
+        if c.video_id and c_end > c_start:
+            entries.append(
+                ClipHistoryEntry(
+                    video_id=c.video_id,
+                    start_sec=c_start,
+                    end_sec=c_end,
+                    clip_name=c.clip_id,
+                    created_at=now_iso,
+                    stage="selected",
+                )
+            )
+    if entries:
+        record_clips_in_history(history_file, entries)
 
 
 def select_top_clips_from_local(
@@ -193,6 +289,10 @@ def select_top_clips_from_local(
     target_clip_seconds: float = 45.0,
     max_per_channel: int | None = None,
     manifest_output: Path | None = None,
+    deduplicate_clips: bool = True,
+    dedup_overlap_ratio: float = 0.5,
+    clip_history_file: Path | None = None,
+    stage_dirs: Sequence[Path] | None = None,
 ) -> SelectionResult:
     """Scan local Aclips directory metadata sidecars and select Top-K cross-channel clips."""
     clips_dir = Path(clips_dir)
@@ -223,12 +323,39 @@ def select_top_clips_from_local(
             if record is not None:
                 candidates.append(record)
 
+    resolved_history = (
+        clip_history_file
+        if clip_history_file is not None
+        else (clips_dir.parent / "clip_history.json")
+    )
+    if deduplicate_clips:
+        check_dirs = (
+            list(stage_dirs)
+            if stage_dirs is not None
+            else [
+                clips_dir.parent / "cclips",
+                clips_dir.parent / "pclips",
+                clips_dir.parent / "uploaded",
+            ]
+        )
+        known_history = load_selection_dedup_history(
+            history_file=resolved_history,
+            local_stage_dirs=check_dirs,
+        )
+        candidates = _filter_duplicate_candidates(
+            candidates=candidates,
+            known_history=known_history,
+            overlap_ratio=dedup_overlap_ratio,
+        )
+
     result = rank_clips(
         candidates=candidates,
         top_k=top_k,
         target_clip_seconds=target_clip_seconds,
         max_per_channel=max_per_channel,
     )
+    if deduplicate_clips:
+        _record_selected_in_history(resolved_history, result.selected)
 
     if manifest_output is not None:
         manifest_output = Path(manifest_output)
@@ -250,6 +377,10 @@ def select_top_clips_from_drive(
     fetch_sidecar_json: bool = True,
     tag_selected_on_drive: bool = False,
     manifest_output: Path | None = None,
+    deduplicate_clips: bool = True,
+    dedup_overlap_ratio: float = 0.5,
+    clip_history_file: Path | None = None,
+    local_stage_dirs: Sequence[Path] | None = None,
 ) -> SelectionResult:
     """List clips in Google Drive Aclips/, rank cross-channel, and return Top-K."""
     files = drive_client.list_files(folder=folder, order_by="createdTime asc")
@@ -288,12 +419,27 @@ def select_top_clips_from_drive(
         if record is not None:
             candidates.append(record)
 
+    if deduplicate_clips:
+        known_history = load_selection_dedup_history(
+            history_file=clip_history_file,
+            local_stage_dirs=local_stage_dirs or (),
+            drive_client=drive_client,
+            drive_folders=("Cclips", "Pclips", "Uploaded"),
+        )
+        candidates = _filter_duplicate_candidates(
+            candidates=candidates,
+            known_history=known_history,
+            overlap_ratio=dedup_overlap_ratio,
+        )
+
     result = rank_clips(
         candidates=candidates,
         top_k=top_k,
         target_clip_seconds=target_clip_seconds,
         max_per_channel=max_per_channel,
     )
+    if deduplicate_clips and clip_history_file is not None:
+        _record_selected_in_history(clip_history_file, result.selected)
 
     if tag_selected_on_drive:
         for ranked in result.selected:

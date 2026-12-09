@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yt_dlp
 
 from clipforge.config import ChannelConfig, DownloadConfig, ScannerConfig, load_config
 from clipforge.scanner.chunker import get_video_duration, split_into_chunks
-from clipforge.scanner.downloader import download_video
+from clipforge.scanner.downloader import build_format_selector, download_video
 from clipforge.scanner.youtube_scanner import (
     build_rss_url,
     parse_rss_xml,
@@ -69,7 +71,32 @@ def test_load_config_and_env_override(tmp_path: Path, monkeypatch: pytest.Monkey
     assert len(cfg.channels) == 1
     assert cfg.get_channel("ishowspeed") is not None
     assert cfg.get_channel("@IShowSpeed") is not None
+    assert cfg.scanner.english_only is True
+    assert cfg.scanner.allow_unknown_language is True
     assert cfg.download.cookies_file == (tmp_path / "my_cookies.txt").resolve()
+
+    repo_cfg = load_config(Path("config.json"))
+    assert repo_cfg.scanner.english_only is True
+    assert repo_cfg.scanner.allow_unknown_language is True
+
+    cfg_file_false = tmp_path / "config_false.json"
+    cfg_file_false.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "scanner": {
+                    "lookback_hours": 12,
+                    "english_only": False,
+                    "allow_unknown_language": False,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_false = load_config(config_path=cfg_file_false, env_path=env_file)
+    assert cfg_false.scanner.english_only is False
+    assert cfg_false.scanner.allow_unknown_language is False
 
 
 def test_parse_rss_xml_and_build_url() -> None:
@@ -250,3 +277,283 @@ def test_chunker_with_real_ffmpeg(tmp_path: Path) -> None:
     for chunk in split_res.chunks:
         assert chunk.is_file()
         assert get_video_duration(chunk) > 0.5
+
+
+def test_scan_channel_language_filtering_and_ai_dubs(caplog: pytest.LogCaptureFixture) -> None:
+    now = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
+    channel = ChannelConfig(name="MultiLangCreator", channel_id="UC_MULTI")
+
+    xml = _make_sample_rss(
+        [
+            ("hi_no_en", "Hindi Only", now - timedelta(hours=2), now - timedelta(hours=2)),
+            ("ru_no_en", "Russian Only", now - timedelta(hours=3), now - timedelta(hours=3)),
+            ("hi_with_dub", "Hindi With English Dub", now - timedelta(hours=4), now - timedelta(hours=4)),
+            ("ru_with_dub", "Russian With Upper EN Dub", now - timedelta(hours=5), now - timedelta(hours=5)),
+            ("en_native", "Native English", now - timedelta(hours=6), now - timedelta(hours=6)),
+            ("unknown_lang", "No Lang Metadata", now - timedelta(hours=7), now - timedelta(hours=7)),
+            ("hi_vid_en_only", "Hindi Audio Video Tagged En", now - timedelta(hours=8), now - timedelta(hours=8)),
+        ]
+    )
+
+    base_ts = (now - timedelta(hours=2)).timestamp()
+    metadata_by_id = {
+        "hi_no_en": {
+            "id": "hi_no_en",
+            "title": "Hindi Only",
+            "webpage_url": "https://www.youtube.com/watch?v=hi_no_en",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": "hi",
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4"},
+                {"format_id": "140-hi", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "hi"},
+            ],
+        },
+        "ru_no_en": {
+            "id": "ru_no_en",
+            "title": "Russian Only",
+            "webpage_url": "https://www.youtube.com/watch?v=ru_no_en",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": "ru",
+            "formats": [
+                {"format_id": "251-ru", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "ru"},
+            ],
+        },
+        "hi_with_dub": {
+            "id": "hi_with_dub",
+            "title": "Hindi With English Dub",
+            "webpage_url": "https://www.youtube.com/watch?v=hi_with_dub",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": "hi",
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4"},
+                {"format_id": "140-hi", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "hi"},
+                {
+                    "format_id": "140-en",
+                    "vcodec": "none",
+                    "acodec": "mp4a.40.2",
+                    "ext": "m4a",
+                    "language": "en-US",
+                    "format_note": "English (auto-dubbed)",
+                },
+            ],
+        },
+        "ru_with_dub": {
+            "id": "ru_with_dub",
+            "title": "Russian With Upper EN Dub",
+            "webpage_url": "https://www.youtube.com/watch?v=ru_with_dub",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": None,
+            "formats": [
+                {"format_id": "251-ru", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "ru"},
+                {"format_id": "251-en", "vcodec": "none", "acodec": "opus", "ext": "webm", "language": "EN-GB"},
+            ],
+        },
+        "en_native": {
+            "id": "en_native",
+            "title": "Native English",
+            "webpage_url": "https://www.youtube.com/watch?v=en_native",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": "en",
+            "formats": [],
+        },
+        "unknown_lang": {
+            "id": "unknown_lang",
+            "title": "No Lang Metadata",
+            "webpage_url": "https://www.youtube.com/watch?v=unknown_lang",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": None,
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "language": None},
+                {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": None},
+            ],
+        },
+        "hi_vid_en_only": {
+            "id": "hi_vid_en_only",
+            "title": "Hindi Audio Video Tagged En",
+            "webpage_url": "https://www.youtube.com/watch?v=hi_vid_en_only",
+            "live_status": "not_live",
+            "timestamp": base_ts,
+            "language": "hi",
+            "formats": [
+                {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "language": "en"},
+                {"format_id": "140-hi", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": "hi"},
+            ],
+        },
+    }
+
+    def fake_extract(url: str, cookies_file: Path | None = None) -> dict:
+        vid = url.split("v=")[-1]
+        return metadata_by_id[vid]
+
+    caplog.set_level(logging.INFO)
+    with (
+        patch("clipforge.scanner.youtube_scanner.fetch_channel_rss", return_value=parse_rss_xml(xml)),
+        patch("clipforge.scanner.youtube_scanner._extract_ytdlp_metadata", side_effect=fake_extract),
+    ):
+        found_default = scan_channel(
+            channel,
+            ScannerConfig(lookback_hours=24, english_only=True, allow_unknown_language=True),
+            now=now,
+        )
+
+    assert [v.video_id for v in found_default] == [
+        "hi_with_dub",
+        "ru_with_dub",
+        "en_native",
+        "unknown_lang",
+    ]
+    by_id = {v.video_id: v for v in found_default}
+    assert by_id["hi_with_dub"].has_english_audio_track is True
+    assert by_id["hi_with_dub"].language == "hi"
+    assert by_id["ru_with_dub"].has_english_audio_track is True
+    assert by_id["en_native"].has_english_audio_track is True
+    assert by_id["unknown_lang"].has_english_audio_track is False
+    assert by_id["unknown_lang"].language is None
+
+    assert "lang=hi, no English audio track" in caplog.text
+    assert "lang=ru, no English audio track" in caplog.text
+
+    # Strict unknown language rejection
+    with (
+        patch("clipforge.scanner.youtube_scanner.fetch_channel_rss", return_value=parse_rss_xml(xml)),
+        patch("clipforge.scanner.youtube_scanner._extract_ytdlp_metadata", side_effect=fake_extract),
+    ):
+        found_strict = scan_channel(
+            channel,
+            ScannerConfig(lookback_hours=24, english_only=True, allow_unknown_language=False),
+            now=now,
+        )
+    assert [v.video_id for v in found_strict] == ["hi_with_dub", "ru_with_dub", "en_native"]
+
+    # English filter disabled -> all videos accepted
+    with (
+        patch("clipforge.scanner.youtube_scanner.fetch_channel_rss", return_value=parse_rss_xml(xml)),
+        patch("clipforge.scanner.youtube_scanner._extract_ytdlp_metadata", side_effect=fake_extract),
+    ):
+        found_all = scan_channel(
+            channel,
+            ScannerConfig(lookback_hours=24, english_only=False, allow_unknown_language=False),
+            now=now,
+        )
+    assert len(found_all) == 7
+    all_by_id = {v.video_id: v for v in found_all}
+    assert all_by_id["hi_no_en"].has_english_audio_track is False
+    assert all_by_id["hi_with_dub"].has_english_audio_track is True
+
+
+def test_downloader_selects_english_ai_dub_and_respects_flags(tmp_path: Path) -> None:
+    dl_cfg = DownloadConfig(output_dir=tmp_path / "dl", chunks_dir=tmp_path / "ch")
+
+    def _select(formats: list[dict], scanner_cfg: ScannerConfig) -> list[str]:
+        spec = build_format_selector(dl_cfg, scanner_config=scanner_cfg)
+        ydl = yt_dlp.YoutubeDL(
+            {
+                "quiet": True,
+                "format": spec,
+                "format_sort": list(dl_cfg.format_sort),
+                "merge_output_format": dl_cfg.merge_output_format,
+            }
+        )
+        selector = ydl.build_format_selector(spec)
+        return [r["format_id"] for r in ydl._select_formats(formats, selector)]
+
+    # 1. Hindi original (higher language_preference=10) + English AI-dubbed M4A (language_preference=-1)
+    dub_m4a_formats = [
+        {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "height": 1080, "protocol": "https"},
+        {
+            "format_id": "140-hi",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "ext": "m4a",
+            "language": "hi",
+            "format_note": "Hindi original",
+            "language_preference": 10,
+            "abr": 128,
+            "protocol": "https",
+        },
+        {
+            "format_id": "140-en",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "ext": "m4a",
+            "language": "en-US",
+            "format_note": "English (auto-dubbed)",
+            "language_preference": -1,
+            "abr": 128,
+            "protocol": "https",
+        },
+    ]
+    assert _select(dub_m4a_formats, ScannerConfig(english_only=True, allow_unknown_language=True)) == ["137+140-en"]
+    assert _select(dub_m4a_formats, ScannerConfig(english_only=False)) == ["137+140-hi"]
+
+    # 2. Russian original M4A + English AI-dubbed Opus/WebM only -> MUST still pick English audio
+    dub_webm_formats = [
+        {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "height": 1080, "protocol": "https"},
+        {
+            "format_id": "140-ru",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "ext": "m4a",
+            "language": "ru",
+            "format_note": "Russian original",
+            "language_preference": 10,
+            "abr": 128,
+            "protocol": "https",
+        },
+        {
+            "format_id": "251-en",
+            "vcodec": "none",
+            "acodec": "opus",
+            "ext": "webm",
+            "language": "en",
+            "format_note": "English (auto-dubbed)",
+            "language_preference": -1,
+            "abr": 160,
+            "protocol": "https",
+        },
+    ]
+    assert _select(dub_webm_formats, ScannerConfig(english_only=True, allow_unknown_language=True)) == ["137+251-en"]
+
+    # 3. Unknown language video -> allowed only when allow_unknown_language=True
+    unknown_formats = [
+        {"format_id": "137", "vcodec": "avc1.640028", "acodec": "none", "ext": "mp4", "height": 1080, "protocol": "https"},
+        {"format_id": "140", "vcodec": "none", "acodec": "mp4a.40.2", "ext": "m4a", "language": None, "abr": 128, "protocol": "https"},
+    ]
+    assert _select(unknown_formats, ScannerConfig(english_only=True, allow_unknown_language=True)) == ["137+140"]
+    assert _select(unknown_formats, ScannerConfig(english_only=True, allow_unknown_language=False)) == []
+
+    # 4. download_video wires scanner_config into YoutubeDL options while keeping mp4 merge
+    out_dir = dl_cfg.output_dir / "UC1"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "vid99.mp4").write_bytes(b"mp4")
+    captured_opts: dict = {}
+
+    class FakeYDL:
+        def __init__(self, opts: dict) -> None:
+            captured_opts.update(opts)
+
+        def __enter__(self) -> FakeYDL:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            return {"id": "vid99", "ext": "mp4"}
+
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDL):
+        download_video(
+            "https://www.youtube.com/watch?v=vid99",
+            dl_cfg,
+            channel_id="UC1",
+            scanner_config=ScannerConfig(english_only=True, allow_unknown_language=False),
+        )
+    assert "language^=en" in captured_opts["format"]
+    assert "language^=?en" not in captured_opts["format"]
+    assert captured_opts["merge_output_format"] == "mp4"

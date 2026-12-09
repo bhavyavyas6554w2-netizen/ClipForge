@@ -78,6 +78,8 @@ def clip_to_app_properties(clip: ExtractedClip) -> dict[str, str]:
         "duration_seconds": f"{clip.duration_seconds:.3f}",
         "start_seconds": f"{clip.start_seconds:.3f}",
         "end_seconds": f"{clip.end_seconds:.3f}",
+        "start_sec": f"{(clip.start_sec if clip.start_sec is not None else clip.start_seconds):.3f}",
+        "end_sec": f"{(clip.end_sec if clip.end_sec is not None else clip.end_seconds):.3f}",
         "scoring_mode": clip.scoring_mode,
         "language": clip.language,
     }
@@ -198,8 +200,8 @@ class GoogleDriveClient:
             return self.config.pclips_folder_name
         raise ValueError(f"Unknown ClipForge Drive stage '{stage}'. Expected Aclips, Cclips, or Pclips.")
 
-    def ensure_folder(self, folder_name: str, parent_id: str | None = None) -> str:
-        """Find or create a folder by name in Drive and return its folder ID."""
+    def find_folder(self, folder_name: str, parent_id: str | None = None) -> str | None:
+        """Find an existing non-trashed folder by name in Drive without creating one."""
         escaped = _escape_query_literal(folder_name)
         q_parts = [
             f"mimeType = '{FOLDER_MIME_TYPE}'",
@@ -221,8 +223,13 @@ class GoogleDriveClient:
             .execute()
         )
         files = resp.get("files") or []
-        if files:
-            return str(files[0]["id"])
+        return str(files[0]["id"]) if files else None
+
+    def ensure_folder(self, folder_name: str, parent_id: str | None = None) -> str:
+        """Find or create a folder by name in Drive and return its folder ID."""
+        existing_id = self.find_folder(folder_name, parent_id=parent_id)
+        if existing_id:
+            return existing_id
 
         body: dict[str, Any] = {
             "name": folder_name,
@@ -241,13 +248,17 @@ class GoogleDriveClient:
         return folder_id
 
     def resolve_folder_id(self, stage_or_id: str) -> str:
-        """Resolve 'Aclips'/'Cclips'/'Pclips' (case-insensitive) or pass through a folder ID."""
+        """Resolve 'Aclips'/'Cclips'/'Pclips'/'Uploaded' or pass through a folder ID."""
         key = stage_or_id.strip().lower()
         if key in self.STAGE_ALIASES:
             if key not in self._folder_cache:
                 folder_name = self._stage_folder_name(key)
                 self._folder_cache[key] = self.ensure_folder(folder_name)
             return self._folder_cache[key]
+        if key == "uploaded":
+            if "uploaded" not in self._folder_cache:
+                self._folder_cache["uploaded"] = self.ensure_folder("Uploaded")
+            return self._folder_cache["uploaded"]
         return stage_or_id.strip()
 
     def ensure_stage_folders(self) -> dict[str, str]:

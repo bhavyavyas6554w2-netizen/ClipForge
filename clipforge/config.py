@@ -32,14 +32,26 @@ class ScannerConfig:
     max_rss_entries: int = 15
     request_timeout_seconds: int = 15
     include_shorts: bool = True
+    english_only: bool = True
+    allow_unknown_language: bool = True
 
 
 DEFAULT_FORMAT_SPEC = (
-    "bv*[vcodec^=avc1][ext=mp4]+ba[language^=en][format_note*=original][ext=m4a]/"
-    "bv*[vcodec^=avc1][ext=mp4]+ba[language^=en][ext=m4a]/"
-    "bv*[vcodec^=avc1][ext=mp4]+ba[format_note*=original][ext=m4a]/"
-    "bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/"
-    "bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b"
+    "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en][format_note*=original][ext=m4a]/"
+    "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en][ext=m4a]/"
+    "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en]/"
+    "bestvideo[ext=mp4]+bestaudio[language^=en][ext=m4a]/"
+    "bestvideo[ext=mp4]+bestaudio[language^=en]/"
+    "bestvideo+bestaudio[language^=en]/"
+    "best[language^=en][ext=mp4]/"
+    "best[language^=en]/"
+    "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=?en][ext=m4a]/"
+    "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=?en]/"
+    "bestvideo[ext=mp4]+bestaudio[language^=?en][ext=m4a]/"
+    "bestvideo[ext=mp4]+bestaudio[language^=?en]/"
+    "bestvideo+bestaudio[language^=?en]/"
+    "best[language^=?en][ext=mp4]/"
+    "best[language^=?en]"
 )
 
 
@@ -76,6 +88,9 @@ class MomentsConfig:
     freellm_model: str = "gpt-4o-mini"
     freellm_timeout_seconds: int = 90
     reencode_clips: bool = True
+    deduplicate_clips: bool = True
+    dedup_overlap_ratio: float = 0.5
+    clip_history_file: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -299,6 +314,8 @@ def load_config(
         max_rss_entries=int(scanner_raw.get("max_rss_entries", 15)),
         request_timeout_seconds=int(scanner_raw.get("request_timeout_seconds", 15)),
         include_shorts=bool(scanner_raw.get("include_shorts", True)),
+        english_only=bool(scanner_raw.get("english_only", True)),
+        allow_unknown_language=bool(scanner_raw.get("allow_unknown_language", True)),
     )
 
     dl_raw = data.get("download", {})
@@ -321,6 +338,7 @@ def load_config(
 
     moments_raw = data.get("moments", {})
     raw_lang = moments_raw.get("whisper_language")
+    raw_overlap = float(moments_raw.get("dedup_overlap_ratio", 0.5))
     moments = MomentsConfig(
         clips_dir=_resolve_path(moments_raw.get("clips_dir", "temp/aclips"), base_dir),
         min_clip_seconds=float(moments_raw.get("min_clip_seconds", 20.0)),
@@ -337,6 +355,11 @@ def load_config(
         freellm_model=str(moments_raw.get("freellm_model", "gpt-4o-mini")),
         freellm_timeout_seconds=int(moments_raw.get("freellm_timeout_seconds", 90)),
         reencode_clips=bool(moments_raw.get("reencode_clips", True)),
+        deduplicate_clips=bool(moments_raw.get("deduplicate_clips", True)),
+        dedup_overlap_ratio=max(0.1, min(1.0, raw_overlap)),
+        clip_history_file=_resolve_path(
+            str(moments_raw.get("clip_history_file", "temp/clip_history.json")), base_dir
+        ),
     )
 
     freellm_key = os.getenv("FREELLM_API_KEY", "").strip() or None

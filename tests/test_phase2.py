@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,11 @@ import pytest
 
 from clipforge.config import DriveConfig, FreeLLMConfig, MomentsConfig, load_config
 from clipforge.scanner.chunker import get_video_duration
+from clipforge.scanner.dedup import (
+    ClipHistoryEntry,
+    is_duplicate_clip,
+    load_clip_history_file,
+)
 from clipforge.scanner.moment_extractor import (
     ExtractedClip,
     MomentCandidate,
@@ -559,3 +565,277 @@ def test_rank_clips_tiebreaker_and_channel_cap() -> None:
     ]
     capped = rank_clips(cands, top_k=2, max_per_channel=1)
     assert [r.clip.clip_id for r in capped.selected] == ["a1", "b1"]
+
+
+def test_dedup_overlap_rules_and_config_defaults() -> None:
+    cfg = load_config(Path("config.json"))
+    assert cfg.moments is not None
+    assert cfg.moments.deduplicate_clips is True
+    assert cfg.moments.dedup_overlap_ratio == pytest.approx(0.5)
+    assert cfg.moments.clip_history_file is not None
+    assert cfg.moments.clip_history_file.name == "clip_history.json"
+
+    history = [
+        ClipHistoryEntry(
+            video_id="vid_abc",
+            start_sec=10.0,
+            end_sec=50.0,
+            clip_name="clip_1",
+            created_at="2026-12-06T05:00:00Z",
+        )
+    ]
+
+    # Exact match -> duplicate
+    assert is_duplicate_clip("vid_abc", 10.0, 50.0, history, overlap_ratio=0.5) is True
+    # >= 50% overlap (20s / 40s = 0.50) -> duplicate
+    assert is_duplicate_clip("vid_abc", 30.0, 70.0, history, overlap_ratio=0.5) is True
+    # < 50% overlap (15s / 40s = 0.375) -> allowed
+    assert is_duplicate_clip("vid_abc", 35.0, 75.0, history, overlap_ratio=0.5) is False
+    # Different non-overlapping timestamps on same video -> allowed
+    assert is_duplicate_clip("vid_abc", 100.0, 140.0, history, overlap_ratio=0.5) is False
+    # Different video_id with identical timestamps -> allowed
+    assert is_duplicate_clip("vid_xyz", 10.0, 50.0, history, overlap_ratio=0.5) is False
+
+
+def test_moment_extractor_deduplication_and_history_persistence(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    chunk_mp4 = _make_dynamic_test_mp4(tmp_path / "chunk_001.mp4", duration_s=24)
+    history_file = tmp_path / "clip_history.json"
+    moments_cfg = MomentsConfig(
+        clips_dir=tmp_path / "aclips",
+        min_clip_seconds=5.0,
+        max_clip_seconds=10.0,
+        target_clip_seconds=7.0,
+        min_gap_seconds=3.0,
+        energy_threshold_z=0.9,
+        min_score_threshold=0.55,
+        reencode_clips=True,
+        deduplicate_clips=True,
+        dedup_overlap_ratio=0.5,
+        clip_history_file=history_file,
+    )
+    freellm_cfg = FreeLLMConfig(
+        api_key="dummy-key",
+        base_url="https://api.example.com/v1",
+        model="gpt-4o-mini",
+    )
+
+    def _make_llm_post(first_score: float, second_score: float):
+        def _fake_post(url: str, **kwargs: object) -> MagicMock:
+            payload = json.loads(kwargs["json"]["messages"][1]["content"])  # type: ignore[index]
+            cands = payload["candidates"]
+            scores = []
+            for idx, c in enumerate(cands):
+                scores.append(
+                    {
+                        "candidate_id": c["candidate_id"],
+                        "score": first_score if idx == 0 else second_score,
+                        "hook_title": f"Hook {idx + 1}",
+                        "reason": "Test",
+                        "tags": ["gaming"],
+                    }
+                )
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            resp.json.return_value = {
+                "choices": [{"message": {"content": json.dumps({"scores": scores})}}]
+            }
+            return resp
+
+        return _fake_post
+
+    # Pass 1: extract only the first moment for vid_same at chunk offset 3600s
+    with patch(
+        "clipforge.scanner.moment_extractor.requests.post",
+        side_effect=_make_llm_post(0.95, 0.20),
+    ):
+        first_run = extract_best_moments(
+            chunk_path=chunk_mp4,
+            moments_cfg=moments_cfg,
+            freellm_cfg=freellm_cfg,
+            channel_name="IShowSpeed",
+            channel_id="UC1",
+            video_id="vid_same",
+            video_title="Stream VOD",
+            whisper_model=_FakeWhisperModel(),
+            chunk_offset_seconds=3600.0,
+        )
+
+    assert len(first_run) == 1
+    c1 = first_run[0]
+    assert c1.start_sec is not None and c1.start_sec >= 3600.0
+    assert c1.end_sec is not None and c1.end_sec > c1.start_sec
+    sidecar1 = json.loads(c1.metadata_path.read_text(encoding="utf-8"))
+    assert sidecar1["video_id"] == "vid_same"
+    assert sidecar1["start_sec"] == pytest.approx(c1.start_sec)
+    assert sidecar1["end_sec"] == pytest.approx(c1.end_sec)
+
+    persisted_after_1 = load_clip_history_file(history_file)
+    assert len(persisted_after_1) == 1
+    assert persisted_after_1[0].video_id == "vid_same"
+
+    # Pass 2: re-scan same video & chunk -> first moment skipped as duplicate, second moment picked!
+    caplog.set_level(logging.INFO)
+    with patch(
+        "clipforge.scanner.moment_extractor.requests.post",
+        side_effect=_make_llm_post(0.98, 0.88),
+    ):
+        second_run = extract_best_moments(
+            chunk_path=chunk_mp4,
+            moments_cfg=moments_cfg,
+            freellm_cfg=freellm_cfg,
+            channel_name="IShowSpeed",
+            channel_id="UC1",
+            video_id="vid_same",
+            video_title="Stream VOD",
+            whisper_model=_FakeWhisperModel(),
+            chunk_offset_seconds=3600.0,
+        )
+
+    assert len(second_run) == 1
+    c2 = second_run[0]
+    assert c2.clip_id != c1.clip_id
+    assert c2.start_sec is not None and c2.start_sec > (c1.end_sec or 0.0)
+    assert "Skipping duplicate clip for video_id=vid_same" in caplog.text
+    assert len(load_clip_history_file(history_file)) == 2
+
+    # Pass 3: different video_id with same timestamps -> allowed!
+    with patch(
+        "clipforge.scanner.moment_extractor.requests.post",
+        side_effect=_make_llm_post(0.95, 0.20),
+    ):
+        third_run = extract_best_moments(
+            chunk_path=chunk_mp4,
+            moments_cfg=moments_cfg,
+            freellm_cfg=freellm_cfg,
+            channel_name="IShowSpeed",
+            channel_id="UC1",
+            video_id="vid_different",
+            video_title="Another VOD",
+            whisper_model=_FakeWhisperModel(),
+            chunk_offset_seconds=3600.0,
+        )
+
+    assert len(third_run) == 1
+    assert third_run[0].video_id == "vid_different"
+    assert len(load_clip_history_file(history_file)) == 3
+
+
+def test_selector_skips_duplicates_across_history_and_stage_folders(tmp_path: Path) -> None:
+    aclips = tmp_path / "aclips"
+    cclips = tmp_path / "cclips"
+    pclips = tmp_path / "pclips"
+    uploaded = tmp_path / "uploaded"
+    for d in (aclips, cclips, pclips, uploaded):
+        d.mkdir(parents=True, exist_ok=True)
+
+    history_file = tmp_path / "clip_history.json"
+    history_file.write_text(
+        json.dumps(
+            {
+                "clips": [
+                    {
+                        "video_id": "v_hist",
+                        "start_sec": 10.0,
+                        "end_sec": 50.0,
+                        "clip_name": "old_hist_clip",
+                        "created_at": "2026-12-05T05:00:00Z",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _seed_local_clip(
+        folder: Path, clip_id: str, video_id: str, start_sec: float, end_sec: float, score: float, suffix: str = ""
+    ) -> None:
+        mp4 = folder / f"{clip_id}{suffix}.mp4"
+        meta = folder / f"{clip_id}{suffix}.json"
+        mp4.write_bytes(b"mp4-bytes")
+        meta.write_text(
+            json.dumps(
+                {
+                    "clip_id": clip_id,
+                    "clip_path": str(mp4),
+                    "channel_name": "IShowSpeed",
+                    "channel_id": "UC1",
+                    "video_id": video_id,
+                    "start_sec": start_sec,
+                    "end_sec": end_sec,
+                    "duration_seconds": end_sec - start_sec,
+                    "composite_score": score,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    # Already-processed clips in Cclips/, Pclips/, Uploaded/
+    _seed_local_clip(cclips, "done_c", "v_cclips", 10.0, 50.0, 0.90, suffix="_edited")
+    _seed_local_clip(pclips, "done_p", "v_pclips", 10.0, 50.0, 0.90, suffix="_edited")
+    _seed_local_clip(uploaded, "done_u", "v_uploaded", 10.0, 50.0, 0.90, suffix="_edited")
+
+    # Candidates in Aclips/
+    _seed_local_clip(aclips, "dup_hist", "v_hist", 20.0, 60.0, 0.99)  # >=50% overlap with 10..50
+    _seed_local_clip(aclips, "dup_cclips", "v_cclips", 10.0, 50.0, 0.97)
+    _seed_local_clip(aclips, "dup_pclips", "v_pclips", 15.0, 55.0, 0.95)
+    _seed_local_clip(aclips, "dup_uploaded", "v_uploaded", 10.0, 50.0, 0.93)
+    _seed_local_clip(aclips, "fresh_same_vid", "v_cclips", 120.0, 160.0, 0.85)  # Unused timestamp!
+    _seed_local_clip(aclips, "fresh_other_vid", "v_new", 10.0, 50.0, 0.80)
+
+    local_res = select_top_clips_from_local(
+        clips_dir=aclips,
+        top_k=6,
+        clip_history_file=history_file,
+    )
+    assert [r.clip.clip_id for r in local_res.selected] == ["fresh_same_vid", "fresh_other_vid"]
+
+    # Also verify Google Drive selector skips clips present in Drive Cclips/, Pclips/, Uploaded/
+    service = _FakeDriveService()
+    client = GoogleDriveClient(
+        service=service,
+        config=DriveConfig(credentials_file=tmp_path / "c.json", token_file=tmp_path / "t.json"),
+    )
+    client.ensure_stage_folders()
+    client.ensure_folder("Uploaded")
+
+    def _upload_drive_clip(folder: str, clip_id: str, video_id: str, start_sec: float, end_sec: float, score: float) -> None:
+        mp4 = tmp_path / f"{folder}_{clip_id}.mp4"
+        meta = tmp_path / f"{folder}_{clip_id}.json"
+        mp4.write_bytes(b"drive-mp4")
+        meta.write_text(
+            json.dumps(
+                {
+                    "clip_id": clip_id,
+                    "channel_name": "IShowSpeed",
+                    "channel_id": "UC1",
+                    "video_id": video_id,
+                    "start_sec": start_sec,
+                    "end_sec": end_sec,
+                    "duration_seconds": end_sec - start_sec,
+                    "composite_score": score,
+                }
+            ),
+            encoding="utf-8",
+        )
+        client.upload_file(mp4, folder=folder, remote_name=f"{clip_id}.mp4", mimetype="video/mp4")
+        client.upload_file(meta, folder=folder, remote_name=f"{clip_id}.json", mimetype="application/json")
+
+    _upload_drive_clip("Cclips", "c_done", "dv_1", 10.0, 50.0, 0.90)
+    _upload_drive_clip("Pclips", "p_done", "dv_2", 10.0, 50.0, 0.90)
+    _upload_drive_clip("Uploaded", "u_done", "dv_3", 10.0, 50.0, 0.90)
+
+    _upload_drive_clip("Aclips", "d_dup_c", "dv_1", 10.0, 50.0, 0.99)
+    _upload_drive_clip("Aclips", "d_dup_p", "dv_2", 15.0, 55.0, 0.97)
+    _upload_drive_clip("Aclips", "d_dup_u", "dv_3", 10.0, 50.0, 0.95)
+    _upload_drive_clip("Aclips", "d_fresh", "dv_3", 150.0, 190.0, 0.86)
+
+    with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
+        drive_res = select_top_clips_from_drive(
+            drive_client=client,
+            folder="Aclips",
+            top_k=6,
+            clip_history_file=tmp_path / "drive_history.json",
+        )
+    assert [r.clip.clip_id for r in drive_res.selected] == ["d_fresh"]

@@ -195,54 +195,87 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
 
       <StudioCard
         title="24h RSS Scanner Rules"
-        description="Controls lookback window, RSS entries per feed, and Shorts inclusion."
+        description="Controls lookback window, RSS entries per feed, Shorts inclusion, and smart English audio filtering."
+        badge={config.scanner.english_only ? 'English + AI Dubs' : 'All Languages'}
       >
-        <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-          <SliderField
-            id="scanner-lookback"
-            label="Lookback Window"
-            value={config.scanner.lookback_hours}
-            min={1}
-            max={72}
-            unit="h"
-            onChange={(lookback_hours) =>
-              onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, lookback_hours } }))
-            }
-          />
-          <SliderField
-            id="scanner-rss-entries"
-            label="Max RSS Entries / Channel"
-            value={config.scanner.max_rss_entries}
-            min={1}
-            max={30}
-            onChange={(max_rss_entries) =>
-              onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, max_rss_entries } }))
-            }
-          />
-          <SliderField
-            id="scanner-timeout"
-            label="Request Timeout"
-            value={config.scanner.request_timeout_seconds}
-            min={5}
-            max={60}
-            unit="s"
-            onChange={(request_timeout_seconds) =>
-              onChange((prev) => ({
-                ...prev,
-                scanner: { ...prev.scanner, request_timeout_seconds },
-              }))
-            }
-          />
-          <div className="flex items-center rounded-xl border border-border/70 bg-muted/40 px-4 py-3">
-            <ToggleSwitch
-              id="scanner-include-shorts"
-              checked={config.scanner.include_shorts}
-              onChange={(include_shorts) =>
-                onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, include_shorts } }))
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+            <SliderField
+              id="scanner-lookback"
+              label="Lookback Window"
+              value={config.scanner.lookback_hours}
+              min={1}
+              max={72}
+              unit="h"
+              onChange={(lookback_hours) =>
+                onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, lookback_hours } }))
               }
-              label="Include YouTube Shorts"
-              description="Scan /shorts uploads alongside standard videos & ended VODs."
             />
+            <SliderField
+              id="scanner-rss-entries"
+              label="Max RSS Entries / Channel"
+              value={config.scanner.max_rss_entries}
+              min={1}
+              max={30}
+              onChange={(max_rss_entries) =>
+                onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, max_rss_entries } }))
+              }
+            />
+            <SliderField
+              id="scanner-timeout"
+              label="Request Timeout"
+              value={config.scanner.request_timeout_seconds}
+              min={5}
+              max={60}
+              unit="s"
+              onChange={(request_timeout_seconds) =>
+                onChange((prev) => ({
+                  ...prev,
+                  scanner: { ...prev.scanner, request_timeout_seconds },
+                }))
+              }
+            />
+            <div className="flex items-center rounded-xl border border-border/70 bg-muted/40 px-4 py-3">
+              <ToggleSwitch
+                id="scanner-include-shorts"
+                checked={config.scanner.include_shorts}
+                onChange={(include_shorts) =>
+                  onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, include_shorts } }))
+                }
+                label="Include YouTube Shorts"
+                description="Scan /shorts uploads alongside standard videos & ended VODs."
+              />
+            </div>
+          </div>
+
+          <div className="space-y-3 rounded-xl border border-border/70 bg-muted/30 p-4">
+            <ToggleSwitch
+              id="scanner-english-only"
+              checked={config.scanner.english_only}
+              onChange={(english_only) =>
+                onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, english_only } }))
+              }
+              label="English-Only Filter (Supports YouTube AI-Dubbed English)"
+              description="Non-English videos are skipped unless an English AI-dubbed audio track is available in yt-dlp formats."
+            />
+
+            <div className="border-l-2 border-border/80 pl-4">
+              <div className="rounded-lg border border-border/60 bg-background/45 px-3.5 py-2.5">
+                <ToggleSwitch
+                  id="scanner-allow-unknown-language"
+                  checked={config.scanner.allow_unknown_language}
+                  disabled={!config.scanner.english_only}
+                  onChange={(allow_unknown_language) =>
+                    onChange((prev) => ({
+                      ...prev,
+                      scanner: { ...prev.scanner, allow_unknown_language },
+                    }))
+                  }
+                  label="Allow Unknown Language Videos"
+                  description="Keep videos if YouTube metadata has no language tags at all instead of false-skipping."
+                />
+              </div>
+            </div>
           </div>
         </div>
       </StudioCard>

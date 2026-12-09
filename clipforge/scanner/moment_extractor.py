@@ -28,6 +28,13 @@ from faster_whisper import WhisperModel
 
 from clipforge.config import FreeLLMConfig, MomentsConfig
 from clipforge.scanner.chunker import get_video_duration
+from clipforge.scanner.dedup import (
+    ClipHistoryEntry,
+    infer_chunk_offset_seconds,
+    is_duplicate_clip,
+    load_extraction_dedup_history,
+    record_clips_in_history,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +148,8 @@ class ExtractedClip:
     transcript: str
     words: list[dict[str, Any]]
     created_at: str
+    start_sec: float | None = None
+    end_sec: float | None = None
 
 
 def _slugify(value: str) -> str:
@@ -794,14 +803,41 @@ def extract_best_moments(
     source_url: str = "",
     output_dir: Path | None = None,
     whisper_model: Any | None = None,
+    chunk_offset_seconds: float | None = None,
+    drive_client: Any | None = None,
 ) -> list[ExtractedClip]:
     """Run the full Phase 2 best-moment detection & extraction pipeline on one chunk."""
     chunk_path = Path(chunk_path)
     chunk_duration = get_video_duration(chunk_path)
     resolved_video_id = video_id or chunk_path.stem
     resolved_title = video_title or chunk_path.stem
-    dest_dir = (output_dir or moments_cfg.clips_dir) / _slugify(channel_name)
+    base_clips_dir = Path(output_dir or moments_cfg.clips_dir)
+    dest_dir = base_clips_dir / _slugify(channel_name)
     dest_dir.mkdir(parents=True, exist_ok=True)
+
+    resolved_offset = (
+        float(chunk_offset_seconds)
+        if chunk_offset_seconds is not None
+        else infer_chunk_offset_seconds(chunk_path)
+    )
+    history_file = moments_cfg.clip_history_file or (base_clips_dir.parent / "clip_history.json")
+    stage_root = base_clips_dir.parent
+    local_stage_dirs = [
+        base_clips_dir,
+        stage_root / "aclips",
+        stage_root / "cclips",
+        stage_root / "pclips",
+        stage_root / "uploaded",
+    ]
+    known_history: list[ClipHistoryEntry] = (
+        load_extraction_dedup_history(
+            history_file=history_file,
+            local_stage_dirs=local_stage_dirs,
+            drive_client=drive_client,
+        )
+        if moments_cfg.deduplicate_clips
+        else []
+    )
 
     with tempfile.TemporaryDirectory(prefix="clipforge_moment_") as tmp_dir:
         wav_path = Path(tmp_dir) / f"{chunk_path.stem}.wav"
@@ -842,7 +878,8 @@ def extract_best_moments(
     selected = [
         item for item in scored if item.composite_score >= moments_cfg.min_score_threshold
     ]
-    selected.sort(key=lambda item: item.candidate.start_seconds)
+    # Evaluate highest-scoring candidates first during dedup so best non-duplicate moments win
+    selected.sort(key=lambda item: (-item.composite_score, item.candidate.start_seconds))
     logger.info(
         "Chunk %s: %d candidates scored, %d passed threshold %.2f.",
         chunk_path.name,
@@ -851,13 +888,59 @@ def extract_best_moments(
         moments_cfg.min_score_threshold,
     )
 
-    extracted: list[ExtractedClip] = []
-    now_iso = datetime.now(timezone.utc).isoformat()
-    for idx, item in enumerate(selected, start=1):
+    non_duplicate_selected: list[ScoredMoment] = []
+    working_history = list(known_history)
+    for item in selected:
         cand = item.candidate
-        clip_id = f"{_slugify(channel_name)}_{_slugify(resolved_video_id)}_{_slugify(chunk_path.stem)}_m{idx:02d}"
+        abs_start = round(resolved_offset + cand.start_seconds, 3)
+        abs_end = round(resolved_offset + cand.end_seconds, 3)
+        if moments_cfg.deduplicate_clips and is_duplicate_clip(
+            video_id=resolved_video_id,
+            start_sec=abs_start,
+            end_sec=abs_end,
+            history=working_history,
+            overlap_ratio=moments_cfg.dedup_overlap_ratio,
+        ):
+            logger.info(
+                "Skipping duplicate clip for video_id=%s [%.2fs-%.2fs] "
+                "(overlap >= %.0f%% with existing clip history).",
+                resolved_video_id,
+                abs_start,
+                abs_end,
+                moments_cfg.dedup_overlap_ratio * 100.0,
+            )
+            continue
+        non_duplicate_selected.append(item)
+        working_history.append(
+            ClipHistoryEntry(
+                video_id=resolved_video_id,
+                start_sec=abs_start,
+                end_sec=abs_end,
+                stage="aclips",
+            )
+        )
+
+    non_duplicate_selected.sort(key=lambda item: item.candidate.start_seconds)
+
+    extracted: list[ExtractedClip] = []
+    new_history_entries: list[ClipHistoryEntry] = []
+    now_iso = datetime.now(timezone.utc).isoformat()
+    base_clip_id = f"{_slugify(channel_name)}_{_slugify(resolved_video_id)}_{_slugify(chunk_path.stem)}"
+    seq = 1
+
+    for item in non_duplicate_selected:
+        cand = item.candidate
+        while (dest_dir / f"{base_clip_id}_m{seq:02d}.mp4").exists() or (
+            dest_dir / f"{base_clip_id}_m{seq:02d}.json"
+        ).exists():
+            seq += 1
+        clip_id = f"{base_clip_id}_m{seq:02d}"
+        seq += 1
         clip_path = dest_dir / f"{clip_id}.mp4"
         meta_path = dest_dir / f"{clip_id}.json"
+
+        abs_start = round(resolved_offset + cand.start_seconds, 3)
+        abs_end = round(resolved_offset + cand.end_seconds, 3)
 
         cut_clip_ffmpeg(
             source_video=chunk_path,
@@ -903,12 +986,30 @@ def extract_best_moments(
             transcript=cand.transcript,
             words=relative_words,
             created_at=now_iso,
+            start_sec=abs_start,
+            end_sec=abs_end,
         )
 
         payload = asdict(record)
         payload["clip_path"] = str(clip_path)
         payload["metadata_path"] = str(meta_path)
+        payload["video_id"] = resolved_video_id
+        payload["start_sec"] = abs_start
+        payload["end_sec"] = abs_end
         meta_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         extracted.append(record)
+        new_history_entries.append(
+            ClipHistoryEntry(
+                video_id=resolved_video_id,
+                start_sec=abs_start,
+                end_sec=abs_end,
+                clip_name=clip_id,
+                created_at=now_iso,
+                stage="aclips",
+            )
+        )
+
+    if new_history_entries:
+        record_clips_in_history(history_file, new_history_entries)
 
     return extracted

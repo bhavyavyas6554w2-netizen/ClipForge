@@ -51,6 +51,114 @@ class ScannedVideo:
     published_at: datetime
     effective_at: datetime
     is_short: bool = False
+    has_english_audio_track: bool = False
+    language: str | None = None
+
+
+@dataclass(frozen=True)
+class LanguageDecision:
+    """Result of evaluating video and audio-track language metadata."""
+
+    allowed: bool
+    has_english_audio_track: bool
+    language: str | None
+    skip_reason: str | None = None
+
+
+def _normalize_language_tag(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    tag = str(raw).strip()
+    if not tag or tag.lower() in {"none", "null", "und", "unknown"}:
+        return None
+    return tag
+
+
+def _is_english_language(tag: str | None) -> bool:
+    return bool(tag and tag.lower().startswith("en"))
+
+
+def _is_audio_format(fmt: dict[str, Any]) -> bool:
+    acodec = fmt.get("acodec")
+    vcodec = fmt.get("vcodec")
+    if acodec is not None:
+        return str(acodec).strip().lower() != "none"
+    if vcodec is not None:
+        return str(vcodec).strip().lower() == "none"
+    if fmt.get("height") is not None or fmt.get("width") is not None:
+        return fmt.get("abr") is not None or fmt.get("asr") is not None
+    return True
+
+
+def evaluate_video_language(
+    info: dict[str, Any],
+    scanner_config: ScannerConfig,
+) -> LanguageDecision:
+    """Evaluate whether a candidate video satisfies English-only / AI-dub language rules."""
+    info_lang = _normalize_language_tag(info.get("language"))
+
+    audio_langs: list[str] = []
+    other_format_langs: list[str] = []
+    for fmt in info.get("formats") or []:
+        if not isinstance(fmt, dict):
+            continue
+        fmt_lang = _normalize_language_tag(fmt.get("language"))
+        if not fmt_lang:
+            continue
+        if _is_audio_format(fmt):
+            if fmt_lang not in audio_langs:
+                audio_langs.append(fmt_lang)
+        elif fmt_lang not in other_format_langs:
+            other_format_langs.append(fmt_lang)
+
+    has_english_audio = _is_english_language(info_lang) or any(
+        _is_english_language(lang) for lang in audio_langs
+    )
+
+    explicit_langs: list[str] = []
+    for candidate in ([info_lang] if info_lang else []) + audio_langs + other_format_langs:
+        if candidate and candidate not in explicit_langs:
+            explicit_langs.append(candidate)
+
+    primary_language = info_lang or (
+        audio_langs[0] if audio_langs else (other_format_langs[0] if other_format_langs else None)
+    )
+
+    if not scanner_config.english_only:
+        return LanguageDecision(
+            allowed=True,
+            has_english_audio_track=has_english_audio,
+            language=primary_language,
+        )
+
+    if has_english_audio:
+        return LanguageDecision(
+            allowed=True,
+            has_english_audio_track=True,
+            language=primary_language,
+        )
+
+    if explicit_langs:
+        return LanguageDecision(
+            allowed=False,
+            has_english_audio_track=False,
+            language=primary_language,
+            skip_reason=f"lang={primary_language}, no English audio track",
+        )
+
+    if scanner_config.allow_unknown_language:
+        return LanguageDecision(
+            allowed=True,
+            has_english_audio_track=False,
+            language=None,
+        )
+
+    return LanguageDecision(
+        allowed=False,
+        has_english_audio_track=False,
+        language=None,
+        skip_reason="no language metadata and allow_unknown_language=false",
+    )
 
 
 def build_rss_url(channel_id: str) -> str:
@@ -255,6 +363,36 @@ def scan_channel(
             logger.info("Skipping Short %s (%s) per config.", entry.video_id, entry.title)
             continue
 
+        lang_decision = evaluate_video_language(info, scanner_config)
+        if not lang_decision.allowed:
+            if lang_decision.language is not None:
+                logger.info(
+                    "Skipping non-English video %s (%s) (lang=%s, no English audio track).",
+                    entry.video_id,
+                    entry.title,
+                    lang_decision.language,
+                )
+            else:
+                logger.info(
+                    "Skipping video %s (%s) (%s).",
+                    entry.video_id,
+                    entry.title,
+                    lang_decision.skip_reason,
+                )
+            continue
+
+        if (
+            lang_decision.has_english_audio_track
+            and lang_decision.language
+            and not _is_english_language(lang_decision.language)
+        ):
+            logger.info(
+                "Keeping video %s (%s) with English AI-dubbed audio track (source lang=%s).",
+                entry.video_id,
+                entry.title,
+                lang_decision.language,
+            )
+
         duration = info.get("duration")
         results.append(
             ScannedVideo(
@@ -269,6 +407,8 @@ def scan_channel(
                 published_at=entry.published_at,
                 effective_at=effective_at,
                 is_short=is_short,
+                has_english_audio_track=lang_decision.has_english_audio_track,
+                language=lang_decision.language,
             )
         )
 

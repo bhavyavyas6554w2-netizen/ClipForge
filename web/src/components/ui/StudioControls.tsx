@@ -44,17 +44,28 @@ export function ToggleSwitch({
   label,
   description,
   id,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   description?: string;
   id?: string;
+  disabled?: boolean;
 }) {
   return (
-    <div className="flex items-center justify-between gap-4">
+    <div
+      className={`flex items-center justify-between gap-4 ${
+        disabled ? 'pointer-events-none opacity-45' : ''
+      }`}
+    >
       <div className="min-w-0">
-        <label htmlFor={id} className="block cursor-pointer text-sm font-medium text-foreground">
+        <label
+          htmlFor={id}
+          className={`block text-sm font-medium text-foreground ${
+            disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+          }`}
+        >
           {label}
         </label>
         {description && <p className="text-xs text-muted-foreground">{description}</p>}
@@ -65,8 +76,13 @@ export function ToggleSwitch({
         role="switch"
         aria-checked={checked}
         aria-label={label}
-        onClick={() => onChange(!checked)}
-        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+        disabled={disabled}
+        onClick={() => {
+          if (!disabled) onChange(!checked);
+        }}
+        className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
+          disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+        } ${
           checked
             ? 'border-primary/80 bg-primary'
             : 'border-border bg-muted hover:border-slate-500/70'

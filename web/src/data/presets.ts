@@ -476,11 +476,21 @@ export const COMMON_TIMEZONES = [
 ];
 
 export const DEFAULT_FORMAT_SPEC =
-  'bv*[vcodec^=avc1][ext=mp4]+ba[language^=en][format_note*=original][ext=m4a]/' +
-  'bv*[vcodec^=avc1][ext=mp4]+ba[language^=en][ext=m4a]/' +
-  'bv*[vcodec^=avc1][ext=mp4]+ba[format_note*=original][ext=m4a]/' +
-  'bv*[vcodec^=avc1][ext=mp4]+ba[ext=m4a]/' +
-  'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]/bv*+ba/b';
+  'bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en][format_note*=original][ext=m4a]/' +
+  'bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en][ext=m4a]/' +
+  'bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en]/' +
+  'bestvideo[ext=mp4]+bestaudio[language^=en][ext=m4a]/' +
+  'bestvideo[ext=mp4]+bestaudio[language^=en]/' +
+  'bestvideo+bestaudio[language^=en]/' +
+  'best[language^=en][ext=mp4]/' +
+  'best[language^=en]/' +
+  'bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=?en][ext=m4a]/' +
+  'bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=?en]/' +
+  'bestvideo[ext=mp4]+bestaudio[language^=?en][ext=m4a]/' +
+  'bestvideo[ext=mp4]+bestaudio[language^=?en]/' +
+  'bestvideo+bestaudio[language^=?en]/' +
+  'best[language^=?en][ext=mp4]/' +
+  'best[language^=?en]';
 
 export function createDefaultConfig(): ClipForgeConfig {
   return {
@@ -540,6 +550,8 @@ export function createDefaultConfig(): ClipForgeConfig {
       max_rss_entries: 15,
       request_timeout_seconds: 15,
       include_shorts: true,
+      english_only: true,
+      allow_unknown_language: true,
     },
     download: {
       output_dir: 'temp/downloads',
@@ -567,6 +579,9 @@ export function createDefaultConfig(): ClipForgeConfig {
       freellm_model: 'gpt-4o-mini',
       freellm_timeout_seconds: 90,
       reencode_clips: true,
+      deduplicate_clips: true,
+      dedup_overlap_ratio: 0.5,
+      clip_history_file: 'temp/clip_history.json',
     },
     drive: {
       aclips_folder_name: 'Aclips',

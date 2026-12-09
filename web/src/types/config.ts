@@ -71,6 +71,8 @@ export interface ScannerConfig {
   max_rss_entries: number;
   request_timeout_seconds: number;
   include_shorts: boolean;
+  english_only: boolean;
+  allow_unknown_language: boolean;
 }
 
 export interface DownloadConfig {
@@ -100,6 +102,9 @@ export interface MomentsConfig {
   freellm_model: string;
   freellm_timeout_seconds: number;
   reencode_clips: boolean;
+  deduplicate_clips: boolean;
+  dedup_overlap_ratio: number;
+  clip_history_file: string;
 }
 
 export interface DriveConfig {

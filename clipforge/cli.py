@@ -10,7 +10,7 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from clipforge.analytics import collect_analytics_snapshot, serve_analytics_api
-from clipforge.config import DEFAULT_CONFIG_PATH, ScannerConfig, load_config
+from clipforge.config import DEFAULT_CONFIG_PATH, load_config
 from clipforge.editor import edit_clip
 from clipforge.scanner import (
     download_video,
@@ -248,12 +248,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command in {"scan", "ingest"}:
         scanner_cfg = cfg.scanner
         if args.hours is not None:
-            scanner_cfg = ScannerConfig(
-                lookback_hours=args.hours,
-                max_rss_entries=cfg.scanner.max_rss_entries,
-                request_timeout_seconds=cfg.scanner.request_timeout_seconds,
-                include_shorts=cfg.scanner.include_shorts,
-            )
+            scanner_cfg = replace(cfg.scanner, lookback_hours=args.hours)
 
         if args.channel:
             ch = cfg.get_channel(args.channel)
@@ -294,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
                 download_config=cfg.download,
                 channel_id=video.channel_id,
                 overwrite=args.overwrite,
+                scanner_config=scanner_cfg,
             )
             chunk_result = split_into_chunks(
                 video_path=local_path,
@@ -321,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
             download_config=cfg.download,
             channel_id=args.channel_id,
             overwrite=args.overwrite,
+            scanner_config=cfg.scanner,
         )
         print(path)
         return 0
@@ -362,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
         ch_name = matched_ch.name if matched_ch else args.channel
         ch_id = matched_ch.channel_id if matched_ch else args.channel.lower()
 
+        drive_client = GoogleDriveClient.from_config(cfg.drive) if args.upload_drive else None
         clips = extract_best_moments(
             chunk_path=args.chunk_path,
             moments_cfg=moments_cfg,
@@ -370,14 +368,14 @@ def main(argv: list[str] | None = None) -> int:
             channel_id=ch_id,
             video_id=args.video_id,
             video_title=args.video_title,
+            drive_client=drive_client,
         )
 
         drive_uploads = []
         if args.upload_drive and clips:
-            assert cfg.drive is not None
-            drive = GoogleDriveClient.from_config(cfg.drive)
+            assert drive_client is not None
             for clip in clips:
-                vf, mf = drive.upload_clip_with_metadata(clip, folder="Aclips")
+                vf, mf = drive_client.upload_clip_with_metadata(clip, folder="Aclips")
                 drive_uploads.append({"clip_id": clip.clip_id, "video_file_id": vf.id, "meta_file_id": mf.id})
 
         print(
@@ -432,6 +430,14 @@ def main(argv: list[str] | None = None) -> int:
                 target_clip_seconds=cfg.moments.target_clip_seconds,
                 tag_selected_on_drive=args.tag_drive,
                 manifest_output=args.manifest,
+                deduplicate_clips=cfg.moments.deduplicate_clips,
+                dedup_overlap_ratio=cfg.moments.dedup_overlap_ratio,
+                clip_history_file=cfg.moments.clip_history_file,
+                local_stage_dirs=[
+                    cfg.editor.output_dir if cfg.editor else Path("temp/cclips"),
+                    (cfg.editor.output_dir.parent if cfg.editor else Path("temp")) / "pclips",
+                    (cfg.editor.output_dir.parent if cfg.editor else Path("temp")) / "uploaded",
+                ],
             )
         else:
             sel = select_top_clips_from_local(
@@ -439,6 +445,9 @@ def main(argv: list[str] | None = None) -> int:
                 top_k=top_k,
                 target_clip_seconds=cfg.moments.target_clip_seconds,
                 manifest_output=args.manifest,
+                deduplicate_clips=cfg.moments.deduplicate_clips,
+                dedup_overlap_ratio=cfg.moments.dedup_overlap_ratio,
+                clip_history_file=cfg.moments.clip_history_file,
             )
         print(json.dumps(sel.to_dict(), indent=2, ensure_ascii=False))
         return 0
