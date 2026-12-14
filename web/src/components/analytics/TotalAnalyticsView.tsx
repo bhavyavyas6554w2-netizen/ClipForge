@@ -6,6 +6,7 @@ import {
   Eye,
   Flame,
   Heart,
+  Plug,
   Search,
   Sparkles,
   TrendingUp,
@@ -251,7 +252,15 @@ export function TotalAnalyticsView({
     return list;
   }, [clipSearch, clipSort, total.top_clips]);
 
-  const platformVisuals = {
+  const platformVisuals: Record<
+    string,
+    {
+      icon: typeof YouTubeBrandIcon;
+      color: string;
+      border: string;
+      badgeBg: string;
+    }
+  > = {
     youtube: {
       icon: YouTubeBrandIcon,
       color: '#ef4444',
@@ -272,12 +281,28 @@ export function TotalAnalyticsView({
     },
   };
 
+  const getPlatformVisual = (platformId: string) => {
+    const builtIn = platformVisuals[platformId];
+    if (builtIn) return builtIn;
+    const customMatch = (snapshot.custom_platforms ?? []).find((c) => c.id === platformId);
+    return {
+      icon: Plug,
+      color: customMatch?.accent_color || '#38bdf8',
+      border: 'border-sky-500/30',
+      badgeBg: 'bg-sky-500/15 text-sky-400',
+    };
+  };
+
   return (
     <div className="cf-enter-up space-y-5" data-testid="analytics-view-total">
       {/* 6 Grand Cross-Platform KPIs (2 roomy 3-card rows on desktop so numbers never truncate) */}
       <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
         <KpiStatCard
-          title="Total Views (All 3)"
+          title={
+            total.platform_share.length > 3
+              ? `Total Views (${total.platform_share.length} Platforms)`
+              : 'Total Views (All 3)'
+          }
           valueText={formatCompactNumber(total.kpis.views.value)}
           deltaPct={total.kpis.views.delta_pct}
           subtitle="vs prev period"
@@ -384,7 +409,7 @@ export function TotalAnalyticsView({
               segments={total.platform_share.map((p) => ({
                 label: p.label,
                 value: p.views,
-                color: platformVisuals[p.platform].color,
+                color: getPlatformVisual(p.platform).color,
                 displayText: `${p.views_share_pct}%`,
               }))}
             />
@@ -407,7 +432,7 @@ export function TotalAnalyticsView({
       {/* 3 Platform Health Summary Cards with Direct Drill-Down */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {total.platform_share.map((card) => {
-          const meta = platformVisuals[card.platform];
+          const meta = getPlatformVisual(card.platform);
           const Icon = meta.icon;
           const conn = snapshot.connected_sources[card.platform];
           return (

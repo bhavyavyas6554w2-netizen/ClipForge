@@ -1,10 +1,32 @@
-import { useMemo } from 'react';
-import { Bell, CalendarClock, Check, Clock, Share2 } from 'lucide-react';
-import { COMMON_TIMEZONES, PLATFORM_OPTIONS } from '../../data/presets';
-import type { ClipForgeConfig, SocialPlatform, YouTubePrivacyStatus } from '../../types/config';
-import { computeDailyUploadSlotsPreview } from '../../utils/configSchema';
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  CalendarClock,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Plug,
+  Plus,
+  Share2,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import {
+  COMMON_TIMEZONES,
+  PLATFORM_OPTIONS,
+  createDefaultCustomPlatform,
+} from '../../data/presets';
+import type {
+  ClipForgeConfig,
+  CustomPlatformConfig,
+  SocialPlatform,
+  YouTubePrivacyStatus,
+} from '../../types/config';
+import { computeDailyUploadSlotsPreview, looksLikeRawSecret } from '../../utils/configSchema';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { FieldLabel, SliderField, StudioCard } from '../ui/StudioControls';
+import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
 
 interface SchedulePanelProps {
   config: ClipForgeConfig;
@@ -13,6 +35,35 @@ interface SchedulePanelProps {
 
 export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
   const { schedule, uploader } = config;
+  const customPlatforms = config.custom_platforms ?? [];
+  const [expandedCustomIdx, setExpandedCustomIdx] = useState<number | null>(null);
+
+  const addCustomPlatform = () => {
+    const nextIdx = customPlatforms.length + 1;
+    const created = createDefaultCustomPlatform(nextIdx);
+    onChange((prev) => ({
+      ...prev,
+      custom_platforms: [...(prev.custom_platforms ?? []), created],
+    }));
+    setExpandedCustomIdx(customPlatforms.length);
+  };
+
+  const updateCustomPlatform = (idx: number, patch: Partial<CustomPlatformConfig>) => {
+    onChange((prev) => ({
+      ...prev,
+      custom_platforms: (prev.custom_platforms ?? []).map((cp, i) =>
+        i === idx ? { ...cp, ...patch } : cp,
+      ),
+    }));
+  };
+
+  const removeCustomPlatform = (idx: number) => {
+    onChange((prev) => ({
+      ...prev,
+      custom_platforms: (prev.custom_platforms ?? []).filter((_, i) => i !== idx),
+    }));
+    setExpandedCustomIdx((cur) => (cur === idx ? null : cur !== null && cur > idx ? cur - 1 : cur));
+  };
 
   const updateSchedule = (patch: Partial<typeof schedule>) => {
     onChange((prev) => ({
@@ -297,6 +348,391 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
             unit="s"
             onChange={(request_timeout_seconds) => updateUploader({ request_timeout_seconds })}
           />
+        </div>
+      </StudioCard>
+
+      {/* Extensible Custom API Platforms */}
+      <StudioCard
+        title="Custom Platform Connectors (API)"
+        description="Plug-and-play REST API destinations for automated uploads and analytics alongside YouTube, Instagram & Facebook."
+        badge={`${customPlatforms.filter((c) => c.enabled).length}/${customPlatforms.length} active`}
+        rightSlot={
+          <button
+            type="button"
+            data-testid="add-custom-platform-btn"
+            onClick={addCustomPlatform}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add Custom Platform (API)
+          </button>
+        }
+      >
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+            <span>
+              <strong>Secret Hygiene:</strong> Enter only the <code>.env</code> / GitHub Secret
+              environment variable <strong>NAME</strong> (e.g. <code>TIKTOK_ACCESS_TOKEN</code>),
+              never the raw token value.
+            </span>
+          </div>
+
+          {customPlatforms.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-border bg-background/40 p-5 text-center text-xs text-muted-foreground">
+              No custom API platforms configured yet. Click{' '}
+              <strong className="text-foreground">+ Add Custom Platform (API)</strong> to connect
+              TikTok, X, Rumble, LinkedIn, or any REST webhook.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {customPlatforms.map((cp, idx) => {
+                const isExpanded = expandedCustomIdx === idx;
+                const badUploadEnv = looksLikeRawSecret(cp.upload.api_key_env_var);
+                const badAnalyticsEnv = looksLikeRawSecret(cp.analytics.api_key_env_var);
+
+                return (
+                  <div
+                    key={`${cp.id}-${idx}`}
+                    data-testid={`custom-platform-card-${idx}`}
+                    className="rounded-xl border border-border/80 bg-muted/35 p-4"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10"
+                          style={{ backgroundColor: `${cp.accent_color || '#38BDF8'}22` }}
+                        >
+                          <Plug
+                            className="h-4 w-4"
+                            style={{ color: cp.accent_color || '#38BDF8' }}
+                          />
+                        </span>
+                        <div>
+                          <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+                            <span>{cp.name || cp.id}</span>
+                            <span className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                              {cp.id}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-muted-foreground">
+                            Upload: {cp.upload.enabled ? cp.upload.payload_mode : 'off'} •
+                            Analytics: {cp.analytics.enabled ? 'enabled' : 'off'}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <ToggleSwitch
+                          id={`custom-plat-enabled-${idx}`}
+                          checked={cp.enabled}
+                          onChange={(enabled) => updateCustomPlatform(idx, { enabled })}
+                          label=""
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setExpandedCustomIdx(isExpanded ? null : idx)}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-background/70 px-2.5 py-1.5 text-xs text-slate-200 hover:border-primary/50"
+                        >
+                          {isExpanded ? (
+                            <>
+                              <ChevronUp className="h-3.5 w-3.5" /> Hide
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown className="h-3.5 w-3.5" /> Configure
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${cp.name}`}
+                          onClick={() => removeCustomPlatform(idx)}
+                          className="cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-red-500/15 hover:text-red-400"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div>
+                            <FieldLabel htmlFor={`cp-name-${idx}`}>Display Name</FieldLabel>
+                            <input
+                              id={`cp-name-${idx}`}
+                              type="text"
+                              value={cp.name}
+                              onChange={(e) => updateCustomPlatform(idx, { name: e.target.value })}
+                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel htmlFor={`cp-id-${idx}`}>Slug ID</FieldLabel>
+                            <input
+                              id={`cp-id-${idx}`}
+                              type="text"
+                              value={cp.id}
+                              onChange={(e) => updateCustomPlatform(idx, { id: e.target.value })}
+                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            />
+                          </div>
+                          <div>
+                            <FieldLabel htmlFor={`cp-color-${idx}`}>Accent Color</FieldLabel>
+                            <input
+                              id={`cp-color-${idx}`}
+                              type="text"
+                              value={cp.accent_color ?? '#38BDF8'}
+                              onChange={(e) =>
+                                updateCustomPlatform(idx, { accent_color: e.target.value })
+                              }
+                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Upload API Config */}
+                        <div className="space-y-3 rounded-lg border border-border/70 bg-background/45 p-3.5">
+                          <ToggleSwitch
+                            id={`cp-up-enabled-${idx}`}
+                            checked={cp.upload.enabled}
+                            onChange={(enabled) =>
+                              updateCustomPlatform(idx, { upload: { ...cp.upload, enabled } })
+                            }
+                            label="Upload Connector"
+                            description="Dispatch edited 9:16 clips to this HTTP endpoint."
+                          />
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            <div className="sm:col-span-2">
+                              <FieldLabel htmlFor={`cp-up-url-${idx}`}>Upload Endpoint URL</FieldLabel>
+                              <input
+                                id={`cp-up-url-${idx}`}
+                                type="text"
+                                value={cp.upload.endpoint_url}
+                                placeholder="https://api.example.com/v1/videos"
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: { ...cp.upload, endpoint_url: e.target.value },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-up-method-${idx}`}>HTTP Method</FieldLabel>
+                              <select
+                                id={`cp-up-method-${idx}`}
+                                value={cp.upload.method}
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: {
+                                      ...cp.upload,
+                                      method: e.target.value as 'POST' | 'PUT',
+                                    },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                              >
+                                <option value="POST">POST</option>
+                                <option value="PUT">PUT</option>
+                              </select>
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-up-auth-${idx}`}>Auth Type</FieldLabel>
+                              <select
+                                id={`cp-up-auth-${idx}`}
+                                value={cp.upload.auth_type}
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: {
+                                      ...cp.upload,
+                                      auth_type: e.target.value as 'bearer' | 'header' | 'none',
+                                    },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                              >
+                                <option value="bearer">Bearer Token</option>
+                                <option value="header">Header Key</option>
+                                <option value="none">None</option>
+                              </select>
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-up-hdr-${idx}`}>Auth Header Name</FieldLabel>
+                              <input
+                                id={`cp-up-hdr-${idx}`}
+                                type="text"
+                                value={cp.upload.auth_header_name}
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: { ...cp.upload, auth_header_name: e.target.value },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-up-env-${idx}`} hint="Env var NAME only">
+                                API Key Env Var
+                              </FieldLabel>
+                              <input
+                                id={`cp-up-env-${idx}`}
+                                type="text"
+                                value={cp.upload.api_key_env_var}
+                                placeholder="MY_PLATFORM_TOKEN"
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: { ...cp.upload, api_key_env_var: e.target.value },
+                                  })
+                                }
+                                className={`w-full rounded-lg border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary ${
+                                  badUploadEnv ? 'border-red-500' : 'border-border'
+                                }`}
+                              />
+                              {badUploadEnv && (
+                                <p className="mt-1 flex items-center gap-1 text-[11px] text-red-400">
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Use env var NAME only, not a raw secret.
+                                </p>
+                              )}
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-up-mode-${idx}`}>Payload Mode</FieldLabel>
+                              <select
+                                id={`cp-up-mode-${idx}`}
+                                value={cp.upload.payload_mode}
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: {
+                                      ...cp.upload,
+                                      payload_mode: e.target.value as
+                                        | 'multipart_file'
+                                        | 'json_video_url',
+                                    },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                              >
+                                <option value="multipart_file">multipart_file (MP4 upload)</option>
+                                <option value="json_video_url">json_video_url (JSON payload)</option>
+                              </select>
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-up-field-${idx}`}>File Field Name</FieldLabel>
+                              <input
+                                id={`cp-up-field-${idx}`}
+                                type="text"
+                                value={cp.upload.file_field_name}
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    upload: { ...cp.upload, file_field_name: e.target.value },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              />
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Analytics API Config */}
+                        <div className="space-y-3 rounded-lg border border-border/70 bg-background/45 p-3.5">
+                          <ToggleSwitch
+                            id={`cp-an-enabled-${idx}`}
+                            checked={cp.analytics.enabled}
+                            onChange={(enabled) =>
+                              updateCustomPlatform(idx, {
+                                analytics: { ...cp.analytics, enabled },
+                              })
+                            }
+                            label="Analytics Connector"
+                            description="Fetch live metrics via dot-notation JSON paths."
+                          />
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                            <div className="sm:col-span-2">
+                              <FieldLabel htmlFor={`cp-an-url-${idx}`}>
+                                Analytics Endpoint URL
+                              </FieldLabel>
+                              <input
+                                id={`cp-an-url-${idx}`}
+                                type="text"
+                                value={cp.analytics.endpoint_url}
+                                placeholder="https://api.example.com/v1/analytics"
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    analytics: { ...cp.analytics, endpoint_url: e.target.value },
+                                  })
+                                }
+                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              />
+                            </div>
+                            <div>
+                              <FieldLabel htmlFor={`cp-an-env-${idx}`} hint="Env var NAME only">
+                                Analytics Key Env Var
+                              </FieldLabel>
+                              <input
+                                id={`cp-an-env-${idx}`}
+                                type="text"
+                                value={cp.analytics.api_key_env_var}
+                                placeholder="MY_PLATFORM_TOKEN"
+                                onChange={(e) =>
+                                  updateCustomPlatform(idx, {
+                                    analytics: {
+                                      ...cp.analytics,
+                                      api_key_env_var: e.target.value,
+                                    },
+                                  })
+                                }
+                                className={`w-full rounded-lg border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary ${
+                                  badAnalyticsEnv ? 'border-red-500' : 'border-border'
+                                }`}
+                              />
+                              {badAnalyticsEnv && (
+                                <p className="mt-1 flex items-center gap-1 text-[11px] text-red-400">
+                                  <AlertTriangle className="h-3 w-3" />
+                                  Use env var NAME only, not a raw secret.
+                                </p>
+                              )}
+                            </div>
+                            {(
+                              [
+                                ['views_path', 'Views Path'],
+                                ['likes_path', 'Likes Path'],
+                                ['comments_path', 'Comments Path'],
+                                ['shares_path', 'Shares Path'],
+                                ['followers_path', 'Followers Path'],
+                              ] as const
+                            ).map(([fieldKey, label]) => (
+                              <div key={fieldKey}>
+                                <FieldLabel htmlFor={`cp-an-${fieldKey}-${idx}`}>{label}</FieldLabel>
+                                <input
+                                  id={`cp-an-${fieldKey}-${idx}`}
+                                  type="text"
+                                  value={cp.analytics.metrics_map[fieldKey]}
+                                  onChange={(e) =>
+                                    updateCustomPlatform(idx, {
+                                      analytics: {
+                                        ...cp.analytics,
+                                        metrics_map: {
+                                          ...cp.analytics.metrics_map,
+                                          [fieldKey]: e.target.value,
+                                        },
+                                      },
+                                    })
+                                  }
+                                  className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       </StudioCard>
     </div>

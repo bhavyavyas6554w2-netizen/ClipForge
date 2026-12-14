@@ -557,3 +557,132 @@ def test_downloader_selects_english_ai_dub_and_respects_flags(tmp_path: Path) ->
     assert "language^=en" in captured_opts["format"]
     assert "language^=?en" not in captured_opts["format"]
     assert captured_opts["merge_output_format"] == "mp4"
+
+
+def test_multi_source_scanner_kick_twitch_and_custom_urls(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+    recent_iso = (now - timedelta(hours=3)).isoformat()
+    old_iso = (now - timedelta(hours=30)).isoformat()
+
+    # 1. Backward-compatible defaults + custom source config loading
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "channels": [
+                    {"name": "Legacy YT", "channel_id": "UC12345"},
+                    {"name": "KickCreator", "platform": "kick", "source_url": "https://kick.com/kickcreator"},
+                    {"name": "TwitchCreator", "platform": "twitch", "source_url": "twitchcreator"},
+                    {"name": "RumbleCustom", "platform": "custom", "source_url": "https://rumble.com/c/example"},
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_config(cfg_path)
+    assert loaded.channels[0].platform == "youtube"
+    assert loaded.channels[0].source_url is None
+    assert [c.platform for c in loaded.channels[1:]] == ["kick", "twitch", "custom"]
+
+    # 2. Kick v2 API scan skips live streams and old VODs, returns recent ended VOD
+    kick_resp = MagicMock()
+    kick_resp.status_code = 200
+    kick_resp.json.return_value = [
+        {
+            "id": "kick_live_1",
+            "is_live": True,
+            "session_title": "Live right now",
+            "created_at": recent_iso,
+            "duration": 1800000,
+        },
+        {
+            "id": "kick_old_1",
+            "is_live": False,
+            "session_title": "Old VOD",
+            "created_at": old_iso,
+            "duration": 3600000,
+        },
+        {
+            "id": "kick_recent_1",
+            "is_live": False,
+            "session_title": "Crazy Clutch VOD",
+            "created_at": recent_iso,
+            "duration": 1800000,  # ms -> 1800s
+            "language": "en",
+            "video": {"uuid": "uuid-abc-123"},
+        },
+    ]
+    scanner_cfg = ScannerConfig(lookback_hours=24, english_only=True, allow_unknown_language=True)
+    with patch("clipforge.scanner.youtube_scanner.requests.get", return_value=kick_resp):
+        kick_videos = scan_channel(loaded.channels[1], scanner_cfg, now=now)
+
+    assert len(kick_videos) == 1
+    assert kick_videos[0].platform == "kick"
+    assert kick_videos[0].video_id == "kick_recent_1"
+    assert kick_videos[0].duration_seconds == 1800.0
+    assert kick_videos[0].url == "https://kick.com/kickcreator/videos/uuid-abc-123"
+
+    # 3. Kick non-200 falls back cleanly to yt-dlp channel scan
+    kick_err = MagicMock()
+    kick_err.status_code = 403
+    fallback_entries = [
+        {"id": "kick_fb_1", "title": "Fallback VOD", "url": "https://kick.com/kickcreator/videos/fb1"},
+    ]
+    with (
+        patch("clipforge.scanner.youtube_scanner.requests.get", return_value=kick_err),
+        patch("clipforge.scanner.youtube_scanner._extract_ytdlp_flat_entries", return_value=fallback_entries),
+        patch(
+            "clipforge.scanner.youtube_scanner._extract_ytdlp_metadata",
+            return_value={
+                "id": "kick_fb_1",
+                "title": "Fallback VOD",
+                "webpage_url": "https://kick.com/kickcreator/videos/fb1",
+                "timestamp": (now - timedelta(hours=2)).timestamp(),
+                "duration": 900,
+                "live_status": "was_live",
+                "language": "en",
+            },
+        ),
+    ):
+        fb_videos = scan_channel(loaded.channels[1], scanner_cfg, now=now)
+    assert [v.video_id for v in fb_videos] == ["kick_fb_1"]
+    assert fb_videos[0].platform == "kick"
+
+    # 4. Twitch and custom URL channels scan via yt-dlp flat extraction + lookback filter
+    flat_entries = [
+        {"id": "vod_recent", "title": "Recent Twitch VOD", "url": "https://www.twitch.tv/videos/111"},
+        {"id": "vod_old", "title": "Old Twitch VOD", "url": "https://www.twitch.tv/videos/222"},
+    ]
+
+    def fake_meta(url: str, **_kwargs: object) -> dict:
+        if "111" in url:
+            return {
+                "id": "111",
+                "title": "Recent Twitch VOD",
+                "webpage_url": url,
+                "timestamp": (now - timedelta(hours=4)).timestamp(),
+                "duration": 2400,
+                "live_status": "was_live",
+                "language": "en",
+            }
+        return {
+            "id": "222",
+            "title": "Old Twitch VOD",
+            "webpage_url": url,
+            "timestamp": (now - timedelta(hours=48)).timestamp(),
+            "duration": 2400,
+            "live_status": "was_live",
+            "language": "en",
+        }
+
+    with (
+        patch("clipforge.scanner.youtube_scanner._extract_ytdlp_flat_entries", return_value=flat_entries),
+        patch("clipforge.scanner.youtube_scanner._extract_ytdlp_metadata", side_effect=fake_meta),
+    ):
+        tw_videos = scan_channel(loaded.channels[2], scanner_cfg, now=now)
+        cu_videos = scan_channel(loaded.channels[3], scanner_cfg, now=now)
+
+    assert [v.video_id for v in tw_videos] == ["111"]
+    assert tw_videos[0].platform == "twitch"
+    assert [v.video_id for v in cu_videos] == ["111"]
+    assert cu_videos[0].platform == "custom"

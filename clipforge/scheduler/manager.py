@@ -13,12 +13,19 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from clipforge.config import AppConfig, ScheduleConfig
-from clipforge.editor import edit_clip
+from clipforge.campaigns import (
+    CampaignBrief,
+    append_campaign_submission,
+    evaluate_clip_compliance,
+    resolve_campaign_for_clip,
+)
+from clipforge.config import AppConfig, ChannelConfig, ScheduleConfig
+from clipforge.editor import edit_clip, probe_video_info
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
     get_video_duration,
+    scan_channel,
     scan_channels_sequentially,
     select_top_clips_from_drive,
     select_top_clips_from_local,
@@ -113,9 +120,11 @@ class SlotExecutionReport:
     platform_results: list[PlatformUploadResult] = field(default_factory=list)
     overflow_moved_count: int = 0
     alert_result: GmailAlertResult | None = None
+    compliance: dict[str, Any] | None = None
+    campaign_submissions: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "executed": self.executed,
             "reason": self.reason,
             "plan_date": self.plan_date,
@@ -126,6 +135,11 @@ class SlotExecutionReport:
             "overflow_moved_count": self.overflow_moved_count,
             "alert_result": self.alert_result.to_dict() if self.alert_result else None,
         }
+        if self.compliance is not None:
+            payload["compliance"] = self.compliance
+        if self.campaign_submissions:
+            payload["campaign_submissions"] = self.campaign_submissions
+        return payload
 
 
 @dataclass(frozen=True)
@@ -535,6 +549,146 @@ def _mark_clip_uploaded(
             clip.local_metadata_path.unlink(missing_ok=True)
 
 
+def _resolve_clip_duration_seconds(clip: QueuedClip, local_video_path: Path | None) -> float | None:
+    raw_dur = clip.sidecar.get("duration_seconds")
+    if raw_dur not in (None, ""):
+        try:
+            return float(raw_dur)
+        except (TypeError, ValueError):
+            pass
+    start_val = clip.sidecar.get("start_sec")
+    if start_val in (None, ""):
+        start_val = clip.sidecar.get("start_seconds")
+    end_val = clip.sidecar.get("end_sec")
+    if end_val in (None, ""):
+        end_val = clip.sidecar.get("end_seconds")
+    if start_val not in (None, "") and end_val not in (None, ""):
+        try:
+            diff = float(end_val) - float(start_val)
+            if diff > 0:
+                return diff
+        except (TypeError, ValueError):
+            pass
+    if local_video_path is not None and local_video_path.is_file():
+        try:
+            _, _, dur, _ = probe_video_info(local_video_path)
+            return dur if dur > 0 else None
+        except Exception:
+            return None
+    return None
+
+
+def _resolve_campaign_platforms(
+    requested_platforms: Sequence[str],
+    campaign: CampaignBrief | None,
+    explicit_platforms: bool,
+) -> tuple[str, ...]:
+    base = tuple(requested_platforms)
+    if campaign is None or not campaign.allowed_platforms or explicit_platforms:
+        return base
+    allowed_set = {p.strip().lower() for p in campaign.allowed_platforms if p.strip()}
+    filtered = tuple(p for p in base if p.strip().lower() in allowed_set)
+    return filtered if filtered else base
+
+
+def _execute_clip_upload_with_policy_gate(
+    clip: QueuedClip,
+    cfg: AppConfig,
+    drive_client: GoogleDriveClient | None,
+    requested_platforms: Sequence[str],
+    explicit_platforms: bool,
+    dry_run: bool,
+    youtube_service: Any | None = None,
+    http_session: Any | None = None,
+) -> tuple[list[PlatformUploadResult], dict[str, Any] | None, list[dict[str, Any]], bool]:
+    """Run optional Campaign Policy Judge gate, upload clip, and record campaign submissions."""
+    assert cfg.uploader is not None
+    campaign = resolve_campaign_for_clip(cfg.campaigns, clip.sidecar)
+    effective_platforms = _resolve_campaign_platforms(
+        requested_platforms=requested_platforms,
+        campaign=campaign,
+        explicit_platforms=explicit_platforms,
+    )
+
+    def _run_for_path(local_mp4: Path) -> tuple[list[PlatformUploadResult], dict[str, Any] | None, list[dict[str, Any]], bool]:
+        meta = build_upload_metadata(
+            video_path=local_mp4,
+            sidecar=clip.sidecar,
+            brand_name=cfg.brand_name,
+            campaign=campaign,
+        )
+        judgment: dict[str, Any] | None = None
+        if campaign is not None:
+            duration_s = _resolve_clip_duration_seconds(clip, local_mp4)
+            judge_meta: dict[str, Any] = {
+                "clip_id": clip.clip_id,
+                "title": meta.title,
+                "description": meta.description,
+                "tags": list(meta.tags),
+                "platforms": list(effective_platforms),
+            }
+            if duration_s is not None:
+                judge_meta["duration_seconds"] = duration_s
+            transcript = str(
+                clip.sidecar.get("transcript") or clip.sidecar.get("hook_title") or ""
+            )
+            judgment = evaluate_clip_compliance(
+                clip_metadata=judge_meta,
+                transcript=transcript,
+                campaign=campaign,
+                freellm_cfg=cfg.freellm,
+                min_compliance_score=cfg.campaigns.min_compliance_score,
+                target_platforms=effective_platforms,
+            )
+            if not judgment["passed"]:
+                logger.warning(
+                    "Blocking auto-upload for campaign clip '%s' (campaign='%s', score=%s): %s",
+                    clip.clip_id,
+                    campaign.name,
+                    judgment["score"],
+                    judgment["reason"],
+                )
+                return [], judgment, [], True
+
+        results = upload_to_platforms(
+            video_path=local_mp4,
+            metadata=meta,
+            uploader_cfg=cfg.uploader,
+            platforms=effective_platforms,
+            dry_run=dry_run,
+            youtube_service=youtube_service,
+            http_session=http_session,
+            custom_platforms=cfg.custom_platforms,
+        )
+        submissions: list[dict[str, Any]] = []
+        if campaign is not None and not dry_run:
+            for res in results:
+                if res.success and res.remote_url:
+                    rec = append_campaign_submission(
+                        submissions_file=cfg.campaigns.submissions_file,
+                        clip_id=clip.clip_id,
+                        campaign=campaign,
+                        platform=res.platform,
+                        published_url=res.remote_url,
+                        remote_id=res.remote_id,
+                        compliance_score=judgment["score"] if judgment else None,
+                        status="ready_to_submit",
+                    )
+                    submissions.append(rec)
+        return results, judgment, submissions, False
+
+    if clip.local_video_path and clip.local_video_path.is_file():
+        return _run_for_path(clip.local_video_path)
+
+    if drive_client is not None and clip.drive_video_file_id:
+        with tempfile.TemporaryDirectory(prefix="clipforge_upload_") as tmp_dir_str:
+            local_mp4 = Path(tmp_dir_str) / clip.filename
+            drive_client.download_file(clip.drive_video_file_id, local_mp4)
+            return _run_for_path(local_mp4)
+
+    raise FileNotFoundError(f"Clip {clip.clip_id} has neither local_video_path nor drive_video_file_id.")
+
+
 def _upload_single_queued_clip(
     clip: QueuedClip,
     cfg: AppConfig,
@@ -544,43 +698,17 @@ def _upload_single_queued_clip(
     youtube_service: Any | None = None,
     http_session: Any | None = None,
 ) -> list[PlatformUploadResult]:
-    assert cfg.uploader is not None
-    if clip.local_video_path and clip.local_video_path.is_file():
-        meta = build_upload_metadata(
-            video_path=clip.local_video_path,
-            sidecar=clip.sidecar,
-            brand_name=cfg.brand_name,
-        )
-        return upload_to_platforms(
-            video_path=clip.local_video_path,
-            metadata=meta,
-            uploader_cfg=cfg.uploader,
-            platforms=platforms,
-            dry_run=dry_run,
-            youtube_service=youtube_service,
-            http_session=http_session,
-        )
-
-    if drive_client is not None and clip.drive_video_file_id:
-        with tempfile.TemporaryDirectory(prefix="clipforge_upload_") as tmp_dir_str:
-            local_mp4 = Path(tmp_dir_str) / clip.filename
-            drive_client.download_file(clip.drive_video_file_id, local_mp4)
-            meta = build_upload_metadata(
-                video_path=local_mp4,
-                sidecar=clip.sidecar,
-                brand_name=cfg.brand_name,
-            )
-            return upload_to_platforms(
-                video_path=local_mp4,
-                metadata=meta,
-                uploader_cfg=cfg.uploader,
-                platforms=platforms,
-                dry_run=dry_run,
-                youtube_service=youtube_service,
-                http_session=http_session,
-            )
-
-    raise FileNotFoundError(f"Clip {clip.clip_id} has neither local_video_path nor drive_video_file_id.")
+    results, _, _, _ = _execute_clip_upload_with_policy_gate(
+        clip=clip,
+        cfg=cfg,
+        drive_client=drive_client,
+        requested_platforms=platforms,
+        explicit_platforms=True,
+        dry_run=dry_run,
+        youtube_service=youtube_service,
+        http_session=http_session,
+    )
+    return results
 
 
 def _load_pools(
@@ -717,25 +845,41 @@ def run_next_upload_slot(
         )
 
     next_item = plan.scheduled[0]
-    target_platforms = tuple(platforms or cfg.schedule.platforms)
-    platform_results = _upload_single_queued_clip(
+    default_platforms = tuple(cfg.schedule.platforms) + tuple(
+        cp.id for cp in cfg.custom_platforms if cp.enabled and cp.upload.enabled
+    )
+    target_platforms = tuple(platforms) if platforms is not None else default_platforms
+    platform_results, compliance, submissions, blocked = _execute_clip_upload_with_policy_gate(
         clip=next_item.clip,
         cfg=cfg,
         drive_client=drive_client,
-        platforms=target_platforms,
+        requested_platforms=target_platforms,
+        explicit_platforms=platforms is not None,
         dry_run=dry_run,
         youtube_service=youtube_service,
         http_session=http_session,
     )
+    if blocked:
+        assert compliance is not None
+        return SlotExecutionReport(
+            executed=False,
+            reason=f"Policy Judge blocked upload (score={compliance['score']}): {compliance['reason']}",
+            plan_date=day_str,
+            clip_id=next_item.clip.clip_id,
+            source_folder=next_item.source_folder,
+            uploads_today_after=total_today,
+            compliance=compliance,
+        )
 
     any_success = any(r.success for r in platform_results)
+    executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
     if any_success and not dry_run:
         _mark_clip_uploaded(next_item.clip, drive_client=drive_client, local_uploaded_dir=uploaded_dir)
         state.record_upload(
             day_str=day_str,
             clip_id=next_item.clip.clip_id,
             source_folder=next_item.source_folder,
-            platforms=target_platforms,
+            platforms=executed_platforms,
             dry_run=dry_run,
         )
 
@@ -776,6 +920,8 @@ def run_next_upload_slot(
         platform_results=platform_results,
         overflow_moved_count=overflow_moved,
         alert_result=alert_res,
+        compliance=compliance,
+        campaign_submissions=submissions,
     )
 
 
@@ -841,33 +987,56 @@ def run_daily_upload_batch(
         now=now_local,
     )
 
-    target_platforms = tuple(platforms or cfg.schedule.platforms)
+    default_platforms = tuple(cfg.schedule.platforms) + tuple(
+        cp.id for cp in cfg.custom_platforms if cp.enabled and cp.upload.enabled
+    )
+    target_platforms = tuple(platforms) if platforms is not None else default_platforms
     slot_reports: list[SlotExecutionReport] = []
+    completed_in_batch = 0
 
     for idx, item in enumerate(plan.scheduled):
         if idx > 0 and wait_cadence and cfg.schedule.upload_interval_minutes > 0:
             sleep_fn(cfg.schedule.upload_interval_minutes * 60.0)
 
-        platform_results = _upload_single_queued_clip(
+        platform_results, compliance, submissions, blocked = _execute_clip_upload_with_policy_gate(
             clip=item.clip,
             cfg=cfg,
             drive_client=drive_client,
-            platforms=target_platforms,
+            requested_platforms=target_platforms,
+            explicit_platforms=platforms is not None,
             dry_run=dry_run,
             youtube_service=youtube_service,
             http_session=http_session,
         )
+        if blocked:
+            assert compliance is not None
+            slot_reports.append(
+                SlotExecutionReport(
+                    executed=False,
+                    reason=f"Policy Judge blocked upload (score={compliance['score']}): {compliance['reason']}",
+                    plan_date=day_str,
+                    clip_id=item.clip.clip_id,
+                    source_folder=item.source_folder,
+                    uploads_today_after=total_today + completed_in_batch,
+                    compliance=compliance,
+                )
+            )
+            continue
+
         any_success = any(r.success for r in platform_results)
+        executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
         if any_success and not dry_run:
             _mark_clip_uploaded(item.clip, drive_client=drive_client, local_uploaded_dir=uploaded_dir)
             state.record_upload(
                 day_str=day_str,
                 clip_id=item.clip.clip_id,
                 source_folder=item.source_folder,
-                platforms=target_platforms,
+                platforms=executed_platforms,
                 dry_run=dry_run,
             )
-        total_now = total_today + idx + 1 if (any_success or dry_run) else total_today + idx
+        if any_success or dry_run:
+            completed_in_batch += 1
+        total_now = total_today + completed_in_batch
         slot_reports.append(
             SlotExecutionReport(
                 executed=True,
@@ -877,6 +1046,8 @@ def run_daily_upload_batch(
                 source_folder=item.source_folder,
                 uploads_today_after=total_now,
                 platform_results=platform_results,
+                compliance=compliance,
+                campaign_submissions=submissions,
             )
         )
 
@@ -937,6 +1108,64 @@ def run_edit_window(
         scanner_config=cfg.scanner,
         cookies_file=cfg.download.cookies_file,
     )
+    video_campaign_map: dict[str, CampaignBrief] = {}
+    if cfg.campaigns.enabled:
+        known_urls = {
+            (ch.source_url or "").strip().lower() for ch in cfg.channels if ch.enabled and ch.source_url
+        }
+        seen_video_ids = {v.video_id for v in videos}
+        for v in videos:
+            matched = resolve_campaign_for_clip(
+                cfg.campaigns,
+                sidecar={"source_url": v.url, "channel_id": v.channel_id, "video_id": v.video_id},
+            )
+            if matched is not None:
+                video_campaign_map[v.video_id] = matched
+
+        for camp in cfg.campaigns.active_campaigns:
+            if not camp.enabled:
+                continue
+            for src_url in camp.source_urls:
+                clean_src = src_url.strip()
+                if not clean_src or clean_src.lower() in known_urls:
+                    continue
+                known_urls.add(clean_src.lower())
+                is_direct_video = any(
+                    tok in clean_src.lower()
+                    for tok in ("watch?", "youtu.be/", "/shorts/", "/videos/", "/video/")
+                )
+                camp_scanner_cfg = (
+                    replace(cfg.scanner, lookback_hours=max(cfg.scanner.lookback_hours, 24 * 365))
+                    if is_direct_video
+                    else cfg.scanner
+                )
+                src_channel = ChannelConfig(
+                    name=camp.name,
+                    channel_id=camp.id,
+                    enabled=True,
+                    platform="custom",
+                    source_url=clean_src,
+                )
+                try:
+                    camp_videos = scan_channel(
+                        channel=src_channel,
+                        scanner_config=camp_scanner_cfg,
+                        cookies_file=cfg.download.cookies_file,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed scanning campaign '%s' source '%s': %s",
+                        camp.name,
+                        clean_src,
+                        exc,
+                    )
+                    continue
+                for cv in camp_videos:
+                    video_campaign_map.setdefault(cv.video_id, camp)
+                    if cv.video_id not in seen_video_ids:
+                        seen_video_ids.add(cv.video_id)
+                        videos.append(cv)
+
     if dry_run:
         return {
             "executed": True,
@@ -952,6 +1181,25 @@ def run_edit_window(
 
     extracted_clips = []
     for video in videos:
+        linked_campaign = video_campaign_map.get(video.video_id) or resolve_campaign_for_clip(
+            cfg.campaigns,
+            sidecar={
+                "source_url": video.url,
+                "channel_id": video.channel_id,
+                "video_id": video.video_id,
+            },
+        )
+        eff_campaign = linked_campaign
+        if (
+            linked_campaign is not None
+            and cfg.editor.branding.enabled
+            and cfg.editor.branding.end_card_enabled
+            and cfg.editor.branding.end_card_seconds > 0
+        ):
+            adjusted_max = linked_campaign.max_seconds - float(cfg.editor.branding.end_card_seconds)
+            if adjusted_max >= linked_campaign.min_seconds:
+                eff_campaign = replace(linked_campaign, max_seconds=adjusted_max)
+
         local_video = download_video(
             url=video.url,
             download_config=cfg.download,
@@ -976,6 +1224,7 @@ def run_edit_window(
                 source_url=video.url,
                 chunk_offset_seconds=running_offset,
                 drive_client=client,
+                campaign=eff_campaign,
             )
             extracted_clips.extend(clips)
             if upload_drive and client is not None:
@@ -1020,25 +1269,50 @@ def run_edit_window(
                 raw_mp4 = tmp_dir / clip_rec.filename
                 client.download_file(clip_rec.drive_file_id, raw_mp4)
                 raw_meta: Path | None = None
+                sidecar_data: dict[str, Any] = {}
                 if clip_rec.metadata_file_id:
                     raw_meta = tmp_dir / f"{raw_mp4.stem}.json"
                     client.download_file(clip_rec.metadata_file_id, raw_meta)
+                    try:
+                        sidecar_data = json.loads(raw_meta.read_text(encoding="utf-8"))
+                    except Exception:
+                        sidecar_data = {}
+                camp = resolve_campaign_for_clip(cfg.campaigns, sidecar_data)
                 edited = edit_clip(
                     clip_path=raw_mp4,
                     editor_cfg=cfg.editor,
                     metadata_path=raw_meta,
                     drive_client=client,
                     upload_to_drive=True,
+                    campaign=camp,
                 )
         else:
-            local_mp4 = cfg.moments.clips_dir / clip_rec.filename
+            local_mp4 = (
+                Path(clip_rec.local_clip_path)
+                if clip_rec.local_clip_path and Path(clip_rec.local_clip_path).is_file()
+                else (cfg.moments.clips_dir / clip_rec.filename)
+            )
             if not local_mp4.is_file():
                 continue
+            local_meta = (
+                Path(clip_rec.local_metadata_path)
+                if clip_rec.local_metadata_path and Path(clip_rec.local_metadata_path).is_file()
+                else local_mp4.with_suffix(".json")
+            )
+            sidecar_data = {}
+            if local_meta.is_file():
+                try:
+                    sidecar_data = json.loads(local_meta.read_text(encoding="utf-8"))
+                except Exception:
+                    sidecar_data = {}
+            camp = resolve_campaign_for_clip(cfg.campaigns, sidecar_data)
             edited = edit_clip(
                 clip_path=local_mp4,
                 editor_cfg=cfg.editor,
+                metadata_path=local_meta if local_meta.is_file() else None,
                 drive_client=client,
                 upload_to_drive=upload_drive and client is not None,
+                campaign=camp,
             )
         edited_ids.append(edited.clip_id)
 

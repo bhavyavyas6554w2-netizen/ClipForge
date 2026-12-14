@@ -11,7 +11,13 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from clipforge.cli import main as cli_main
-from clipforge.config import GmailAlertConfig, UploaderConfig, load_config
+from clipforge.config import (
+    CustomPlatformConfig,
+    CustomPlatformUploadConfig,
+    GmailAlertConfig,
+    UploaderConfig,
+    load_config,
+)
 from clipforge.scheduler import (
     QueuedClip,
     check_backlog_and_alert,
@@ -26,6 +32,7 @@ from clipforge.storage.gdrive import GoogleDriveClient
 from clipforge.uploader import (
     UploadMetadata,
     build_upload_metadata,
+    upload_to_custom_platform,
     upload_to_facebook_reels,
     upload_to_instagram_reels,
     upload_to_platforms,
@@ -532,3 +539,149 @@ def test_cli_phase4_dry_run_commands_and_edit_window_guard(tmp_path: Path, capsy
     )
     assert early_edit["executed"] is False
     assert "Before edit window" in early_edit["reason"]
+
+
+def test_custom_platform_uploader_multipart_json_dry_run_and_secret_hygiene(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    clip = _write_dummy_clip(tmp_path / "cclips", "custom_clip_1", datetime.now(timezone.utc))
+    meta = UploadMetadata(
+        clip_id="custom_clip_1",
+        title="Custom Platform Hook",
+        description="Test description",
+        tags=("gaming", "clips"),
+        channel_name="IShowSpeed",
+        video_url="https://cdn.example.com/custom_clip_1.mp4",
+    )
+
+    # 1. Raw secret pasted into api_key_env_var is rejected cleanly
+    bad_plat = CustomPlatformConfig(
+        id="my_social",
+        name="MySocial",
+        enabled=True,
+        upload=CustomPlatformUploadConfig(
+            enabled=True,
+            endpoint_url="https://api.mysocial.test/v1/upload",
+            auth_type="bearer",
+            api_key_env_var="ghp_rawSecretTokenValue123456",
+        ),
+    )
+    bad_res = upload_to_custom_platform(clip, meta, bad_plat, dry_run=False)
+    assert bad_res.success is False
+    assert bad_res.status == "invalid_env_var"
+
+    # 2. Missing env var returns missing_credentials when not dry-run
+    plat_multipart = CustomPlatformConfig(
+        id="tiktok_bridge",
+        name="TikTok Bridge",
+        enabled=True,
+        upload=CustomPlatformUploadConfig(
+            enabled=True,
+            endpoint_url="https://api.bridge.test/videos",
+            method="POST",
+            auth_type="bearer",
+            api_key_env_var="TIKTOK_BRIDGE_TEST_KEY",
+            payload_mode="multipart_file",
+            file_field_name="media_file",
+            extra_headers={"X-App": "ClipForge"},
+            extra_fields={"visibility": "public"},
+        ),
+    )
+    monkeypatch.delenv("TIKTOK_BRIDGE_TEST_KEY", raising=False)
+    missing_res = upload_to_custom_platform(clip, meta, plat_multipart, dry_run=False)
+    assert missing_res.success is False
+    assert missing_res.status == "missing_credentials"
+
+    # 3. Dry-run succeeds without credentials
+    dry_res = upload_to_custom_platform(clip, meta, plat_multipart, dry_run=True)
+    assert dry_res.success is True
+    assert dry_res.dry_run is True
+    assert dry_res.status == "dry_run"
+
+    # 4. Multipart upload sends file stream, auth header, extra_headers, and extra_fields
+    monkeypatch.setenv("TIKTOK_BRIDGE_TEST_KEY", "secret-val-999")
+    captured_requests: list[dict] = []
+
+    class FakeHttp:
+        def request(self, method: str, url: str, **kwargs: object) -> MagicMock:
+            captured_requests.append({"method": method, "url": url, **kwargs})
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            resp.json.return_value = {"id": "custom_vid_42", "url": "https://bridge.test/v/42"}
+            return resp
+
+    ok_multipart = upload_to_custom_platform(
+        clip, meta, plat_multipart, session=FakeHttp(), dry_run=False
+    )
+    assert ok_multipart.success is True
+    assert ok_multipart.remote_id == "custom_vid_42"
+    assert ok_multipart.remote_url == "https://bridge.test/v/42"
+    assert captured_requests[0]["headers"]["Authorization"] == "Bearer secret-val-999"
+    assert captured_requests[0]["headers"]["X-App"] == "ClipForge"
+    assert captured_requests[0]["data"]["visibility"] == "public"
+    assert "media_file" in captured_requests[0]["files"]
+
+    # 5. JSON video_url upload
+    plat_json = CustomPlatformConfig(
+        id="webhook_dest",
+        name="Webhook Dest",
+        enabled=True,
+        upload=CustomPlatformUploadConfig(
+            enabled=True,
+            endpoint_url="https://hooks.test/clip",
+            method="PUT",
+            auth_type="header",
+            auth_header_name="X-Api-Key",
+            api_key_env_var="TIKTOK_BRIDGE_TEST_KEY",
+            payload_mode="json_video_url",
+            extra_fields={"channel": "main"},
+        ),
+    )
+    ok_json = upload_to_custom_platform(
+        clip, meta, plat_json, session=FakeHttp(), dry_run=False
+    )
+    assert ok_json.success is True
+    assert captured_requests[1]["method"] == "PUT"
+    assert captured_requests[1]["headers"]["X-Api-Key"] == "secret-val-999"
+    assert captured_requests[1]["json"]["video_url"] == "https://cdn.example.com/custom_clip_1.mp4"
+    assert captured_requests[1]["json"]["channel"] == "main"
+
+    # 6. Dispatcher uploads default 3 + enabled custom_platforms, and CLI --platform <custom_id> works
+    results = upload_to_platforms(
+        clip,
+        meta,
+        UploaderConfig(),
+        platforms=["youtube", "instagram", "facebook", "tiktok_bridge"],
+        custom_platforms=[plat_multipart],
+        dry_run=True,
+    )
+    assert [r.platform for r in results] == ["youtube", "instagram", "facebook", "tiktok_bridge"]
+
+    custom_cfg_path = tmp_path / "custom_config.json"
+    custom_cfg_path.write_text(
+        json.dumps(
+            {
+                "custom_platforms": [
+                    {
+                        "id": "snap_api",
+                        "name": "Snapchat API",
+                        "enabled": True,
+                        "upload": {
+                            "enabled": True,
+                            "endpoint_url": "https://api.snap.test/upload",
+                            "api_key_env_var": "SNAP_TOKEN",
+                        },
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cli_main(
+        ["--config", str(custom_cfg_path), "upload-clip", str(clip), "--platform", "snap_api", "--dry-run"]
+    ) == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert [item["platform"] for item in cli_out] == ["snap_api"]
+    assert cli_out[0]["dry_run"] is True

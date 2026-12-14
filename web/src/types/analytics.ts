@@ -1,7 +1,7 @@
 import type { SocialPlatform } from './config';
 
 export type AnalyticsDateRange = '24h' | '7d' | '28d' | '90d' | '365d' | 'since_published';
-export type AnalyticsPlatformTab = 'total' | SocialPlatform;
+export type AnalyticsPlatformTab = 'total' | SocialPlatform | (string & {});
 export type AnalyticsDataMode = 'demo' | 'live_api' | 'hybrid';
 
 export interface KpiMetricValue {
@@ -52,7 +52,7 @@ export interface TotalDailyPoint {
 }
 
 export interface PlatformShareCard {
-  platform: SocialPlatform;
+  platform: string;
   label: string;
   views: number;
   views_share_pct: number;
@@ -520,6 +520,39 @@ export interface FacebookInsightsData {
   };
 }
 
+export interface CustomPlatformDailyPoint {
+  date: string;
+  label: string;
+  views: number;
+  interactions: number;
+}
+
+export interface CustomPlatformAnalyticsData {
+  id: string;
+  name: string;
+  accent_color?: string;
+  connected: boolean;
+  status: string;
+  endpoint_url?: string;
+  metrics_map?: {
+    views_path: string;
+    likes_path: string;
+    comments_path: string;
+    shares_path: string;
+    followers_path: string;
+  };
+  followers_gained?: number;
+  kpis: {
+    views: KpiMetricValue;
+    likes: KpiMetricValue;
+    comments: KpiMetricValue;
+    shares: KpiMetricValue;
+    followers: KpiMetricValue;
+    interactions: KpiMetricValue;
+  };
+  daily_series: CustomPlatformDailyPoint[];
+}
+
 export interface AnalyticsSnapshot {
   schema_version: string;
   generated_at: string;
@@ -527,10 +560,11 @@ export interface AnalyticsSnapshot {
   days: number;
   data_mode: AnalyticsDataMode;
   brand_name: string;
-  connected_sources: Record<SocialPlatform, ConnectedSourceStatus>;
+  connected_sources: Record<string, ConnectedSourceStatus>;
   scheduler_state: SchedulerTelemetrySummary;
   total: TotalAnalyticsData;
   youtube: YouTubeStudioData;
   instagram: InstagramInsightsData;
   facebook: FacebookInsightsData;
+  custom_platforms?: CustomPlatformAnalyticsData[];
 }

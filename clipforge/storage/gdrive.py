@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024
+AUDIO_FILE_EXTENSIONS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
 
 
 @dataclass(frozen=True)
@@ -180,6 +181,8 @@ class GoogleDriveClient:
             self._folder_cache["cclips"] = config.cclips_folder_id
         if config.pclips_folder_id:
             self._folder_cache["pclips"] = config.pclips_folder_id
+        if config.music_folder_id:
+            self._folder_cache["music"] = config.music_folder_id
 
     @classmethod
     def from_config(
@@ -248,7 +251,7 @@ class GoogleDriveClient:
         return folder_id
 
     def resolve_folder_id(self, stage_or_id: str) -> str:
-        """Resolve 'Aclips'/'Cclips'/'Pclips'/'Uploaded' or pass through a folder ID."""
+        """Resolve 'Aclips'/'Cclips'/'Pclips'/'Uploaded'/'Music' or pass through a folder ID."""
         key = stage_or_id.strip().lower()
         if key in self.STAGE_ALIASES:
             if key not in self._folder_cache:
@@ -259,15 +262,93 @@ class GoogleDriveClient:
             if "uploaded" not in self._folder_cache:
                 self._folder_cache["uploaded"] = self.ensure_folder("Uploaded")
             return self._folder_cache["uploaded"]
+        if key == "music" or key == self.config.music_folder_name.strip().lower():
+            if "music" not in self._folder_cache:
+                self._folder_cache["music"] = self.ensure_folder(self.config.music_folder_name)
+            return self._folder_cache["music"]
         return stage_or_id.strip()
 
-    def ensure_stage_folders(self) -> dict[str, str]:
-        """Ensure Aclips/, Cclips/, and Pclips/ folders exist and return their IDs."""
-        return {
+    def ensure_music_folder(self, folder_name: str | None = None) -> str:
+        """Ensure the Drive Music/ folder exists and return its folder ID."""
+        target_name = (folder_name or self.config.music_folder_name or "Music").strip() or "Music"
+        if target_name.lower() == self.config.music_folder_name.strip().lower():
+            return self.resolve_folder_id("Music")
+        return self.ensure_folder(target_name)
+
+    def ensure_stage_folders(self, include_music: bool = False) -> dict[str, str]:
+        """Ensure Aclips/, Cclips/, and Pclips/ (plus optional Music/) exist and return IDs."""
+        folders = {
             "Aclips": self.resolve_folder_id("Aclips"),
             "Cclips": self.resolve_folder_id("Cclips"),
             "Pclips": self.resolve_folder_id("Pclips"),
         }
+        if include_music:
+            folders["Music"] = self.resolve_folder_id("Music")
+        return folders
+
+    def list_music_files(
+        self,
+        folder: str | None = None,
+        audio_extensions: tuple[str, ...] = AUDIO_FILE_EXTENSIONS,
+        create_if_missing: bool = False,
+    ) -> list[DriveFile]:
+        """List audio tracks inside the Drive Music/ folder without forcing folder creation."""
+        target_name = (folder or self.config.music_folder_name or "Music").strip() or "Music"
+        is_default_music = target_name.lower() in {
+            "music",
+            self.config.music_folder_name.strip().lower(),
+        }
+        if is_default_music and "music" in self._folder_cache:
+            folder_id: str | None = self._folder_cache["music"]
+        elif create_if_missing:
+            folder_id = self.ensure_music_folder(target_name)
+        else:
+            folder_id = self.find_folder(
+                self.config.music_folder_name if is_default_music else target_name
+            )
+            if folder_id and is_default_music:
+                self._folder_cache["music"] = folder_id
+        if not folder_id:
+            return []
+
+        files = self.list_files(folder_id)
+        exts = tuple(ext.lower() for ext in audio_extensions)
+        return [
+            item
+            for item in files
+            if item.mime_type != FOLDER_MIME_TYPE
+            and (
+                item.name.lower().endswith(exts)
+                or item.mime_type.lower().startswith("audio/")
+            )
+        ]
+
+    def find_music_file(self, filename: str, folder: str | None = None) -> DriveFile | None:
+        """Find a background audio track by filename (case-insensitive fallback) in Drive Music/."""
+        needle = Path(filename).name.strip()
+        if not needle:
+            return None
+        audio_files = self.list_music_files(folder=folder)
+        for item in audio_files:
+            if item.name == needle:
+                return item
+        needle_lower = needle.lower()
+        for item in audio_files:
+            if item.name.lower() == needle_lower:
+                return item
+        return None
+
+    def download_music_file(
+        self,
+        filename: str,
+        destination_path: Path,
+        folder: str | None = None,
+    ) -> Path | None:
+        """Download a named music file from Drive Music/ into destination_path if present."""
+        match = self.find_music_file(filename=filename, folder=folder)
+        if match is None:
+            return None
+        return self.download_file(match.id, destination_path)
 
     def list_files(
         self,

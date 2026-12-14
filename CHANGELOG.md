@@ -5,6 +5,18 @@ All notable changes to **ClipForge** will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Background Music / YouTube Studio Audio Library System (`clipforge/editor/music.py`, `web/src/components/panels/MusicPanel.tsx`):**
+  - Added `editor.music` configuration (`config.json`, `clipforge/config.py`, `web/src/types/config.ts`, `web/src/utils/configSchema.ts`) with a 4–6 track YouTube Studio Audio Library preset pool, `assets/music/*.mp3` + `assets/music/*.wav` `.gitignore` rules, and optional `DRIVE_MUSIC_FOLDER_ID` / Google Drive `Music/` support (`clipforge/storage/gdrive.py`).
+  - Added `select_music_track()` (`energy_match`, `round_robin`, `random_no_repeat`, `fixed` persisted in `temp/music_history.json`), `resolve_music_file()` (local-first with Drive fallback and safe missing-file skip), and `build_music_audio_filter()` supporting **Auto** (`loudnorm` + speech-triggered `sidechaincompress` ducking) and **Manual** (`0%–100%` music / `0%–150%` voice + fade in/out) FFmpeg audio mixing.
+  - Integrated music mixing + JSON sidecar metadata (`music_track`, `music_volume_mode`) into `clipforge/editor/pipeline.py`, CLI overrides (`--music-mode`, `--music-volume-mode`, `--music-volume`) in `clipforge/cli.py`, and the Companion Studio **Music** panel + `ShortsPreviewCanvas.tsx` badge.
+- **Campaign Mode (`clipforge/campaigns/`, `web/src/components/panels/CampaignsPanel.tsx`):**
+  - Added Whop/Vyro campaign discovery, brief-aware moment scoring, deterministic Policy Judge compliance evaluation, CLI commands (`campaigns-discover`, `campaign-submissions`), and Studio queue tracking (`temp/campaign_submissions.json`).
+- **Multi-Source Video Channels & Custom Platform API Connectors (`clipforge/scanner/`, `clipforge/uploader/custom_api.py`, `clipforge/analytics/custom_api.py`):**
+  - Added Kick, Twitch, and custom `yt-dlp` source channel scanning alongside zero-quota YouTube RSS, plus plug-and-play custom REST upload & analytics platform connectors with strict env-var-name secret validation.
+
 ## [1.0.0] - 2026-12-08
 
 ### Added

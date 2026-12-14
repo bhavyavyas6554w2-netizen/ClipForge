@@ -8,6 +8,8 @@ import {
   Download,
   FileJson,
   Flame,
+  Megaphone,
+  Music,
   PanelLeftClose,
   PanelLeftOpen,
   RotateCcw,
@@ -21,9 +23,11 @@ import {
 import { ShortsPreviewCanvas } from './components/ShortsPreviewCanvas';
 import { AnalyticsDashboard } from './components/analytics/AnalyticsDashboard';
 import { BrandingPanel } from './components/panels/BrandingPanel';
+import { CampaignsPanel } from './components/panels/CampaignsPanel';
 import { ChannelsPanel } from './components/panels/ChannelsPanel';
 import { FacecamPanel } from './components/panels/FacecamPanel';
 import { JsonInspectorPanel } from './components/panels/JsonInspectorPanel';
+import { MusicPanel } from './components/panels/MusicPanel';
 import { PipelinePanel } from './components/panels/PipelinePanel';
 import { SchedulePanel } from './components/panels/SchedulePanel';
 import { SubtitlesPanel } from './components/panels/SubtitlesPanel';
@@ -121,6 +125,18 @@ export function App() {
         badge: '20 fonts',
       },
       {
+        id: 'music',
+        title: 'Music',
+        subtitle: '4–6 track pool, Auto Ducking & manual volume',
+        group: 'Content & Visuals',
+        icon: Music,
+        badge: config.editor.music.enabled
+          ? config.editor.music.volume_mode === 'auto'
+            ? 'Auto'
+            : `${Math.round(config.editor.music.manual_volume * 100)}%`
+          : 'off',
+      },
+      {
         id: 'branding',
         title: 'Branding & Render',
         subtitle: 'Watermark pill, 9:16 end card & encoding',
@@ -134,6 +150,16 @@ export function App() {
         group: 'Automation & Output',
         icon: CalendarClock,
         badge: `${config.schedule.daily_upload_cap}/day`,
+      },
+      {
+        id: 'campaigns',
+        title: 'Campaigns',
+        subtitle: 'Whop & Vyro discovery, Policy Judge & submission tracker',
+        group: 'Automation & Output',
+        icon: Megaphone,
+        badge: config.campaigns.enabled
+          ? `${config.campaigns.active_campaigns.filter((c) => c.enabled).length} active`
+          : 'off',
       },
       {
         id: 'pipeline',
@@ -151,9 +177,14 @@ export function App() {
       },
     ],
     [
+      config.campaigns.active_campaigns,
+      config.campaigns.enabled,
       config.channels,
       config.editor.facecam.enabled,
       config.editor.facecam.layout,
+      config.editor.music.enabled,
+      config.editor.music.manual_volume,
+      config.editor.music.volume_mode,
       config.schedule.daily_upload_cap,
     ],
   );
@@ -518,11 +549,15 @@ export function App() {
             {activeSection === 'subtitles' && (
               <SubtitlesPanel config={config} onChange={setConfig} />
             )}
+            {activeSection === 'music' && <MusicPanel config={config} onChange={setConfig} />}
             {activeSection === 'branding' && (
               <BrandingPanel config={config} onChange={setConfig} />
             )}
             {activeSection === 'schedule' && (
               <SchedulePanel config={config} onChange={setConfig} />
+            )}
+            {activeSection === 'campaigns' && (
+              <CampaignsPanel config={config} onChange={setConfig} onNotify={showToast} />
             )}
             {activeSection === 'pipeline' && (
               <PipelinePanel config={config} onChange={setConfig} />

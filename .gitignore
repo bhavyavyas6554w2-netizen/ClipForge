@@ -20,6 +20,8 @@ temp/
 assets/fonts/*.ttf
 assets/fonts/*.otf
 assets/models/*.tflite
+assets/music/*.mp3
+assets/music/*.wav
 *.mp4
 !landing/public/videos/*.mp4
 *.mkv

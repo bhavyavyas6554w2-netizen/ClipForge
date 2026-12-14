@@ -8,10 +8,21 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
-from clipforge.analytics import collect_analytics_snapshot, generate_demo_analytics_snapshot
+from clipforge.analytics import (
+    collect_analytics_snapshot,
+    fetch_custom_platform_analytics,
+    generate_demo_analytics_snapshot,
+    resolve_dot_path,
+)
 from clipforge.analytics.server import build_analytics_handler
 from clipforge.cli import main as cli_main
-from clipforge.config import DEFAULT_CONFIG_PATH, load_config
+from clipforge.config import (
+    DEFAULT_CONFIG_PATH,
+    CustomPlatformAnalyticsConfig,
+    CustomPlatformConfig,
+    CustomPlatformMetricsMap,
+    load_config,
+)
 
 
 def _make_yt_services() -> tuple[Any, Any]:
@@ -292,3 +303,118 @@ def test_cli_analytics_sync_dry_run_and_server_handler(tmp_path: Path) -> None:
 
     handler_cls = build_analytics_handler(DEFAULT_CONFIG_PATH)
     assert callable(handler_cls)
+
+
+def test_custom_platform_analytics_dot_path_and_rollup(tmp_path: Path, monkeypatch: Any) -> None:
+    payload = {
+        "data": {
+            "stats": [
+                {"views": 12500, "likes": 820, "comments": 45, "shares": 135},
+            ],
+            "profile": {"followers": 4200},
+        }
+    }
+    assert resolve_dot_path(payload, "data.stats.0.views") == 12500
+    assert resolve_dot_path(payload, "data.profile.followers") == 4200
+    assert resolve_dot_path(payload, "data.missing.field") is None
+
+    cp_cfg = CustomPlatformConfig(
+        id="rumble_api",
+        name="Rumble API",
+        enabled=True,
+        accent_color="#22c55e",
+        analytics=CustomPlatformAnalyticsConfig(
+            enabled=True,
+            endpoint_url="https://api.rumble.test/v1/analytics",
+            method="GET",
+            auth_type="bearer",
+            api_key_env_var="RUMBLE_TEST_TOKEN",
+            metrics_map=CustomPlatformMetricsMap(
+                views_path="data.stats.0.views",
+                likes_path="data.stats.0.likes",
+                comments_path="data.stats.0.comments",
+                shares_path="data.stats.0.shares",
+                followers_path="data.profile.followers",
+            ),
+        ),
+    )
+
+    # 1. Dry-run returns demo status cleanly without network
+    dry_status, dry_metrics = fetch_custom_platform_analytics(cp_cfg, days=28, dry_run=True)
+    assert dry_status.connected is False
+    assert dry_status.status == "demo"
+    assert dry_metrics == {}
+
+    # 2. Missing env var degrades gracefully
+    monkeypatch.delenv("RUMBLE_TEST_TOKEN", raising=False)
+    miss_status, _ = fetch_custom_platform_analytics(cp_cfg, days=28, dry_run=False)
+    assert miss_status.connected is False
+    assert miss_status.status == "missing_credentials"
+
+    # 3. Live endpoint call extracts dot-paths and rolls up into Total
+    monkeypatch.setenv("RUMBLE_TEST_TOKEN", "rumble-secret-token")
+
+    class FakeHttp:
+        def request(self, method: str, url: str, **kwargs: object) -> MagicMock:
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            if "rumble.test" in url:
+                resp.json.return_value = payload
+            else:
+                resp.json.return_value = {}
+            return resp
+
+    live_status, live_metrics = fetch_custom_platform_analytics(
+        cp_cfg, days=28, http_session=FakeHttp(), dry_run=False
+    )
+    assert live_status.connected is True
+    assert live_metrics["views"] == 12500
+    assert live_metrics["likes"] == 820
+    assert live_metrics["interactions"] == 1000
+    assert live_metrics["followers"] == 4200
+
+    cfg = load_config(DEFAULT_CONFIG_PATH)
+    cfg_with_custom = replace(cfg, custom_platforms=[cp_cfg])
+    yt_service, yt_analytics = _make_yt_services()
+
+    class MultiFakeHttp:
+        def request(self, method: str, url: str, **kwargs: object) -> MagicMock:
+            return FakeHttp().request(method, url, **kwargs)
+
+        def get(self, url: str, params: dict | None = None, headers: dict | None = None, timeout: int = 20) -> MagicMock:
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            if "graph.facebook.com" in url and "me/accounts" in url:
+                resp.json.return_value = {"data": [{"id": "FB_PAGE", "name": "ClipForge Page", "followers_count": 29500, "fan_count": 28400}]}
+            elif "graph.facebook.com" in url and "instagram_business_account" in str(params):
+                resp.json.return_value = {"instagram_business_account": {"id": "IG_BIZ", "username": "clipforge", "followers_count": 34200, "media_count": 140}}
+            elif "graph.facebook.com" in url:
+                resp.json.return_value = {"data": []}
+            else:
+                resp.json.return_value = payload
+            return resp
+
+    monkeypatch.setenv("IG_ACCESS_TOKEN", "ig_token")
+    monkeypatch.setenv("FB_PAGE_ACCESS_TOKEN", "fb_token")
+    monkeypatch.setenv("FB_PAGE_ID", "FB_PAGE")
+    monkeypatch.setenv("IG_USER_ID", "IG_BIZ")
+
+    snap = collect_analytics_snapshot(
+        cfg_with_custom,
+        date_range="28d",
+        dry_run=False,
+        youtube_service=yt_service,
+        yt_analytics_service=yt_analytics,
+        http_session=MultiFakeHttp(),
+    )
+    assert len(snap["custom_platforms"]) == 1
+    assert snap["custom_platforms"][0]["id"] == "rumble_api"
+    assert snap["custom_platforms"][0]["kpis"]["views"]["value"] == 12500
+    assert any(p["platform"] == "rumble_api" for p in snap["total"]["platform_share"])
+    assert (
+        snap["total"]["kpis"]["views"]["value"]
+        == snap["youtube"]["kpis"]["views"]["value"]
+        + snap["instagram"]["kpis"]["views"]["value"]
+        + snap["facebook"]["kpis"]["views"]["value"]
+        + 12500
+    )

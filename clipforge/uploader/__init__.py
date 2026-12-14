@@ -1,5 +1,6 @@
 """ClipForge uploader module (Phase 4: YouTube Shorts, Instagram Reels, Facebook Reels)."""
 
+from clipforge.uploader.custom_api import upload_to_custom_platform
 from clipforge.uploader.dispatcher import SUPPORTED_PLATFORMS, normalize_platforms, upload_to_platforms
 from clipforge.uploader.facebook import upload_to_facebook_reels
 from clipforge.uploader.instagram import resolve_instagram_video_url, upload_to_instagram_reels
@@ -21,6 +22,7 @@ __all__ = [
     "load_youtube_credentials",
     "normalize_platforms",
     "resolve_instagram_video_url",
+    "upload_to_custom_platform",
     "upload_to_facebook_reels",
     "upload_to_instagram_reels",
     "upload_to_platforms",

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -85,10 +86,15 @@ def download_video(
     overwrite: bool = False,
     scanner_config: ScannerConfig | None = None,
 ) -> Path:
-    """Download a YouTube video or VOD as MP4 and return the local file path."""
-    target_dir = (
-        download_config.output_dir / channel_id
+    """Download a video or VOD (YouTube, Kick, Twitch, custom URL) as MP4 and return the path."""
+    safe_channel_id = (
+        re.sub(r"[^a-zA-Z0-9._-]+", "_", channel_id.strip()).strip("_")
         if channel_id
+        else ""
+    )
+    target_dir = (
+        download_config.output_dir / safe_channel_id
+        if safe_channel_id
         else download_config.output_dir
     )
     target_dir.mkdir(parents=True, exist_ok=True)

@@ -16,16 +16,18 @@ import math
 import re
 import subprocess
 import tempfile
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 import librosa
 import numpy as np
 import requests
 from faster_whisper import WhisperModel
 
+from clipforge.campaigns.models import CampaignBrief
+from clipforge.campaigns.policy_judge import extract_brief_keywords, find_banned_keyword_matches
 from clipforge.config import FreeLLMConfig, MomentsConfig
 from clipforge.scanner.chunker import get_video_duration
 from clipforge.scanner.dedup import (
@@ -150,6 +152,8 @@ class ExtractedClip:
     created_at: str
     start_sec: float | None = None
     end_sec: float | None = None
+    campaign_id: str = ""
+    campaign_name: str = ""
 
 
 def _slugify(value: str) -> str:
@@ -617,8 +621,39 @@ def _extract_json_payload(content: str) -> dict[str, Any]:
     raise ValueError("LLM response did not contain a valid JSON object")
 
 
-def _heuristic_score_candidate(cand: MomentCandidate) -> ScoredMoment:
-    composite = round(0.55 * cand.audio_score + 0.45 * cand.speech_score, 4)
+def _heuristic_score_candidate(
+    cand: MomentCandidate,
+    brief_text: str = "",
+    banned_keywords: Sequence[str] = (),
+) -> ScoredMoment:
+    matched_banned = find_banned_keyword_matches(cand.transcript, banned_keywords)
+    if matched_banned:
+        return ScoredMoment(
+            candidate=cand,
+            llm_score=0.0,
+            composite_score=0.0,
+            scoring_mode="campaign_banned_skip",
+            hook_title=cand.transcript[:60].strip() or cand.candidate_id,
+            reason=f"Skipped: matched banned keyword(s): {', '.join(matched_banned)}",
+            tags=["banned_segment"],
+        )
+
+    brief_kws = extract_brief_keywords(brief_text) if brief_text else []
+    if brief_kws:
+        hay = cand.transcript.lower()
+        hits = [kw for kw in brief_kws if kw in hay]
+        brief_score = min(1.0, len(hits) / max(1.0, min(len(brief_kws), 5) * 0.6))
+        composite = round(0.40 * cand.audio_score + 0.25 * cand.speech_score + 0.35 * brief_score, 4)
+        reason = (
+            f"Audio energy={cand.audio_score:.2f}, speech_density={cand.speech_score:.2f}, "
+            f"brief_match={brief_score:.2f} ({len(hits)} keyword hits)"
+        )
+        tags = ["campaign_brief"] + (["audio_peak"] if cand.peak_time is not None else ["speech_highlight"])
+    else:
+        composite = round(0.55 * cand.audio_score + 0.45 * cand.speech_score, 4)
+        reason = f"Audio energy={cand.audio_score:.2f}, speech_density={cand.speech_score:.2f}"
+        tags = ["audio_peak"] if cand.peak_time is not None else ["speech_highlight"]
+
     snippet = cand.transcript[:60].strip()
     hook_title = snippet if snippet else f"High-energy moment ({cand.start_seconds:.0f}s)"
     return ScoredMoment(
@@ -627,10 +662,8 @@ def _heuristic_score_candidate(cand: MomentCandidate) -> ScoredMoment:
         composite_score=composite,
         scoring_mode="heuristic_fallback",
         hook_title=hook_title,
-        reason=(
-            f"Audio energy={cand.audio_score:.2f}, speech_density={cand.speech_score:.2f}"
-        ),
-        tags=["audio_peak"] if cand.peak_time is not None else ["speech_highlight"],
+        reason=reason,
+        tags=tags,
     )
 
 
@@ -639,14 +672,47 @@ def score_candidates_with_freellm(
     freellm_cfg: FreeLLMConfig | None,
     video_title: str = "",
     channel_name: str = "",
+    campaign: CampaignBrief | None = None,
+    brief_text: str | None = None,
+    banned_keywords: Sequence[str] | None = None,
 ) -> list[ScoredMoment]:
     """Score candidate windows via OpenAI-compatible FreeLLMAPI, with heuristic fallback."""
     if not candidates:
         return []
 
+    eff_brief = (
+        brief_text.strip()
+        if brief_text is not None
+        else (campaign.brief_text.strip() if campaign is not None else "")
+    )
+    eff_banned = tuple(
+        banned_keywords
+        if banned_keywords is not None
+        else (campaign.banned_keywords if campaign is not None else ())
+    )
+
     if freellm_cfg is None or not freellm_cfg.is_configured:
         logger.info("FreeLLMAPI not configured; using heuristic audio+speech scoring fallback.")
-        return [_heuristic_score_candidate(c) for c in candidates]
+        return [
+            _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
+            for c in candidates
+        ]
+
+    # Pre-filter banned segments locally so sponsor reads / banned clips never get picked
+    banned_by_id: dict[str, list[str]] = {}
+    eligible_candidates: list[MomentCandidate] = []
+    for cand in candidates:
+        hits = find_banned_keyword_matches(cand.transcript, eff_banned)
+        if hits:
+            banned_by_id[cand.candidate_id] = hits
+        else:
+            eligible_candidates.append(cand)
+
+    if not eligible_candidates:
+        return [
+            _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
+            for c in candidates
+        ]
 
     url = _build_chat_completions_url(freellm_cfg.base_url or "")
     candidate_summaries = [
@@ -659,22 +725,38 @@ def score_candidates_with_freellm(
             "speech_score": c.speech_score,
             "transcript": c.transcript[:1200],
         }
-        for c in candidates
+        for c in eligible_candidates
     ]
 
-    system_prompt = (
-        "You are a viral short-form video editor (YouTube Shorts, Instagram Reels, TikTok). "
-        "Score each candidate clip window from 0.0 to 1.0 for standalone viral potential "
-        "(strong hook, emotional reaction, humor/shock/hype, clear payoff). "
-        "Return ONLY valid JSON of the form: "
-        '{"scores": [{"candidate_id": "cand_001", "score": 0.85, '
-        '"hook_title": "short catchy title", "reason": "1 sentence why", "tags": ["hype"]}]}'
-    )
-    user_payload = {
+    if eff_brief or eff_banned:
+        system_prompt = (
+            "You are a viral short-form video editor (YouTube Shorts, Instagram Reels, TikTok) "
+            "selecting clips for a pay-per-view clipping campaign. "
+            "Prioritize segments that strongly match the campaign_brief, have a strong hook/payoff, "
+            "and strictly skip (score=0.0) any segment that is off-topic or contains banned_keywords "
+            "(such as sponsor reads or restricted topics). "
+            "Return ONLY valid JSON of the form: "
+            '{"scores": [{"candidate_id": "cand_001", "score": 0.85, '
+            '"hook_title": "short catchy title", "reason": "1 sentence why", "tags": ["hype"]}]}'
+        )
+    else:
+        system_prompt = (
+            "You are a viral short-form video editor (YouTube Shorts, Instagram Reels, TikTok). "
+            "Score each candidate clip window from 0.0 to 1.0 for standalone viral potential "
+            "(strong hook, emotional reaction, humor/shock/hype, clear payoff). "
+            "Return ONLY valid JSON of the form: "
+            '{"scores": [{"candidate_id": "cand_001", "score": 0.85, '
+            '"hook_title": "short catchy title", "reason": "1 sentence why", "tags": ["hype"]}]}'
+        )
+    user_payload: dict[str, Any] = {
         "channel_name": channel_name,
         "video_title": video_title,
         "candidates": candidate_summaries,
     }
+    if eff_brief:
+        user_payload["campaign_brief"] = eff_brief
+    if eff_banned:
+        user_payload["banned_keywords"] = list(eff_banned)
 
     try:
         resp = requests.post(
@@ -704,13 +786,24 @@ def score_candidates_with_freellm(
                 by_id[cid] = item
     except Exception as exc:
         logger.warning("FreeLLMAPI scoring failed (%s); falling back to heuristic scoring.", exc)
-        return [_heuristic_score_candidate(c) for c in candidates]
+        return [
+            _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
+            for c in candidates
+        ]
 
     scored: list[ScoredMoment] = []
     for cand in candidates:
+        if cand.candidate_id in banned_by_id:
+            scored.append(
+                _heuristic_score_candidate(cand, brief_text=eff_brief, banned_keywords=eff_banned)
+            )
+            continue
+
         item = by_id.get(cand.candidate_id)
         if not item:
-            scored.append(_heuristic_score_candidate(cand))
+            scored.append(
+                _heuristic_score_candidate(cand, brief_text=eff_brief, banned_keywords=eff_banned)
+            )
             continue
 
         raw_score = float(item.get("score", 0.0))
@@ -721,6 +814,21 @@ def score_candidates_with_freellm(
         hook_title = str(item.get("hook_title") or cand.transcript[:60] or cand.candidate_id).strip()
         reason = str(item.get("reason") or "Scored by FreeLLMAPI").strip()
         tags = [str(t) for t in (item.get("tags") or [])][:5]
+        # Guard against LLM picking a banned keyword in hook_title or transcript
+        post_banned = find_banned_keyword_matches(f"{cand.transcript} {hook_title}", eff_banned)
+        if post_banned:
+            scored.append(
+                ScoredMoment(
+                    candidate=cand,
+                    llm_score=0.0,
+                    composite_score=0.0,
+                    scoring_mode="campaign_banned_skip",
+                    hook_title=hook_title,
+                    reason=f"Skipped: matched banned keyword(s): {', '.join(post_banned)}",
+                    tags=["banned_segment"],
+                )
+            )
+            continue
         scored.append(
             ScoredMoment(
                 candidate=cand,
@@ -805,6 +913,9 @@ def extract_best_moments(
     whisper_model: Any | None = None,
     chunk_offset_seconds: float | None = None,
     drive_client: Any | None = None,
+    campaign: CampaignBrief | None = None,
+    brief_text: str | None = None,
+    banned_keywords: Sequence[str] | None = None,
 ) -> list[ExtractedClip]:
     """Run the full Phase 2 best-moment detection & extraction pipeline on one chunk."""
     chunk_path = Path(chunk_path)
@@ -814,6 +925,18 @@ def extract_best_moments(
     base_clips_dir = Path(output_dir or moments_cfg.clips_dir)
     dest_dir = base_clips_dir / _slugify(channel_name)
     dest_dir.mkdir(parents=True, exist_ok=True)
+
+    eff_moments_cfg = moments_cfg
+    if campaign is not None:
+        eff_min = max(1.0, float(campaign.min_seconds))
+        eff_max = max(eff_min, float(campaign.max_seconds))
+        eff_target = max(eff_min, min(eff_max, float(moments_cfg.target_clip_seconds)))
+        eff_moments_cfg = replace(
+            moments_cfg,
+            min_clip_seconds=eff_min,
+            max_clip_seconds=eff_max,
+            target_clip_seconds=eff_target,
+        )
 
     resolved_offset = (
         float(chunk_offset_seconds)
@@ -848,11 +971,11 @@ def extract_best_moments(
         peaks, times, combined_z = detect_audio_energy_peaks(
             wav_path=wav_path,
             chunk_duration=chunk_duration,
-            moments_cfg=moments_cfg,
+            moments_cfg=eff_moments_cfg,
         )
         segments, language = transcribe_audio_with_words(
             wav_path=wav_path,
-            moments_cfg=moments_cfg,
+            moments_cfg=eff_moments_cfg,
             whisper_model=whisper_model,
         )
 
@@ -862,7 +985,7 @@ def extract_best_moments(
         times=times,
         combined_z=combined_z,
         chunk_duration=chunk_duration,
-        moments_cfg=moments_cfg,
+        moments_cfg=eff_moments_cfg,
     )
     if not candidates:
         logger.info("No candidate moments found in %s.", chunk_path.name)
@@ -873,10 +996,16 @@ def extract_best_moments(
         freellm_cfg=freellm_cfg,
         video_title=resolved_title,
         channel_name=channel_name,
+        campaign=campaign,
+        brief_text=brief_text,
+        banned_keywords=banned_keywords,
     )
 
     selected = [
-        item for item in scored if item.composite_score >= moments_cfg.min_score_threshold
+        item
+        for item in scored
+        if item.scoring_mode != "campaign_banned_skip"
+        and item.composite_score >= eff_moments_cfg.min_score_threshold
     ]
     # Evaluate highest-scoring candidates first during dedup so best non-duplicate moments win
     selected.sort(key=lambda item: (-item.composite_score, item.candidate.start_seconds))
@@ -885,7 +1014,7 @@ def extract_best_moments(
         chunk_path.name,
         len(scored),
         len(selected),
-        moments_cfg.min_score_threshold,
+        eff_moments_cfg.min_score_threshold,
     )
 
     non_duplicate_selected: list[ScoredMoment] = []
@@ -988,6 +1117,8 @@ def extract_best_moments(
             created_at=now_iso,
             start_sec=abs_start,
             end_sec=abs_end,
+            campaign_id=campaign.id if campaign is not None else "",
+            campaign_name=campaign.name if campaign is not None else "",
         )
 
         payload = asdict(record)
@@ -996,6 +1127,14 @@ def extract_best_moments(
         payload["video_id"] = resolved_video_id
         payload["start_sec"] = abs_start
         payload["end_sec"] = abs_end
+        if campaign is not None:
+            payload["campaign_id"] = campaign.id
+            payload["campaign_name"] = campaign.name
+            payload["marketplace"] = campaign.marketplace
+            if campaign.required_hashtags:
+                payload["tags"] = list(
+                    dict.fromkeys([t.lstrip("#") for t in campaign.required_hashtags] + list(item.tags))
+                )
         meta_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         extracted.append(record)
         new_history_entries.append(

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { Eye, EyeOff, Film, Pause, Play, Sparkles } from 'lucide-react';
+import { Eye, EyeOff, Film, Music, Pause, Play, Sparkles } from 'lucide-react';
 import { FONT_PRESETS } from '../data/presets';
 import type { ClipForgeConfig, SubtitleFilter } from '../types/config';
 
@@ -26,7 +26,23 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
   const [wordTick, setWordTick] = useState(0);
 
   const { editor } = config;
-  const { facecam, subtitles, branding } = editor;
+  const { facecam, subtitles, branding, music } = editor;
+
+  const musicBadgeText = useMemo(() => {
+    if (!music.enabled) return null;
+    const enabledTracks = music.tracks.filter((t) => t.enabled);
+    const fixedMatch =
+      enabledTracks.find((t) => t.id === music.fixed_track_id) ?? enabledTracks[0];
+    const sourceLabel =
+      music.selection_mode === 'auto_pool'
+        ? 'Auto Pool (4–6)'
+        : fixedMatch?.title || fixedMatch?.filename || 'Fixed Track';
+    const volumeLabel =
+      music.volume_mode === 'auto'
+        ? 'Auto Duck'
+        : `Manual ${Math.round(music.manual_volume * 100)}%`;
+    return `${sourceLabel} • ${volumeLabel}`;
+  }, [music]);
 
   const activeChannel =
     config.channels.find((c) => c.enabled)?.name ?? config.channels[0]?.name ?? 'IShowSpeed';
@@ -517,6 +533,17 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
                 </div>
               </div>
             )}
+
+            {/* Active Background Music Pill Badge */}
+            {musicBadgeText && (
+              <div
+                data-testid="preview-music-badge"
+                className="pointer-events-none absolute bottom-9 left-3 z-30 inline-flex max-w-[218px] items-center gap-1.5 rounded-full border border-amber-400/45 bg-[#090d16]/85 px-2.5 py-1 text-[10px] font-medium text-amber-200 shadow-md backdrop-blur-xs"
+              >
+                <Music className="h-3 w-3 shrink-0 text-amber-400" />
+                <span className="truncate">{musicBadgeText}</span>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -540,6 +567,12 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
           <span>Facecam Mode</span>
           <span className="font-mono text-primary">
             {facecam.enabled ? facecam.layout : 'disabled'}
+          </span>
+        </div>
+        <div className="flex items-center justify-between text-muted-foreground">
+          <span>Background Music</span>
+          <span className="truncate pl-2 font-mono text-amber-300">
+            {musicBadgeText ?? 'disabled'}
           </span>
         </div>
         {wmFlipped && branding.enabled && (

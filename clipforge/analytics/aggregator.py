@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import math
+from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from clipforge.analytics.custom_api import fetch_custom_platform_analytics
 from clipforge.analytics.facebook import fetch_facebook_analytics
 from clipforge.analytics.instagram import fetch_instagram_analytics
 from clipforge.analytics.models import (
@@ -501,7 +503,55 @@ def generate_demo_analytics_snapshot(
     }
     sched = scheduler_summary or _read_scheduler_telemetry(cfg.schedule.state_file if cfg.schedule else None)
 
-    return {
+    custom_entries: list[dict[str, Any]] = []
+    for cp_idx, cp in enumerate(cfg.custom_platforms):
+        if not cp.enabled:
+            continue
+        cp_scale = (0.45 + (cp_idx % 3) * 0.12) * scale_factor
+        cp_daily: list[dict[str, Any]] = []
+        for idx, (iso_day, label) in enumerate(dates):
+            phase = idx / max(1, point_count - 1)
+            wave = math.sin(idx * 0.49 + cp_idx) * 0.15
+            v = max(400, round(9200 * (0.85 + 0.3 * phase) * (1.0 + wave) * max(0.3, cp_scale / max(0.1, scale_factor))))
+            inter = round(v * 0.068)
+            cp_daily.append({"date": iso_day, "label": label, "views": v, "interactions": inter})
+        cp_views = sum(d["views"] for d in cp_daily)
+        cp_likes = round(cp_views * 0.052)
+        cp_comments = round(cp_views * 0.004)
+        cp_shares = round(cp_views * 0.012)
+        cp_inter = cp_likes + cp_comments + cp_shares
+        cp_followers = round(8400 + cp_views * 0.0045)
+        cp_fol_gain = max(5, round(cp_views * 0.0045))
+        cp_status_dict = default_sources.get(cp.id) or ConnectedSourceStatus(
+            connected=False,
+            status="demo_telemetry",
+            account_name=cp.name,
+            account_id=cp.id,
+        ).to_dict()
+        default_sources[cp.id] = cp_status_dict
+        custom_entries.append(
+            {
+                "id": cp.id,
+                "name": cp.name,
+                "accent_color": cp.accent_color,
+                "connected": bool(cp_status_dict.get("connected", False)),
+                "status": str(cp_status_dict.get("status", "demo_telemetry")),
+                "endpoint_url": cp.analytics.endpoint_url,
+                "metrics_map": asdict(cp.analytics.metrics_map),
+                "kpis": {
+                    "views": {"value": cp_views, "previous": round(cp_views * 0.85), "delta_pct": 17.6},
+                    "likes": {"value": cp_likes, "previous": round(cp_likes * 0.84), "delta_pct": 19.0},
+                    "comments": {"value": cp_comments, "previous": round(cp_comments * 0.86), "delta_pct": 16.3},
+                    "shares": {"value": cp_shares, "previous": round(cp_shares * 0.82), "delta_pct": 22.0},
+                    "followers": {"value": cp_followers, "previous": max(0, cp_followers - cp_fol_gain), "delta_pct": 14.2},
+                    "interactions": {"value": cp_inter, "previous": round(cp_inter * 0.84), "delta_pct": 19.0},
+                },
+                "followers_gained": cp_fol_gain,
+                "daily_series": cp_daily,
+            }
+        )
+
+    snapshot: dict[str, Any] = {
         "schema_version": "1.0",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "date_range": range_key,
@@ -510,6 +560,7 @@ def generate_demo_analytics_snapshot(
         "brand_name": brand,
         "connected_sources": default_sources,
         "scheduler_state": sched.to_dict(),
+        "custom_platforms": custom_entries,
         "total": {
             "kpis": {
                 "views": {
@@ -1096,6 +1147,9 @@ def generate_demo_analytics_snapshot(
             },
         },
     }
+    if custom_entries:
+        _recompute_total_rollup(snapshot)
+    return snapshot
 
 
 def _merge_live_youtube(snapshot: dict[str, Any], yt_raw: dict[str, Any]) -> None:
@@ -1317,21 +1371,24 @@ def _merge_live_facebook(snapshot: dict[str, Any], fb_raw: dict[str, Any]) -> No
 
 
 def _recompute_total_rollup(snapshot: dict[str, Any]) -> None:
-    """Recompute Total KPIs & platform_share consistently after any live merges."""
+    """Recompute Total KPIs & platform_share consistently after any live or custom merges."""
     yt = snapshot["youtube"]
     ig = snapshot["instagram"]
     fb = snapshot["facebook"]
     total = snapshot["total"]
+    custom_list = snapshot.get("custom_platforms") or []
 
     yt_views = int(yt["kpis"]["views"]["value"])
     ig_views = int(ig["kpis"]["views"]["value"])
     fb_views = int(fb["kpis"]["views"]["value"])
-    tot_views = yt_views + ig_views + fb_views
+    custom_views = sum(int((c.get("kpis") or {}).get("views", {}).get("value") or 0) for c in custom_list)
+    tot_views = yt_views + ig_views + fb_views + custom_views
 
     yt_reach = int(yt["reach_funnel"]["unique_viewers"])
     ig_reach = int(ig["kpis"]["accounts_reached"]["value"])
     fb_reach = int(fb["kpis"]["reach"]["value"])
-    tot_reach = yt_reach + ig_reach + fb_reach
+    custom_reach = sum(int(round(((c.get("kpis") or {}).get("views", {}).get("value") or 0) * 0.8)) for c in custom_list)
+    tot_reach = yt_reach + ig_reach + fb_reach + custom_reach
 
     yt_watch = float(yt["kpis"]["watch_time_hours"]["value"])
     ig_watch = float(ig["reels_metrics"]["total_watch_time_hours"])
@@ -1341,12 +1398,14 @@ def _recompute_total_rollup(snapshot: dict[str, Any]) -> None:
     yt_inter = int(yt["shorts_metrics"]["likes"]) + int(yt["shorts_metrics"]["comments"]) + int(yt["shorts_metrics"]["shares"])
     ig_inter = int(ig["kpis"]["accounts_engaged"]["value"])
     fb_inter = int(fb["kpis"]["content_interactions"]["value"])
-    tot_inter = yt_inter + ig_inter + fb_inter
+    custom_inter = sum(int((c.get("kpis") or {}).get("interactions", {}).get("value") or 0) for c in custom_list)
+    tot_inter = yt_inter + ig_inter + fb_inter + custom_inter
 
     yt_sub_gain = int(yt["kpis"]["subscribers_gained"]["value"])
     ig_fol_gain = int(ig["kpis"]["followers_gained"]["value"])
     fb_fol_gain = int(fb["kpis"]["net_follows"]["value"])
-    tot_fol_gain = yt_sub_gain + ig_fol_gain + fb_fol_gain
+    custom_fol_gain = sum(int(c.get("followers_gained") or 0) for c in custom_list)
+    tot_fol_gain = yt_sub_gain + ig_fol_gain + fb_fol_gain + custom_fol_gain
 
     tot_rev = round(
         float(yt["kpis"]["estimated_revenue_usd"]["value"]) + float(fb["monetization"]["estimated_earnings_usd"]),
@@ -1363,17 +1422,19 @@ def _recompute_total_rollup(snapshot: dict[str, Any]) -> None:
 
     yt_pct = round((yt_views / max(1, tot_views)) * 100.0, 1)
     ig_pct = round((ig_views / max(1, tot_views)) * 100.0, 1)
-    fb_pct = round(max(0.0, 100.0 - yt_pct - ig_pct), 1)
+    fb_pct = round((fb_views / max(1, tot_views)) * 100.0, 1)
 
+    base_shares = []
     for entry in total["platform_share"]:
         if entry["platform"] == "youtube":
             entry["views"] = yt_views
-            entry["views_share_pct"] = yt_pct
+            entry["views_share_pct"] = yt_pct if custom_list else yt_pct
             entry["reach"] = yt_reach
             entry["watch_time_hours"] = yt_watch
             entry["interactions"] = yt_inter
             entry["followers_total"] = yt["channel_summary"]["subscriber_count"]
             entry["followers_gained"] = yt_sub_gain
+            base_shares.append(entry)
         elif entry["platform"] == "instagram":
             entry["views"] = ig_views
             entry["views_share_pct"] = ig_pct
@@ -1382,14 +1443,70 @@ def _recompute_total_rollup(snapshot: dict[str, Any]) -> None:
             entry["interactions"] = ig_inter
             entry["followers_total"] = ig["profile_summary"]["followers_count"]
             entry["followers_gained"] = ig_fol_gain
+            base_shares.append(entry)
         elif entry["platform"] == "facebook":
             entry["views"] = fb_views
-            entry["views_share_pct"] = fb_pct
+            entry["views_share_pct"] = fb_pct if custom_list else round(max(0.0, 100.0 - yt_pct - ig_pct), 1)
             entry["reach"] = fb_reach
             entry["watch_time_hours"] = fb_watch
             entry["interactions"] = fb_inter
             entry["followers_total"] = fb["page_summary"]["followers_count"]
             entry["followers_gained"] = fb_fol_gain
+            base_shares.append(entry)
+
+    for cp in custom_list:
+        cp_kpis = cp.get("kpis") or {}
+        cv = int((cp_kpis.get("views") or {}).get("value") or 0)
+        ci = int((cp_kpis.get("interactions") or {}).get("value") or 0)
+        cf = int((cp_kpis.get("followers") or {}).get("value") or 0)
+        base_shares.append(
+            {
+                "platform": cp["id"],
+                "label": cp["name"],
+                "views": cv,
+                "views_share_pct": round((cv / max(1, tot_views)) * 100.0, 1),
+                "reach": round(cv * 0.8),
+                "watch_time_hours": 0.0,
+                "interactions": ci,
+                "followers_total": cf,
+                "followers_gained": int(cp.get("followers_gained") or 0),
+                "engagement_rate_pct": round((ci / max(1, cv)) * 100.0, 2),
+                "avg_watch_seconds": 22.0,
+                "hook_hold_pct": 70.0,
+                "shares_per_1k": round((int((cp_kpis.get("shares") or {}).get("value") or 0) / max(1, cv)) * 1000.0, 1),
+                "estimated_revenue_usd": 0.0,
+            }
+        )
+
+    total["platform_share"] = base_shares
+
+
+def _merge_live_custom_platforms(
+    snapshot: dict[str, Any],
+    custom_results: list[tuple[str, ConnectedSourceStatus, dict[str, Any]]],
+) -> None:
+    """Overlay live custom API metrics onto snapshot['custom_platforms'] and connected_sources."""
+    by_id = {c["id"]: c for c in (snapshot.get("custom_platforms") or [])}
+    for cp_id, status_obj, metrics in custom_results:
+        snapshot["connected_sources"][cp_id] = status_obj.to_dict()
+        entry = by_id.get(cp_id)
+        if not entry:
+            continue
+        entry["connected"] = status_obj.connected
+        entry["status"] = status_obj.status
+        if metrics:
+            views = int(metrics.get("views") or 0)
+            likes = int(metrics.get("likes") or 0)
+            comments = int(metrics.get("comments") or 0)
+            shares = int(metrics.get("shares") or 0)
+            followers = int(metrics.get("followers") or 0)
+            inter = int(metrics.get("interactions") or (likes + comments + shares))
+            entry["kpis"]["views"]["value"] = views
+            entry["kpis"]["likes"]["value"] = likes
+            entry["kpis"]["comments"]["value"] = comments
+            entry["kpis"]["shares"]["value"] = shares
+            entry["kpis"]["followers"]["value"] = followers
+            entry["kpis"]["interactions"]["value"] = inter
 
 
 def collect_analytics_snapshot(
@@ -1431,18 +1548,50 @@ def collect_analytics_snapshot(
         http_session=http_session,
     )
 
-    connected_count = sum(1 for s in (yt_status, ig_status, fb_status) if s.connected)
-    data_mode = "live_api" if connected_count == 3 else ("hybrid" if connected_count > 0 else "demo")
+    custom_results: list[tuple[str, ConnectedSourceStatus, dict[str, Any]]] = []
+    for cp in cfg.custom_platforms:
+        if not cp.enabled:
+            continue
+        if cp.analytics.enabled:
+            c_status, c_raw = fetch_custom_platform_analytics(
+                platform_cfg=cp,
+                days=days,
+                http_session=http_session,
+                dry_run=dry_run,
+            )
+        else:
+            c_status = ConnectedSourceStatus(
+                connected=False,
+                status="analytics_disabled",
+                account_name=cp.name,
+                account_id=cp.id,
+            )
+            c_raw = {}
+        custom_results.append((cp.id, c_status, c_raw))
+
+    connected_count = sum(1 for s in (yt_status, ig_status, fb_status) if s.connected) + sum(
+        1 for _, s, _ in custom_results if s.connected
+    )
+    total_expected = 3 + len([c for c in cfg.custom_platforms if c.enabled and c.analytics.enabled])
+    data_mode = (
+        "live_api"
+        if connected_count == total_expected
+        else ("hybrid" if connected_count > 0 else "demo")
+    )
+
+    connected_map: dict[str, dict[str, Any]] = {
+        "youtube": yt_status.to_dict(),
+        "instagram": ig_status.to_dict(),
+        "facebook": fb_status.to_dict(),
+    }
+    for cp_id, c_status, _ in custom_results:
+        connected_map[cp_id] = c_status.to_dict()
 
     snapshot = generate_demo_analytics_snapshot(
         cfg=cfg,
         date_range=range_key,
         scheduler_summary=sched_summary,
-        connected_sources={
-            "youtube": yt_status.to_dict(),
-            "instagram": ig_status.to_dict(),
-            "facebook": fb_status.to_dict(),
-        },
+        connected_sources=connected_map,
         data_mode=data_mode,
     )
 
@@ -1452,8 +1601,10 @@ def collect_analytics_snapshot(
         _merge_live_instagram(snapshot, ig_raw)
     if fb_raw:
         _merge_live_facebook(snapshot, fb_raw)
+    if custom_results:
+        _merge_live_custom_platforms(snapshot, custom_results)
 
-    if connected_count > 0:
+    if connected_count > 0 or snapshot.get("custom_platforms"):
         _recompute_total_rollup(snapshot)
 
     return snapshot

@@ -23,21 +23,24 @@ https://github.com/user-attachments/assets/d408a225-dc00-4793-a82a-d1eb4d362c76
 ClipForge (`v1.0.0`) ships as three cohesive layers in a single template repository:
 
 ### 1. Automated Clipping, Editing & Scheduling Engine (`clipforge/`)
-- **8-Channel Zero-Quota Scanner (`clipforge/scanner/youtube_scanner.py`):** Sequentially polls YouTube Atom RSS feeds (`feeds/videos.xml`) and verifies metadata via `yt-dlp` for new uploads and ended livestreams (`was_live`) within the last 24 hours while skipping active/upcoming streams.
-- **Resilient Downloader & 1-Hour Chunker (`clipforge/scanner/downloader.py`, `chunker.py`):** Downloads H.264/MP4 streams via `yt-dlp` (with Node.js runtime & optional Netscape `cookies.txt`) and splits VODs over 1 hour using `ffprobe` + lossless FFmpeg `-f segment -segment_time 3600`.
-- **Hybrid AI Moment Extractor (`clipforge/scanner/moment_extractor.py`):** Combines FFmpeg 16 kHz WAV audio extraction, `librosa` RMS + onset-strength energy peaks, `faster-whisper` word-level transcripts, and OpenAI-compatible FreeLLMAPI scoring (with an automatic offline heuristic fallback).
+- **Multi-Source Channel Scanner (`clipforge/scanner/youtube_scanner.py`):** Sequentially polls YouTube Atom RSS feeds (`feeds/videos.xml`) and verifies metadata via `yt-dlp` for new uploads and ended livestreams (`was_live`) within the last 24 hours (with English-only & AI-dubbed track filtering), plus Kick, Twitch, and custom `yt-dlp` channel URLs.
+- **Resilient Downloader & 1-Hour Chunker (`clipforge/scanner/downloader.py`, `chunker.py`):** Downloads H.264/MP4 streams with English/original audio prioritization via `yt-dlp` (Node.js runtime & optional Netscape `cookies.txt`) and splits VODs over 1 hour using `ffprobe` + lossless FFmpeg `-f segment -segment_time 3600`.
+- **Hybrid AI Moment Extractor & Deduplicator (`clipforge/scanner/moment_extractor.py`, `dedup.py`):** Combines FFmpeg 16 kHz WAV audio extraction, `librosa` RMS + onset-strength energy peaks, `faster-whisper` word-level transcripts, per-video timestamp overlap deduplication (`temp/clip_history.json` + Drive/local stages), and OpenAI-compatible FreeLLMAPI scoring (with an automatic offline heuristic fallback).
 - **Cross-Channel Top-6 Selector (`clipforge/scanner/selector.py`):** Ranks raw candidate clips across all monitored channels in `Aclips/` and picks the Top 6 overall each day.
 - **9:16 Auto-Editor (`clipforge/editor/`):**
   - **Facecam Auto-Detection (`facecam.py`):** MediaPipe BlazeFace + OpenCV Haar/Sobel edge refinement supporting 6 configurable layouts (`round`, `square`, `top_half`, `bottom_half`, `left_split`, `right_split`) with adjustable radius, size, split ratio, and position (skips facecam if none is detected).
   - **Word-Level Subtitles (`fonts.py`, `subtitles.py`):** `faster-whisper` word timestamps rendered across **20 font presets** (including `Cinzel`), **10 text animations**, core FFmpeg/ASS visual filters (stroke, shadow, glow, box, karaoke highlight, vignette), and an optional overlay filter renderer.
+  - **Background Music & Smart Ducking (`music.py`):** 4–6 track YouTube Studio Audio Library pool (`energy_match`, `round_robin`, `random_no_repeat`, or `fixed`) loaded from `assets/music/` or Google Drive `Music/`, supporting **Auto** (`loudnorm` + speech-triggered `sidechaincompress` ducking) and **Manual** (`0%–100%` music / `0%–150%` voice + fade in/out) FFmpeg mixing.
   - **Branding (`branding.py`, `pipeline.py`):** Configurable corner watermark pill with automatic safe placement plus a `9:16` end highlight card, exported to `1080x1920` MP4 with JSON sidecars.
-- **Multi-Platform Uploaders (`clipforge/uploader/`):** Sequential publishers for **YouTube Shorts** (`google-api-python-client` resumable upload), **Instagram Reels** (Meta Graph API `v21.0`), and **Facebook Page Reels** (3-step Graph API `v21.0`), all supporting `--dry-run`.
+- **Multi-Platform & Custom API Uploaders (`clipforge/uploader/`):** Sequential publishers for **YouTube Shorts** (`google-api-python-client` resumable upload), **Instagram Reels** (Meta Graph API `v21.0`), **Facebook Page Reels** (3-step Graph API `v21.0`), and extensible **Custom Platform REST APIs** (`custom_api.py`), all supporting `--dry-run`.
+- **Campaign Mode (`clipforge/campaigns/`):** Discovers and ranks Whop/Vyro clipping campaigns, scores moments against campaign briefs, validates clips via deterministic Policy Judge compliance rules, and tracks manual submissions in `temp/campaign_submissions.json`.
 - **5 AM / 7 AM Scheduler & 8 AM Backlog Alerts (`clipforge/scheduler/`):** Runs the `05:00` edit window, publishes at `07:00..07:50` on a **10-minute cadence** with a **6/day cap** tracked in `temp/scheduler_state.json`, enforces a **50/50 split** (`3` fresh clips from `Cclips/` + `3` oldest clips from `Pclips/`), moves excess clips to `Pclips/`, archives published clips to `Uploaded/`, and triggers **8:00 AM Gmail alerts** whenever any clip sits in `Pclips/` for `>= 7` days.
 
 ### 2. Companion Studio & Analytics Dashboard (`web/` — `clipforge-studio`)
-- **Visual `config.json` Editor:** Interactive React 19 + TypeScript + Tailwind CSS studio with a live **`9:16` Shorts preview canvas** (`ShortsPreviewCanvas.tsx`) simulating all 6 facecam layouts, all 20 fonts, subtitle animations, visual filters, watermark auto-avoidance, Shorts UI safe-zone guides, and end cards.
+- **Visual `config.json` Editor:** Interactive React 19 + TypeScript + Tailwind CSS studio with a live **`9:16` Shorts preview canvas** (`ShortsPreviewCanvas.tsx`) simulating all 6 facecam layouts, all 20 fonts, subtitle animations, visual filters, active background music badge, watermark auto-avoidance, Shorts UI safe-zone guides, and end cards.
+- **Music, Campaigns & Custom Connectors:** Dedicated **Music** panel (4–6 track pool manager, Auto Ducking vs Manual volume sliders, and in-browser `.mp3`/`.wav` audition), **Campaigns** panel (discovery & submission tracker), and plug-and-play **Custom Platform API** builder.
 - **Schema-Validated Import / Export:** Live validation and alias normalization (`web/src/utils/configSchema.ts`) with full parity against `clipforge/config.py`.
-- **Multi-Platform Analytics & Insights:** Dedicated views for **Total Rollup**, **YouTube Studio**, **Instagram Insights**, and **Facebook Business Suite** (retention curves, active-hour heatmaps, `Cclips` vs `Pclips` slot performance, and clip drill-down modals) powered by `clipforge/analytics/` (`clipforge analytics-sync` and `clipforge analytics-serve`).
+- **Multi-Platform Analytics & Insights:** Dedicated views for **Total Rollup**, **YouTube Studio**, **Instagram Insights**, and **Facebook Business Suite**, plus enabled custom platforms powered by `clipforge/analytics/` (`clipforge analytics-sync` and `clipforge analytics-serve`).
 
 ### 3. Public Showcase Landing Page (`landing/` — `clipforge-landing`)
 - Standalone Vite + React 19 showcase auto-deployed to GitHub Pages via [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml), allowing the public template repo to demonstrate the pipeline, 8-channel mosaic, schedule scrubber, and VPS/Actions deployment guide without exposing private workflows.
@@ -51,7 +54,8 @@ Google Drive Stage Folders (clipforge/storage/gdrive.py)
  ├── Aclips/    ← Stage 1: Raw extracted best-moment clips + JSON sidecars
  ├── Cclips/    ← Stage 2: Top-6 edited 9:16 Shorts/Reels ready to publish
  ├── Pclips/    ← Backlog overflow (>6/day cap, tracked with queued_at timestamp)
- └── Uploaded/  ← Archived clips & metadata after successful multi-platform upload
+ ├── Uploaded/  ← Archived clips & metadata after successful multi-platform upload
+ └── Music/     ← Optional royalty-free background music (.mp3 / .wav) pool
 
 Daily Automation Schedule (configurable in config.json / CLIPFORGE_TIMEZONE)
  ├── 05:00  Edit Window (edit-pipeline.yml)
@@ -86,12 +90,13 @@ ClipForge/
 │       ├── backlog-alert.yml   # 08:00 7-day Pclips/ Gmail alert check
 │       └── deploy-landing.yml  # Auto-deploy landing/ to GitHub Pages
 ├── clipforge/
-│   ├── analytics/              # YouTube/IG/FB analytics aggregator + local HTTP bridge (:8765)
-│   ├── editor/                 # Facecam (MediaPipe/OpenCV), 20 fonts, ASS subtitles, branding, 9:16 render
-│   ├── scanner/                # Zero-quota RSS scanner, yt-dlp downloader, 1h chunker, moments, Top-6
+│   ├── analytics/              # YouTube/IG/FB/custom analytics aggregator + local HTTP bridge (:8765)
+│   ├── campaigns/              # Whop/Vyro discovery, Policy Judge compliance & submission queue
+│   ├── editor/                 # Facecam (MediaPipe/OpenCV), 20 fonts, ASS subtitles, music mixer, branding, 9:16 render
+│   ├── scanner/                # Multi-source RSS/yt-dlp scanner, downloader, 1h chunker, moments, dedup, Top-6
 │   ├── scheduler/              # 5 AM/7 AM orchestration, 50/50 Pclips split, state & Gmail alerts
-│   ├── storage/                # Google Drive v3 client (Aclips/, Cclips/, Pclips/, Uploaded/)
-│   ├── uploader/               # YouTube Shorts, Instagram Reels & Facebook Reels uploaders
+│   ├── storage/                # Google Drive v3 client (Aclips/, Cclips/, Pclips/, Uploaded/, Music/)
+│   ├── uploader/               # YouTube Shorts, Instagram Reels, Facebook Reels & custom REST uploaders
 │   ├── cli.py                  # `clipforge` CLI entrypoint
 │   └── config.py               # Strongly-typed config.json + .env loader
 ├── web/                        # Companion Studio & Analytics Dashboard (`clipforge-studio`)
@@ -101,7 +106,7 @@ ClipForge/
 │   ├── dry_run_phase3.py       # Offline Phase 3 9:16 edit dry run
 │   ├── dry_run_phase4.py       # Offline Phase 4 scheduler, 50/50 split & Gmail alert dry run
 │   └── vps_runner.sh           # External Linux VPS setup, flock locking & cron/SSH runner
-├── tests/                      # Pytest suite (Phases 1–4 & Phase 6 analytics)
+├── tests/                      # Pytest suite (Phases 1–4, analytics & campaigns)
 ├── config.json                 # Master pipeline, editor, channels & schedule configuration
 ├── pyproject.toml              # Package metadata & `clipforge` console script definition
 ├── requirements.txt            # Python dependencies
@@ -157,6 +162,7 @@ cp .env.example .env
 | `DRIVE_ACLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Aclips/` folder ID |
 | `DRIVE_CCLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Cclips/` folder ID |
 | `DRIVE_PCLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Pclips/` folder ID |
+| `DRIVE_MUSIC_FOLDER_ID` | — | Optional pre-created Google Drive `Music/` folder ID |
 | `YOUTUBE_CLIENT_SECRETS_FILE` | `credentials.json` | YouTube Data API v3 OAuth2 client secrets JSON (`youtube.upload` scope) |
 | `YOUTUBE_TOKEN_FILE` | `token.json` | Cached YouTube Data API v3 OAuth2 token JSON |
 | `INSTAGRAM_ACCESS_TOKEN` | — | Meta Graph API access token for Instagram Reels publishing & insights |
@@ -168,6 +174,7 @@ cp .env.example .env
 | `GMAIL_ALERT_EMAIL` | — | Gmail sender address for 7-day `Pclips/` backlog SMTP alerts |
 | `GMAIL_APP_PASSWORD` | — | Gmail App Password for SMTP (`smtp.gmail.com:465`) |
 | `GMAIL_ALERT_TO` | — | Recipient address for backlog alerts (defaults to `GMAIL_ALERT_EMAIL` if blank) |
+| `CAMPAIGN_DISCOVERY_API_KEY` | — | Optional API key for Whop/Vyro/Apify campaign discovery JSON feeds |
 
 ### 3. CLI Reference (`clipforge`)
 
@@ -187,9 +194,11 @@ clipforge drive-list --folder Aclips
 clipforge extract-moments temp/chunks/chunk_000.mp4 --upload-drive
 clipforge select-top --source drive --tag-drive --manifest temp/top6.json
 
-# Phase 3 — Auto-edit into 9:16 vertical MP4 (facecam + ASS subtitles + branding)
+# Phase 3 — Auto-edit into 9:16 vertical MP4 (facecam + ASS subtitles + music + branding)
 clipforge edit-clip temp/aclips/clip_01.mp4 --upload-drive
 clipforge edit-clip temp/aclips/clip_01.mp4 --layout top_half --font "Cinzel" --animation karaoke_color_fill
+clipforge edit-clip temp/aclips/clip_01.mp4 --music-mode auto_pool --music-volume-mode auto
+clipforge edit-clip temp/aclips/clip_01.mp4 --music-mode fixed --music-volume-mode manual --music-volume 0.18
 
 # Phase 4 — Upload, preview/run daily schedule, and check 7-day Pclips/ backlog
 clipforge run-edit-window --dry-run
@@ -202,6 +211,10 @@ clipforge check-backlog --source drive --dry-run
 # Phase 6 — Export cross-platform analytics snapshot or start the local Studio API bridge
 clipforge analytics-sync --range 28d --output temp/analytics.json --dry-run
 clipforge analytics-serve --host 127.0.0.1 --port 8765
+
+# Campaign Mode — Discover Whop/Vyro opportunities and manage manual submission queue
+clipforge campaigns-discover --dry-run --json
+clipforge campaign-submissions --json
 ```
 
 ### 4. Companion Studio & Analytics Dashboard (`web/`)
@@ -255,7 +268,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 |---|---|---|
 | **Google Drive & YouTube** | `GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON` | Full JSON contents of `credentials.json` and `token.json` |
 | **YouTube Overrides (Optional)** | `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON` | Separate YouTube OAuth secrets/tokens if distinct from Drive |
-| **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID` | Pin pre-created stage folders in Drive |
+| **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID`, `DRIVE_MUSIC_FOLDER_ID` | Pin pre-created stage & music folders in Drive |
 | **Moment Scoring & Cookies** | `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`, `YT_COOKIES_TXT` | OpenAI-compatible scoring credentials and optional `cookies.txt` |
 | **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |

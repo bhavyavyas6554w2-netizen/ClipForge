@@ -1,7 +1,11 @@
 import type {
   AnalyticsDateRange,
   AnalyticsSnapshot,
+  ConnectedSourceStatus,
   CrossPlatformClipMetric,
+  CustomPlatformAnalyticsData,
+  CustomPlatformDailyPoint,
+  PlatformShareCard,
   SlotPerformanceMetric,
   SourceChannelAttribution,
   TotalDailyPoint,
@@ -232,11 +236,63 @@ export function generateDemoAnalyticsSnapshot(
   const fb1mSum = Math.round(fb3sSum * 0.19);
   const fbEstRev = Number(((fbViewsSum / 1000) * 0.09).toFixed(2));
 
-  const totViews = ytViewsSum + igViewsSum + fbViewsSum;
-  const totReach = ytReachSum + igReachSum + fbReachSum;
+  const customEnabled = (config.custom_platforms ?? []).filter((cp) => cp.enabled);
+  const customPlatformsData: CustomPlatformAnalyticsData[] = customEnabled.map((cp, cpIdx) => {
+    const cpScale = 0.42 + (cpIdx % 3) * 0.14;
+    const cpDaily: CustomPlatformDailyPoint[] = axisPoints.map(({ date, label }, idx) => {
+      const phase = idx / Math.max(1, pointCount - 1);
+      const wave = Math.sin(idx * 0.49 + cpIdx) * 0.15;
+      const v = Math.max(400, Math.round(9200 * (0.85 + 0.3 * phase) * (1 + wave) * cpScale));
+      return { date, label, views: v, interactions: Math.round(v * 0.068) };
+    });
+    const cpViews = cpDaily.reduce((s, d) => s + d.views, 0);
+    const cpLikes = Math.round(cpViews * 0.052);
+    const cpComments = Math.round(cpViews * 0.004);
+    const cpShares = Math.round(cpViews * 0.012);
+    const cpInter = cpLikes + cpComments + cpShares;
+    const cpFollowers = Math.round(8400 + cpViews * 0.0045);
+    const cpFolGain = Math.max(5, Math.round(cpViews * 0.0045));
+    return {
+      id: cp.id,
+      name: cp.name,
+      accent_color: cp.accent_color || '#38bdf8',
+      connected: false,
+      status: 'demo_telemetry',
+      endpoint_url: cp.analytics.endpoint_url,
+      metrics_map: { ...cp.analytics.metrics_map },
+      followers_gained: cpFolGain,
+      kpis: {
+        views: { value: cpViews, previous: Math.round(cpViews * 0.85), delta_pct: 17.6 },
+        likes: { value: cpLikes, previous: Math.round(cpLikes * 0.84), delta_pct: 19.0 },
+        comments: { value: cpComments, previous: Math.round(cpComments * 0.86), delta_pct: 16.3 },
+        shares: { value: cpShares, previous: Math.round(cpShares * 0.82), delta_pct: 22.0 },
+        followers: {
+          value: cpFollowers,
+          previous: Math.max(0, cpFollowers - cpFolGain),
+          delta_pct: 14.2,
+        },
+        interactions: { value: cpInter, previous: Math.round(cpInter * 0.84), delta_pct: 19.0 },
+      },
+      daily_series: cpDaily,
+    };
+  });
+
+  const customViewsSum = customPlatformsData.reduce((s, c) => s + c.kpis.views.value, 0);
+  const customReachSum = customPlatformsData.reduce(
+    (s, c) => s + Math.round(c.kpis.views.value * 0.8),
+    0,
+  );
+  const customInterSum = customPlatformsData.reduce((s, c) => s + c.kpis.interactions.value, 0);
+  const customFolGainSum = customPlatformsData.reduce(
+    (s, c) => s + (c.followers_gained ?? 0),
+    0,
+  );
+
+  const totViews = ytViewsSum + igViewsSum + fbViewsSum + customViewsSum;
+  const totReach = ytReachSum + igReachSum + fbReachSum + customReachSum;
   const totWatch = Number((ytWatchSum + igWatchSum + fbWatchSum).toFixed(1));
-  const totInter = ytInterSum + igEngagedSum + fbInterSum;
-  const totFolGain = ytSubsSum + igNetSum + fbNetSum;
+  const totInter = ytInterSum + igEngagedSum + fbInterSum + customInterSum;
+  const totFolGain = ytSubsSum + igNetSum + fbNetSum + customFolGainSum;
   const totRev = Number((ytRevSum + fbEstRev).toFixed(2));
 
   const hooks = [
@@ -460,7 +516,108 @@ export function generateDemoAnalyticsSnapshot(
 
   const ytSharePct = Number(((ytViewsSum / Math.max(1, totViews)) * 100).toFixed(1));
   const igSharePct = Number(((igViewsSum / Math.max(1, totViews)) * 100).toFixed(1));
-  const fbSharePct = Number(Math.max(0, 100 - ytSharePct - igSharePct).toFixed(1));
+  const fbSharePct =
+    customPlatformsData.length > 0
+      ? Number(((fbViewsSum / Math.max(1, totViews)) * 100).toFixed(1))
+      : Number(Math.max(0, 100 - ytSharePct - igSharePct).toFixed(1));
+
+  const connectedSources: Record<string, ConnectedSourceStatus> = {
+    youtube: {
+      connected: false,
+      status: 'demo_telemetry',
+      account_name: `${brand} Shorts`,
+    },
+    instagram: {
+      connected: false,
+      status: 'demo_telemetry',
+      account_name: `@${brand.toLowerCase().replace(/\s+/g, '')}`,
+    },
+    facebook: {
+      connected: false,
+      status: 'demo_telemetry',
+      account_name: `${brand} Gaming`,
+    },
+  };
+  for (const cp of customPlatformsData) {
+    connectedSources[cp.id] = {
+      connected: cp.connected,
+      status: cp.status,
+      account_name: cp.name,
+      account_id: cp.id,
+    };
+  }
+
+  const platformShare: PlatformShareCard[] = [
+    {
+      platform: 'youtube',
+      label: 'YouTube Shorts',
+      views: ytViewsSum,
+      views_share_pct: ytSharePct,
+      reach: ytReachSum,
+      watch_time_hours: ytWatchSum,
+      interactions: ytInterSum,
+      followers_total: 42800 + ytSubsSum,
+      followers_gained: ytSubsSum,
+      engagement_rate_pct: Number(((ytInterSum / Math.max(1, ytViewsSum)) * 100).toFixed(2)),
+      avg_watch_seconds: 26.8,
+      hook_hold_pct: 74.2,
+      shares_per_1k: 6.8,
+      estimated_revenue_usd: ytRevSum,
+    },
+    {
+      platform: 'instagram',
+      label: 'Instagram Reels',
+      views: igViewsSum,
+      views_share_pct: igSharePct,
+      reach: igReachSum,
+      watch_time_hours: igWatchSum,
+      interactions: igEngagedSum,
+      followers_total: 31400 + igNetSum,
+      followers_gained: igNetSum,
+      engagement_rate_pct: Number(((igEngagedSum / Math.max(1, igReachSum)) * 100).toFixed(2)),
+      avg_watch_seconds: 24.4,
+      hook_hold_pct: 72.8,
+      shares_per_1k: 15.5,
+      estimated_revenue_usd: 0,
+    },
+    {
+      platform: 'facebook',
+      label: 'Facebook Reels',
+      views: fbViewsSum,
+      views_share_pct: fbSharePct,
+      reach: fbReachSum,
+      watch_time_hours: fbWatchSum,
+      interactions: fbInterSum,
+      followers_total: 26900 + fbNetSum,
+      followers_gained: fbNetSum,
+      engagement_rate_pct: Number(((fbInterSum / Math.max(1, fbViewsSum)) * 100).toFixed(2)),
+      avg_watch_seconds: 21.8,
+      hook_hold_pct: 69.5,
+      shares_per_1k: 12.8,
+      estimated_revenue_usd: fbEstRev,
+    },
+    ...customPlatformsData.map((cp) => {
+      const cv = cp.kpis.views.value;
+      const ci = cp.kpis.interactions.value;
+      const cs = cp.kpis.shares.value;
+      return {
+        platform: cp.id,
+        label: cp.name,
+        views: cv,
+        views_share_pct: Number(((cv / Math.max(1, totViews)) * 100).toFixed(1)),
+        reach: Math.round(cv * 0.8),
+        watch_time_hours: 0,
+        interactions: ci,
+        followers_total: cp.kpis.followers.value,
+        followers_gained: cp.followers_gained ?? 0,
+        engagement_rate_pct: Number(((ci / Math.max(1, cv)) * 100).toFixed(2)),
+        avg_watch_seconds: 22.0,
+        hook_hold_pct: 70.0,
+        shares_per_1k: Number(((cs / Math.max(1, cv)) * 1000).toFixed(1)),
+        estimated_revenue_usd: 0,
+      };
+    }),
+  ];
 
   return {
     schema_version: '1.0',
@@ -469,28 +626,12 @@ export function generateDemoAnalyticsSnapshot(
     days,
     data_mode: 'demo',
     brand_name: brand,
-    connected_sources: {
-      youtube: {
-        connected: false,
-        status: 'demo_telemetry',
-        account_name: `${brand} Shorts`,
-      },
-      instagram: {
-        connected: false,
-        status: 'demo_telemetry',
-        account_name: `@${brand.toLowerCase().replace(/\s+/g, '')}`,
-      },
-      facebook: {
-        connected: false,
-        status: 'demo_telemetry',
-        account_name: `${brand} Gaming`,
-      },
-    },
+    connected_sources: connectedSources,
     scheduler_state: {
       found: false,
       total_logged_uploads: days * dailyCap,
       last_upload_date: totalDaily[totalDaily.length - 1]?.date ?? null,
-      platforms_active: [...activePlatforms],
+      platforms_active: [...activePlatforms, ...customPlatformsData.map((c) => c.id)],
     },
     total: {
       kpis: {
@@ -519,60 +660,12 @@ export function generateDemoAnalyticsSnapshot(
         },
       },
       daily_series: totalDaily,
-      platform_share: [
-        {
-          platform: 'youtube',
-          label: 'YouTube Shorts',
-          views: ytViewsSum,
-          views_share_pct: ytSharePct,
-          reach: ytReachSum,
-          watch_time_hours: ytWatchSum,
-          interactions: ytInterSum,
-          followers_total: 42800 + ytSubsSum,
-          followers_gained: ytSubsSum,
-          engagement_rate_pct: Number(((ytInterSum / Math.max(1, ytViewsSum)) * 100).toFixed(2)),
-          avg_watch_seconds: 26.8,
-          hook_hold_pct: 74.2,
-          shares_per_1k: 6.8,
-          estimated_revenue_usd: ytRevSum,
-        },
-        {
-          platform: 'instagram',
-          label: 'Instagram Reels',
-          views: igViewsSum,
-          views_share_pct: igSharePct,
-          reach: igReachSum,
-          watch_time_hours: igWatchSum,
-          interactions: igEngagedSum,
-          followers_total: 31400 + igNetSum,
-          followers_gained: igNetSum,
-          engagement_rate_pct: Number(((igEngagedSum / Math.max(1, igReachSum)) * 100).toFixed(2)),
-          avg_watch_seconds: 24.4,
-          hook_hold_pct: 72.8,
-          shares_per_1k: 15.5,
-          estimated_revenue_usd: 0,
-        },
-        {
-          platform: 'facebook',
-          label: 'Facebook Reels',
-          views: fbViewsSum,
-          views_share_pct: fbSharePct,
-          reach: fbReachSum,
-          watch_time_hours: fbWatchSum,
-          interactions: fbInterSum,
-          followers_total: 26900 + fbNetSum,
-          followers_gained: fbNetSum,
-          engagement_rate_pct: Number(((fbInterSum / Math.max(1, fbViewsSum)) * 100).toFixed(2)),
-          avg_watch_seconds: 21.8,
-          hook_hold_pct: 69.5,
-          shares_per_1k: 12.8,
-          estimated_revenue_usd: fbEstRev,
-        },
-      ],
+      platform_share: platformShare,
       source_channels: sourceChannels,
       slot_performance: slotPerformance,
       top_clips: topClips,
     },
+    custom_platforms: customPlatformsData,
     youtube: {
       channel_summary: {
         subscriber_count: 42800 + ytSubsSum,
@@ -1173,5 +1266,8 @@ export function validateAndParseAnalyticsSnapshot(raw: unknown): AnalyticsSnapsh
   if (!obj.total.kpis || !Array.isArray(obj.total.daily_series)) {
     throw new Error('Invalid analytics.json: total section is missing kpis or daily_series.');
   }
-  return obj as AnalyticsSnapshot;
+  return {
+    ...(obj as AnalyticsSnapshot),
+    custom_platforms: Array.isArray(obj.custom_platforms) ? obj.custom_platforms : [],
+  };
 }

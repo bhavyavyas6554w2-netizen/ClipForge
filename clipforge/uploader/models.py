@@ -5,7 +5,10 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from clipforge.campaigns.models import CampaignBrief
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,7 @@ def build_upload_metadata(
     metadata_path: Path | None = None,
     brand_name: str = "ClipForge",
     video_url: str | None = None,
+    campaign: CampaignBrief | None = None,
 ) -> UploadMetadata:
     """Build upload title, caption/description, and tags from an edited clip sidecar."""
     loaded: dict[str, Any] = dict(sidecar or {})
@@ -79,20 +83,37 @@ def build_upload_metadata(
 
     raw_tags = loaded.get("tags")
     tags_list: list[str] = []
+    seen_lower: set[str] = set()
+
+    def _add_tag(raw_tag: str) -> None:
+        cleaned = raw_tag.strip().lstrip("#")
+        if cleaned and cleaned.lower() not in seen_lower:
+            seen_lower.add(cleaned.lower())
+            tags_list.append(cleaned)
+
+    if campaign is not None:
+        for req_tag in campaign.required_hashtags:
+            _add_tag(req_tag)
+
     if isinstance(raw_tags, list):
-        tags_list.extend(str(t).strip().lstrip("#") for t in raw_tags if str(t).strip())
+        for t in raw_tags:
+            _add_tag(str(t))
     for base_tag in (brand_name, "Shorts", "Reels", "Gaming"):
-        if base_tag not in tags_list:
-            tags_list.append(base_tag)
+        _add_tag(base_tag)
 
     credit_line = f"Source: {channel_name}" if channel_name else f"Curated by {brand_name}"
-    hashtags = " ".join(f"#{t.replace(' ', '')}" for t in tags_list[:8])
-    description = f"{hook_title}\n\n{credit_line}\nEdited by {brand_name}\n\n{hashtags}".strip()
+    hashtags = " ".join(f"#{t.replace(' ', '')}" for t in tags_list[:10])
+    body_text = f"{hook_title}\n\n{credit_line}\nEdited by {brand_name}\n\n{hashtags}".strip()
+
+    if campaign is not None and campaign.required_caption_prefix.strip():
+        prefix = campaign.required_caption_prefix.strip()
+        if not body_text.lower().startswith(prefix.lower()):
+            body_text = f"{prefix} {body_text}".strip()
 
     return UploadMetadata(
         clip_id=clip_id,
         title=title,
-        description=description,
+        description=body_text,
         tags=tuple(tags_list[:15]),
         channel_name=channel_name,
         video_url=video_url or (str(loaded["video_url"]) if loaded.get("video_url") else None),

@@ -4,11 +4,22 @@ import {
   createDefaultConfig,
 } from '../data/presets';
 import type {
+  CampaignBrief,
+  CampaignMarketplace,
   ChannelConfig,
   ClipForgeConfig,
+  CustomPlatformConfig,
   FacecamLayout,
   FacecamPosition,
+  MusicEnergy,
+  MusicMood,
+  MusicPoolStrategy,
+  MusicSelectionMode,
+  MusicSource,
+  MusicTrackConfig,
+  MusicVolumeMode,
   SocialPlatform,
+  SourcePlatform,
   SubtitleAnimation,
   SubtitleFilter,
   SubtitlePosition,
@@ -109,6 +120,41 @@ const WATERMARK_POSITIONS = new Set<WatermarkPosition>([
 ]);
 
 const PLATFORM_SET = new Set<SocialPlatform>(['youtube', 'instagram', 'facebook']);
+const SOURCE_PLATFORM_SET = new Set<SourcePlatform>(['youtube', 'kick', 'twitch', 'custom']);
+const MUSIC_SOURCE_SET = new Set<MusicSource>(['local', 'drive', 'local_or_drive']);
+const MUSIC_SELECTION_MODE_SET = new Set<MusicSelectionMode>(['auto_pool', 'fixed']);
+const MUSIC_POOL_STRATEGY_SET = new Set<MusicPoolStrategy>([
+  'energy_match',
+  'round_robin',
+  'random_no_repeat',
+]);
+const MUSIC_VOLUME_MODE_SET = new Set<MusicVolumeMode>(['auto', 'manual']);
+const MUSIC_MOOD_SET = new Set<MusicMood>([
+  'hype',
+  'gaming',
+  'chill',
+  'suspense',
+  'cinematic',
+  'comedy',
+]);
+const MUSIC_ENERGY_SET = new Set<MusicEnergy>(['high', 'medium', 'low']);
+const ENV_VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+export function looksLikeRawSecret(value: string): boolean {
+  const cleaned = value.trim();
+  if (!cleaned) return false;
+  if (cleaned.length > 64) return true;
+  if (/^(sk-|ghp_|gho_|eyJ|ya29\.|AIza|Bearer\s+)/i.test(cleaned)) return true;
+  return !ENV_VAR_NAME_RE.test(cleaned);
+}
+
+export function normalizeSourcePlatform(raw: unknown): SourcePlatform {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as SourcePlatform;
+    if (SOURCE_PLATFORM_SET.has(k)) return k;
+  }
+  return 'youtube';
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -255,6 +301,160 @@ export function normalizePrivacyStatus(raw: unknown): YouTubePrivacyStatus {
   return 'public';
 }
 
+export function normalizeMusicSource(raw: unknown): MusicSource {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as MusicSource;
+    if (MUSIC_SOURCE_SET.has(k)) return k;
+  }
+  return 'local_or_drive';
+}
+
+export function normalizeMusicSelectionMode(raw: unknown): MusicSelectionMode {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as MusicSelectionMode;
+    if (MUSIC_SELECTION_MODE_SET.has(k)) return k;
+  }
+  return 'auto_pool';
+}
+
+export function normalizeMusicPoolStrategy(raw: unknown): MusicPoolStrategy {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as MusicPoolStrategy;
+    if (MUSIC_POOL_STRATEGY_SET.has(k)) return k;
+  }
+  return 'energy_match';
+}
+
+export function normalizeMusicVolumeMode(raw: unknown): MusicVolumeMode {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as MusicVolumeMode;
+    if (MUSIC_VOLUME_MODE_SET.has(k)) return k;
+  }
+  return 'auto';
+}
+
+export function normalizeMusicMood(raw: unknown): MusicMood {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as MusicMood;
+    if (MUSIC_MOOD_SET.has(k)) return k;
+  }
+  return 'hype';
+}
+
+export function normalizeMusicEnergy(raw: unknown): MusicEnergy {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as MusicEnergy;
+    if (MUSIC_ENERGY_SET.has(k)) return k;
+  }
+  return 'medium';
+}
+
+const CAMPAIGN_PLATFORM_ALIASES: Record<string, string> = {
+  yt: 'youtube',
+  youtube: 'youtube',
+  youtube_shorts: 'youtube',
+  shorts: 'youtube',
+  ig: 'instagram',
+  insta: 'instagram',
+  instagram: 'instagram',
+  instagram_reels: 'instagram',
+  reels: 'instagram',
+  fb: 'facebook',
+  facebook: 'facebook',
+  facebook_reels: 'facebook',
+  tt: 'tiktok',
+  tik_tok: 'tiktok',
+  tiktok: 'tiktok',
+};
+
+export function normalizeCampaignMarketplace(
+  raw: unknown,
+  urlFallback = '',
+): CampaignMarketplace {
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (lower.includes('whop')) return 'whop';
+    if (lower.includes('vyro')) return 'vyro';
+    if (lower === 'other') return 'other';
+  }
+  const u = urlFallback.trim().toLowerCase();
+  if (u.includes('whop.com')) return 'whop';
+  if (u.includes('vyro')) return 'vyro';
+  return raw ? 'other' : 'whop';
+}
+
+export function normalizeCampaignPlatforms(
+  raw: unknown,
+  fallback: string[] = ['youtube', 'instagram'],
+): string[] {
+  let items: string[] = [];
+  if (Array.isArray(raw)) {
+    items = raw.map((x) => String(x ?? '').trim()).filter(Boolean);
+  } else if (typeof raw === 'string') {
+    items = raw
+      .split(',')
+      .map((x) => x.trim())
+      .filter(Boolean);
+  } else {
+    return [...fallback];
+  }
+  const out: string[] = [];
+  for (const item of items) {
+    const slug = normalizeSlug(item);
+    const canonical = CAMPAIGN_PLATFORM_ALIASES[slug] ?? slug;
+    if (canonical && !out.includes(canonical)) {
+      out.push(canonical);
+    }
+  }
+  return out;
+}
+
+export function normalizeCampaignHashtags(raw: unknown): string[] {
+  let items: string[] = [];
+  if (Array.isArray(raw)) {
+    items = raw.map((x) => String(x ?? '').trim()).filter(Boolean);
+  } else if (typeof raw === 'string') {
+    items = raw
+      .split(/[\s,]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const cleanBody = item.replace(/\s+/g, '').replace(/^#+/, '');
+    if (!cleanBody) continue;
+    const tag = `#${cleanBody}`;
+    if (!seen.has(tag.toLowerCase())) {
+      seen.add(tag.toLowerCase());
+      out.push(tag);
+    }
+  }
+  return out;
+}
+
+export function normalizeStringList(raw: unknown): string[] {
+  let items: string[] = [];
+  if (Array.isArray(raw)) {
+    items = raw.map((x) => String(x ?? '').trim()).filter(Boolean);
+  } else if (typeof raw === 'string') {
+    items = raw
+      .split(/[\r\n,]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    const k = item.toLowerCase();
+    if (!seen.has(k)) {
+      seen.add(k);
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 export interface ImportResult {
   config: ClipForgeConfig;
   warnings: string[];
@@ -276,15 +476,24 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       .filter((ch): ch is Record<string, unknown> => Boolean(ch && typeof ch === 'object'))
       .map((ch, idx) => {
         const name = asStr(ch.name, `Channel ${idx + 1}`);
-        const channel_id = asStr(ch.channel_id, '');
-        if (!channel_id) {
+        const platform = normalizeSourcePlatform(ch.platform);
+        const channel_id = asStrAllowEmpty(ch.channel_id, '').trim();
+        const source_url =
+          typeof ch.source_url === 'string' && ch.source_url.trim() !== ''
+            ? ch.source_url.trim()
+            : null;
+        if (platform === 'youtube' && !channel_id) {
           warnings.push(`Channel "${name}" is missing channel_id.`);
+        } else if (platform !== 'youtube' && !channel_id && !source_url) {
+          warnings.push(`Channel "${name}" (${platform}) needs a slug or source_url.`);
         }
         return {
           name,
           channel_id,
           handle: typeof ch.handle === 'string' && ch.handle.trim() !== '' ? ch.handle.trim() : null,
           enabled: asBool(ch.enabled, true),
+          platform,
+          source_url,
         };
       });
   }
@@ -297,8 +506,69 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
   const facecamRaw = asRecord(editorRaw.facecam);
   const subtitlesRaw = asRecord(editorRaw.subtitles);
   const brandingRaw = asRecord(editorRaw.branding);
+  const musicRaw = asRecord(editorRaw.music);
   const scheduleRaw = asRecord(data.schedule);
   const uploaderRaw = asRecord(data.uploader);
+  const campaignsRaw = asRecord(data.campaigns);
+  const campFiltersRaw = asRecord(campaignsRaw.filters);
+
+  const normalizedMusicTracks: MusicTrackConfig[] = Array.isArray(musicRaw.tracks)
+    ? musicRaw.tracks
+        .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+        .map((t, idx) => ({
+          id: asStr(t.id, `track_${String(idx + 1).padStart(2, '0')}`).trim(),
+          title: asStr(t.title, `Track ${idx + 1}`).trim(),
+          filename: asStrAllowEmpty(t.filename, '').trim(),
+          mood: normalizeMusicMood(t.mood),
+          energy: normalizeMusicEnergy(t.energy),
+          enabled: asBool(t.enabled, true),
+          source_note: asStr(t.source_note, 'YouTube Studio Audio Library').trim(),
+        }))
+    : defaults.editor.music.tracks.map((t) => ({ ...t }));
+
+  const discEnvVar = asStr(
+    campaignsRaw.discovery_api_key_env_var,
+    defaults.campaigns.discovery_api_key_env_var,
+  ).trim();
+  if (looksLikeRawSecret(discEnvVar)) {
+    warnings.push(
+      'campaigns.discovery_api_key_env_var must be an environment variable NAME only, never a raw API key.',
+    );
+  }
+
+  const activeCampaigns: CampaignBrief[] = Array.isArray(campaignsRaw.active_campaigns)
+    ? campaignsRaw.active_campaigns
+        .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
+        .map((c, idx) => {
+          const name = asStr(c.name ?? c.title, `Campaign ${idx + 1}`).trim();
+          const rawId = asStrAllowEmpty(c.id, '').trim();
+          const id = normalizeSlug(rawId || name) || `campaign_${idx + 1}`;
+          const subUrl = asStrAllowEmpty(c.submission_page_url ?? c.campaign_url, '').trim();
+          const minSec = Math.max(1, asFloat(c.min_seconds, 15));
+          const maxSec = Math.max(minSec, asFloat(c.max_seconds, 60));
+          return {
+            id,
+            name,
+            marketplace: normalizeCampaignMarketplace(c.marketplace, subUrl),
+            cpm_usd: Math.max(0, asFloat(c.cpm_usd, 0)),
+            budget_remaining_usd: Math.max(0, asFloat(c.budget_remaining_usd, 0)),
+            source_urls: normalizeStringList(c.source_urls),
+            brief_text: asStrAllowEmpty(c.brief_text, '').trim(),
+            required_hashtags: normalizeCampaignHashtags(c.required_hashtags),
+            required_caption_prefix: asStrAllowEmpty(c.required_caption_prefix, '').trim(),
+            min_seconds: minSec,
+            max_seconds: maxSec,
+            banned_keywords: normalizeStringList(c.banned_keywords),
+            watermark_text: asStrAllowEmpty(c.watermark_text, '').trim(),
+            allowed_platforms:
+              c.allowed_platforms !== undefined
+                ? normalizeCampaignPlatforms(c.allowed_platforms, [])
+                : ['youtube', 'instagram'],
+            submission_page_url: subUrl,
+            enabled: asBool(c.enabled, true),
+          };
+        })
+    : [];
 
   const rawWhisperLang = momentsRaw.whisper_language;
   const whisperLang =
@@ -492,6 +762,60 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
           defaults.editor.branding.end_card_subtitle,
         ),
       },
+      music: {
+        enabled: asBool(musicRaw.enabled, defaults.editor.music.enabled),
+        source: normalizeMusicSource(musicRaw.source ?? defaults.editor.music.source),
+        local_music_dir: asStr(musicRaw.local_music_dir, defaults.editor.music.local_music_dir),
+        drive_music_folder_name: asStr(
+          musicRaw.drive_music_folder_name,
+          defaults.editor.music.drive_music_folder_name,
+        ),
+        selection_mode: normalizeMusicSelectionMode(
+          musicRaw.selection_mode ?? defaults.editor.music.selection_mode,
+        ),
+        pool_strategy: normalizeMusicPoolStrategy(
+          musicRaw.pool_strategy ?? defaults.editor.music.pool_strategy,
+        ),
+        fixed_track_id: asStrAllowEmpty(
+          musicRaw.fixed_track_id,
+          defaults.editor.music.fixed_track_id,
+        ).trim(),
+        volume_mode: normalizeMusicVolumeMode(
+          musicRaw.volume_mode ?? defaults.editor.music.volume_mode,
+        ),
+        manual_volume: Math.min(
+          1.0,
+          Math.max(0.0, asFloat(musicRaw.manual_volume, defaults.editor.music.manual_volume)),
+        ),
+        auto_duck_level_db: Math.min(
+          0.0,
+          Math.max(
+            -48.0,
+            asFloat(musicRaw.auto_duck_level_db, defaults.editor.music.auto_duck_level_db),
+          ),
+        ),
+        auto_normal_level_db: Math.min(
+          0.0,
+          Math.max(
+            -40.0,
+            asFloat(musicRaw.auto_normal_level_db, defaults.editor.music.auto_normal_level_db),
+          ),
+        ),
+        voice_volume: Math.min(
+          1.5,
+          Math.max(0.0, asFloat(musicRaw.voice_volume, defaults.editor.music.voice_volume)),
+        ),
+        fade_in_seconds: Math.max(
+          0.0,
+          asFloat(musicRaw.fade_in_seconds, defaults.editor.music.fade_in_seconds),
+        ),
+        fade_out_seconds: Math.max(
+          0.0,
+          asFloat(musicRaw.fade_out_seconds, defaults.editor.music.fade_out_seconds),
+        ),
+        loop_if_shorter: asBool(musicRaw.loop_if_shorter, defaults.editor.music.loop_if_shorter),
+        tracks: normalizedMusicTracks,
+      },
     },
     schedule: {
       edit_start_time: asStr(scheduleRaw.edit_start_time, defaults.schedule.edit_start_time),
@@ -531,6 +855,107 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         10,
         asInt(uploaderRaw.request_timeout_seconds, defaults.uploader.request_timeout_seconds),
       ),
+    },
+    custom_platforms: Array.isArray(data.custom_platforms)
+      ? data.custom_platforms
+          .filter((cp): cp is Record<string, unknown> => Boolean(cp && typeof cp === 'object'))
+          .map((cp, idx): CustomPlatformConfig => {
+            const upRaw = asRecord(cp.upload);
+            const anRaw = asRecord(cp.analytics);
+            const mmapRaw = asRecord(anRaw.metrics_map);
+            const id = normalizeSlug(asStr(cp.id, `custom_${idx + 1}`)) || `custom_${idx + 1}`;
+            const name = asStr(cp.name, id);
+            const upEnv = asStrAllowEmpty(upRaw.api_key_env_var, '').trim();
+            const anEnv = asStrAllowEmpty(anRaw.api_key_env_var, '').trim();
+            if (looksLikeRawSecret(upEnv) || looksLikeRawSecret(anEnv)) {
+              warnings.push(
+                `Custom platform "${name}" has an invalid api_key_env_var (use an env var NAME only, never a raw token).`,
+              );
+            }
+            const upHeadersRaw = asRecord(upRaw.extra_headers);
+            const extra_headers: Record<string, string> = {};
+            for (const [k, v] of Object.entries(upHeadersRaw)) {
+              if (k.trim()) extra_headers[k.trim()] = String(v ?? '');
+            }
+            const upFieldsRaw = asRecord(upRaw.extra_fields);
+            const extra_fields: Record<string, string> = {};
+            for (const [k, v] of Object.entries(upFieldsRaw)) {
+              if (k.trim()) extra_fields[k.trim()] = String(v ?? '');
+            }
+
+            const upMethodRaw = asStr(upRaw.method, 'POST').toUpperCase();
+            const upAuthRaw = asStr(upRaw.auth_type, 'bearer').toLowerCase();
+            const upPayloadRaw = asStr(upRaw.payload_mode, 'multipart_file').toLowerCase();
+            const anMethodRaw = asStr(anRaw.method, 'GET').toUpperCase();
+            const anAuthRaw = asStr(anRaw.auth_type, 'bearer').toLowerCase();
+
+            return {
+              id,
+              name,
+              enabled: asBool(cp.enabled, true),
+              accent_color: normalizeHexColor(cp.accent_color, '#38BDF8'),
+              upload: {
+                enabled: asBool(upRaw.enabled, true),
+                endpoint_url: asStrAllowEmpty(upRaw.endpoint_url, '').trim(),
+                method: upMethodRaw === 'PUT' ? 'PUT' : 'POST',
+                auth_type:
+                  upAuthRaw === 'header' || upAuthRaw === 'none' ? upAuthRaw : 'bearer',
+                auth_header_name: asStr(upRaw.auth_header_name, 'Authorization'),
+                api_key_env_var: upEnv,
+                payload_mode: upPayloadRaw === 'json_video_url' ? 'json_video_url' : 'multipart_file',
+                file_field_name: asStr(upRaw.file_field_name, 'video'),
+                extra_headers,
+                extra_fields,
+              },
+              analytics: {
+                enabled: asBool(anRaw.enabled, false),
+                endpoint_url: asStrAllowEmpty(anRaw.endpoint_url, '').trim(),
+                method: anMethodRaw === 'POST' ? 'POST' : 'GET',
+                auth_type:
+                  anAuthRaw === 'header' || anAuthRaw === 'none' ? anAuthRaw : 'bearer',
+                auth_header_name: asStr(anRaw.auth_header_name, 'Authorization'),
+                api_key_env_var: anEnv,
+                metrics_map: {
+                  views_path: asStr(mmapRaw.views_path, 'views'),
+                  likes_path: asStr(mmapRaw.likes_path, 'likes'),
+                  comments_path: asStr(mmapRaw.comments_path, 'comments'),
+                  shares_path: asStr(mmapRaw.shares_path, 'shares'),
+                  followers_path: asStr(mmapRaw.followers_path, 'followers'),
+                },
+              },
+            };
+          })
+      : [],
+    campaigns: {
+      enabled: asBool(campaignsRaw.enabled, defaults.campaigns.enabled),
+      discovery_feed_url: asStrAllowEmpty(
+        campaignsRaw.discovery_feed_url,
+        defaults.campaigns.discovery_feed_url,
+      ).trim(),
+      discovery_api_key_env_var: discEnvVar || defaults.campaigns.discovery_api_key_env_var,
+      filters: {
+        min_cpm_usd: Math.max(
+          0,
+          asFloat(campFiltersRaw.min_cpm_usd, defaults.campaigns.filters.min_cpm_usd),
+        ),
+        min_remaining_budget_usd: Math.max(
+          0,
+          asFloat(
+            campFiltersRaw.min_remaining_budget_usd,
+            defaults.campaigns.filters.min_remaining_budget_usd,
+          ),
+        ),
+        allowed_platforms:
+          campFiltersRaw.allowed_platforms !== undefined
+            ? normalizeCampaignPlatforms(campFiltersRaw.allowed_platforms, [])
+            : [...defaults.campaigns.filters.allowed_platforms],
+        open_only: asBool(campFiltersRaw.open_only, defaults.campaigns.filters.open_only),
+      },
+      min_compliance_score: Math.min(
+        100,
+        Math.max(0, asInt(campaignsRaw.min_compliance_score, defaults.campaigns.min_compliance_score)),
+      ),
+      active_campaigns: activeCampaigns,
     },
   };
 
@@ -585,12 +1010,22 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
 
   return {
     brand_name: cfg.brand_name.trim() || 'ClipForge',
-    channels: cfg.channels.map((ch) => ({
-      name: ch.name.trim(),
-      channel_id: ch.channel_id.trim(),
-      handle: ch.handle && ch.handle.trim() !== '' ? ch.handle.trim() : null,
-      enabled: Boolean(ch.enabled),
-    })),
+    channels: cfg.channels.map((ch) => {
+      const plat = ch.platform ?? 'youtube';
+      const out: Record<string, unknown> = {
+        name: ch.name.trim(),
+        channel_id: ch.channel_id.trim(),
+        handle: ch.handle && ch.handle.trim() !== '' ? ch.handle.trim() : null,
+        enabled: Boolean(ch.enabled),
+      };
+      if (plat !== 'youtube') {
+        out.platform = plat;
+      }
+      if (ch.source_url && ch.source_url.trim() !== '') {
+        out.source_url = ch.source_url.trim();
+      }
+      return out;
+    }),
     scanner: {
       lookback_hours: Math.max(1, Math.round(cfg.scanner.lookback_hours)),
       max_rss_entries: Math.max(1, Math.round(cfg.scanner.max_rss_entries)),
@@ -662,6 +1097,40 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         end_card_subtitle:
           cfg.editor.branding.end_card_subtitle.trim() || 'Subscribe & Follow',
       },
+      music: {
+        enabled: Boolean(cfg.editor.music.enabled),
+        source: normalizeMusicSource(cfg.editor.music.source),
+        local_music_dir: cfg.editor.music.local_music_dir.trim() || 'assets/music',
+        drive_music_folder_name: cfg.editor.music.drive_music_folder_name.trim() || 'Music',
+        selection_mode: normalizeMusicSelectionMode(cfg.editor.music.selection_mode),
+        pool_strategy: normalizeMusicPoolStrategy(cfg.editor.music.pool_strategy),
+        fixed_track_id: cfg.editor.music.fixed_track_id.trim(),
+        volume_mode: normalizeMusicVolumeMode(cfg.editor.music.volume_mode),
+        manual_volume: Number(
+          Math.min(1.0, Math.max(0.0, cfg.editor.music.manual_volume)).toFixed(2),
+        ),
+        auto_duck_level_db: Number(
+          Math.min(0.0, Math.max(-48.0, cfg.editor.music.auto_duck_level_db)).toFixed(1),
+        ),
+        auto_normal_level_db: Number(
+          Math.min(0.0, Math.max(-40.0, cfg.editor.music.auto_normal_level_db)).toFixed(1),
+        ),
+        voice_volume: Number(
+          Math.min(1.5, Math.max(0.0, cfg.editor.music.voice_volume)).toFixed(2),
+        ),
+        fade_in_seconds: Number(Math.max(0.0, cfg.editor.music.fade_in_seconds).toFixed(1)),
+        fade_out_seconds: Number(Math.max(0.0, cfg.editor.music.fade_out_seconds).toFixed(1)),
+        loop_if_shorter: Boolean(cfg.editor.music.loop_if_shorter),
+        tracks: (cfg.editor.music.tracks ?? []).map((t, idx) => ({
+          id: t.id.trim() || `track_${String(idx + 1).padStart(2, '0')}`,
+          title: t.title.trim() || `Track ${idx + 1}`,
+          filename: t.filename.trim(),
+          mood: normalizeMusicMood(t.mood),
+          energy: normalizeMusicEnergy(t.energy),
+          enabled: Boolean(t.enabled),
+          source_note: t.source_note.trim() || 'YouTube Studio Audio Library',
+        })),
+      },
     },
     schedule: {
       edit_start_time: cfg.schedule.edit_start_time.trim() || '05:00',
@@ -678,6 +1147,79 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       youtube_category_id: cfg.uploader.youtube_category_id.trim() || '20',
       graph_api_version: cfg.uploader.graph_api_version.trim() || 'v21.0',
       request_timeout_seconds: Math.max(10, Math.round(cfg.uploader.request_timeout_seconds)),
+    },
+    custom_platforms: (cfg.custom_platforms ?? []).map((cp) => ({
+      id: normalizeSlug(cp.id) || 'custom',
+      name: cp.name.trim() || cp.id,
+      enabled: Boolean(cp.enabled),
+      accent_color: normalizeHexColor(cp.accent_color, '#38BDF8'),
+      upload: {
+        enabled: Boolean(cp.upload.enabled),
+        endpoint_url: cp.upload.endpoint_url.trim(),
+        method: cp.upload.method === 'PUT' ? 'PUT' : 'POST',
+        auth_type: cp.upload.auth_type,
+        auth_header_name: cp.upload.auth_header_name.trim() || 'Authorization',
+        api_key_env_var: cp.upload.api_key_env_var.trim(),
+        payload_mode: cp.upload.payload_mode,
+        file_field_name: cp.upload.file_field_name.trim() || 'video',
+        extra_headers: { ...cp.upload.extra_headers },
+        extra_fields: { ...cp.upload.extra_fields },
+      },
+      analytics: {
+        enabled: Boolean(cp.analytics.enabled),
+        endpoint_url: cp.analytics.endpoint_url.trim(),
+        method: cp.analytics.method === 'POST' ? 'POST' : 'GET',
+        auth_type: cp.analytics.auth_type,
+        auth_header_name: cp.analytics.auth_header_name.trim() || 'Authorization',
+        api_key_env_var: cp.analytics.api_key_env_var.trim(),
+        metrics_map: {
+          views_path: cp.analytics.metrics_map.views_path.trim() || 'views',
+          likes_path: cp.analytics.metrics_map.likes_path.trim() || 'likes',
+          comments_path: cp.analytics.metrics_map.comments_path.trim() || 'comments',
+          shares_path: cp.analytics.metrics_map.shares_path.trim() || 'shares',
+          followers_path: cp.analytics.metrics_map.followers_path.trim() || 'followers',
+        },
+      },
+    })),
+    campaigns: {
+      enabled: Boolean(cfg.campaigns.enabled),
+      discovery_feed_url: cfg.campaigns.discovery_feed_url.trim(),
+      discovery_api_key_env_var:
+        cfg.campaigns.discovery_api_key_env_var.trim() || 'CAMPAIGN_DISCOVERY_API_KEY',
+      filters: {
+        min_cpm_usd: Number(Math.max(0, cfg.campaigns.filters.min_cpm_usd).toFixed(2)),
+        min_remaining_budget_usd: Number(
+          Math.max(0, cfg.campaigns.filters.min_remaining_budget_usd).toFixed(2),
+        ),
+        allowed_platforms: normalizeCampaignPlatforms(cfg.campaigns.filters.allowed_platforms, []),
+        open_only: Boolean(cfg.campaigns.filters.open_only),
+      },
+      min_compliance_score: Math.min(
+        100,
+        Math.max(0, Math.round(cfg.campaigns.min_compliance_score)),
+      ),
+      active_campaigns: (cfg.campaigns.active_campaigns ?? []).map((c, idx) => {
+        const minSec = Math.max(1, Number(c.min_seconds || 15));
+        const maxSec = Math.max(minSec, Number(c.max_seconds || 60));
+        return {
+          id: normalizeSlug(c.id || c.name) || `campaign_${idx + 1}`,
+          name: c.name.trim() || `Campaign ${idx + 1}`,
+          marketplace: normalizeCampaignMarketplace(c.marketplace, c.submission_page_url),
+          cpm_usd: Number(Math.max(0, c.cpm_usd).toFixed(2)),
+          budget_remaining_usd: Number(Math.max(0, c.budget_remaining_usd).toFixed(2)),
+          source_urls: normalizeStringList(c.source_urls),
+          brief_text: c.brief_text.trim(),
+          required_hashtags: normalizeCampaignHashtags(c.required_hashtags),
+          required_caption_prefix: c.required_caption_prefix.trim(),
+          min_seconds: Number(minSec.toFixed(1)),
+          max_seconds: Number(maxSec.toFixed(1)),
+          banned_keywords: normalizeStringList(c.banned_keywords),
+          watermark_text: c.watermark_text.trim(),
+          allowed_platforms: normalizeCampaignPlatforms(c.allowed_platforms, []),
+          submission_page_url: c.submission_page_url.trim(),
+          enabled: Boolean(c.enabled),
+        };
+      }),
     },
   };
 }
@@ -704,6 +1246,7 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
     });
   } else {
     cfg.channels.forEach((ch, idx) => {
+      const plat = ch.platform ?? 'youtube';
       if (!ch.name.trim()) {
         issues.push({
           path: `channels[${idx}].name`,
@@ -711,10 +1254,22 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
           severity: 'error',
         });
       }
-      if (!ch.channel_id.trim()) {
+      if (plat === 'youtube' && !ch.channel_id.trim()) {
         issues.push({
           path: `channels[${idx}].channel_id`,
           message: `Channel "${ch.name || idx + 1}" needs a YouTube channel_id (UC...).`,
+          severity: 'error',
+        });
+      } else if (plat === 'custom' && !(ch.source_url ?? '').trim() && !ch.channel_id.trim()) {
+        issues.push({
+          path: `channels[${idx}].source_url`,
+          message: `Custom channel "${ch.name || idx + 1}" needs a yt-dlp source URL.`,
+          severity: 'error',
+        });
+      } else if ((plat === 'kick' || plat === 'twitch') && !ch.channel_id.trim() && !(ch.source_url ?? '').trim()) {
+        issues.push({
+          path: `channels[${idx}].channel_id`,
+          message: `${plat.toUpperCase()} channel "${ch.name || idx + 1}" needs a channel slug or URL.`,
           severity: 'error',
         });
       }
@@ -743,6 +1298,46 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
     });
   }
 
+  if (cfg.editor.music.enabled) {
+    const activeTracks = cfg.editor.music.tracks.filter((t) => t.enabled);
+    if (activeTracks.length === 0) {
+      issues.push({
+        path: 'editor.music.tracks',
+        message: 'Background music is enabled, but no pool tracks are currently enabled.',
+        severity: 'warning',
+      });
+    } else if (
+      cfg.editor.music.selection_mode === 'auto_pool' &&
+      (activeTracks.length < 4 || activeTracks.length > 6)
+    ) {
+      issues.push({
+        path: 'editor.music.tracks',
+        message: `Auto-pool works best with 4–6 active tracks (currently ${activeTracks.length}).`,
+        severity: 'warning',
+      });
+    }
+    if (
+      cfg.editor.music.selection_mode === 'fixed' &&
+      (!cfg.editor.music.fixed_track_id.trim() ||
+        !activeTracks.some((t) => t.id === cfg.editor.music.fixed_track_id.trim()))
+    ) {
+      issues.push({
+        path: 'editor.music.fixed_track_id',
+        message: 'Fixed selection mode needs an active track selected from your pool.',
+        severity: 'warning',
+      });
+    }
+    activeTracks.forEach((track, idx) => {
+      if (!track.filename.trim()) {
+        issues.push({
+          path: `editor.music.tracks[${idx}].filename`,
+          message: `Enabled track "${track.title || track.id}" needs an audio filename (e.g. song.mp3).`,
+          severity: 'warning',
+        });
+      }
+    });
+  }
+
   if (!HHMM_RE.test(cfg.schedule.edit_start_time.trim())) {
     issues.push({
       path: 'schedule.edit_start_time',
@@ -757,13 +1352,102 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
       severity: 'error',
     });
   }
-  if (cfg.schedule.platforms.length === 0) {
+  if (cfg.schedule.platforms.length === 0 && (cfg.custom_platforms ?? []).every((cp) => !cp.enabled)) {
     issues.push({
       path: 'schedule.platforms',
       message: 'Select at least one target upload platform.',
       severity: 'warning',
     });
   }
+
+  const seenCpIds = new Set<string>();
+  (cfg.custom_platforms ?? []).forEach((cp, idx) => {
+    if (!cp.id.trim()) {
+      issues.push({
+        path: `custom_platforms[${idx}].id`,
+        message: `Custom platform #${idx + 1} needs a unique slug id.`,
+        severity: 'error',
+      });
+    } else if (seenCpIds.has(cp.id.trim().toLowerCase())) {
+      issues.push({
+        path: `custom_platforms[${idx}].id`,
+        message: `Duplicate custom platform id "${cp.id}".`,
+        severity: 'error',
+      });
+    } else {
+      seenCpIds.add(cp.id.trim().toLowerCase());
+    }
+
+    if (looksLikeRawSecret(cp.upload.api_key_env_var)) {
+      issues.push({
+        path: `custom_platforms[${idx}].upload.api_key_env_var`,
+        message: `Enter an environment variable NAME (e.g. TIKTOK_TOKEN), never a raw secret.`,
+        severity: 'error',
+      });
+    }
+    if (looksLikeRawSecret(cp.analytics.api_key_env_var)) {
+      issues.push({
+        path: `custom_platforms[${idx}].analytics.api_key_env_var`,
+        message: `Enter an environment variable NAME (e.g. TIKTOK_TOKEN), never a raw secret.`,
+        severity: 'error',
+      });
+    }
+  });
+
+  if (looksLikeRawSecret(cfg.campaigns.discovery_api_key_env_var)) {
+    issues.push({
+      path: 'campaigns.discovery_api_key_env_var',
+      message: 'Enter an environment variable NAME (e.g. CAMPAIGN_DISCOVERY_API_KEY), never a raw key.',
+      severity: 'error',
+    });
+  }
+  if (cfg.campaigns.min_compliance_score < 0 || cfg.campaigns.min_compliance_score > 100) {
+    issues.push({
+      path: 'campaigns.min_compliance_score',
+      message: 'Compliance score threshold must be between 0 and 100.',
+      severity: 'error',
+    });
+  }
+  const seenCampIds = new Set<string>();
+  (cfg.campaigns.active_campaigns ?? []).forEach((c, idx) => {
+    const cid = c.id.trim().toLowerCase();
+    if (!cid) {
+      issues.push({
+        path: `campaigns.active_campaigns[${idx}].id`,
+        message: `Campaign #${idx + 1} needs a unique id.`,
+        severity: 'error',
+      });
+    } else if (seenCampIds.has(cid)) {
+      issues.push({
+        path: `campaigns.active_campaigns[${idx}].id`,
+        message: `Duplicate campaign id "${c.id}".`,
+        severity: 'error',
+      });
+    } else {
+      seenCampIds.add(cid);
+    }
+    if (!c.name.trim()) {
+      issues.push({
+        path: `campaigns.active_campaigns[${idx}].name`,
+        message: `Campaign #${idx + 1} needs a display name.`,
+        severity: 'error',
+      });
+    }
+    if (c.min_seconds > c.max_seconds) {
+      issues.push({
+        path: `campaigns.active_campaigns[${idx}].min_seconds`,
+        message: `Campaign "${c.name || idx + 1}" min_seconds must be <= max_seconds.`,
+        severity: 'error',
+      });
+    }
+    if (cfg.campaigns.enabled && c.enabled && !c.brief_text.trim()) {
+      issues.push({
+        path: `campaigns.active_campaigns[${idx}].brief_text`,
+        message: `Campaign "${c.name || idx + 1}" has an empty brief_text; Policy Judge will use generic rules only.`,
+        severity: 'warning',
+      });
+    }
+  });
 
   return issues;
 }

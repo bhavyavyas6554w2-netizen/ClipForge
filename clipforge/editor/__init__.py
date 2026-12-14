@@ -21,6 +21,13 @@ from clipforge.editor.fonts import (
     ResolvedFont,
     resolve_font,
 )
+from clipforge.editor.music import (
+    MusicFilterGraph,
+    ResolvedMusicFile,
+    build_music_audio_filter,
+    resolve_music_file,
+    select_music_track,
+)
 from clipforge.editor.pipeline import (
     EditedClipResult,
     edit_clip,
@@ -44,13 +51,16 @@ __all__ = [
     "FacecamDetectionResult",
     "FacecamRegion",
     "FontSpec",
+    "MusicFilterGraph",
     "OptionalOverlayFilterRenderer",
     "ResolvedFont",
+    "ResolvedMusicFile",
     "SUPPORTED_FONT_NAMES",
     "SUPPORTED_LAYOUTS",
     "SubtitleLine",
     "SubtitleWord",
     "build_facecam_filter_graph",
+    "build_music_audio_filter",
     "create_end_card_png",
     "create_watermark_png",
     "detect_facecam_region",
@@ -62,6 +72,8 @@ __all__ = [
     "prepare_subtitles_for_clip",
     "probe_video_info",
     "resolve_font",
+    "resolve_music_file",
     "resolve_watermark_xy",
+    "select_music_track",
     "upload_edited_clip_to_cclips",
 ]

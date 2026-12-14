@@ -1,8 +1,18 @@
 import type {
+  CampaignBrief,
+  CampaignMarketplace,
+  CampaignSubmissionRecord,
   ClipForgeConfig,
+  CustomPlatformConfig,
   FacecamLayout,
   FacecamPosition,
+  MusicEnergy,
+  MusicMood,
+  MusicPoolStrategy,
+  MusicSource,
+  MusicTrackConfig,
   SocialPlatform,
+  SourcePlatform,
   SubtitleAnimation,
   SubtitleFilter,
   SubtitlePosition,
@@ -452,6 +462,139 @@ export const WATERMARK_POSITIONS: Array<{ id: WatermarkPosition; label: string }
   { id: 'none', label: 'Hidden (None)' },
 ];
 
+export const SOURCE_PLATFORM_OPTIONS: Array<{
+  id: SourcePlatform;
+  label: string;
+  idPlaceholder: string;
+  urlPlaceholder: string;
+}> = [
+  {
+    id: 'youtube',
+    label: 'YouTube',
+    idPlaceholder: 'UC...',
+    urlPlaceholder: 'Optional channel URL',
+  },
+  {
+    id: 'kick',
+    label: 'Kick',
+    idPlaceholder: 'channel-slug',
+    urlPlaceholder: 'https://kick.com/channel-slug',
+  },
+  {
+    id: 'twitch',
+    label: 'Twitch',
+    idPlaceholder: 'streamer-login',
+    urlPlaceholder: 'https://www.twitch.tv/streamer-login/videos',
+  },
+  {
+    id: 'custom',
+    label: 'Custom URL',
+    idPlaceholder: 'source-slug',
+    urlPlaceholder: 'https://example.com/channel/videos',
+  },
+];
+
+export function createDefaultCustomPlatform(index = 1): CustomPlatformConfig {
+  return {
+    id: `custom_${index}`,
+    name: `Custom Platform ${index}`,
+    enabled: true,
+    accent_color: '#38BDF8',
+    upload: {
+      enabled: true,
+      endpoint_url: '',
+      method: 'POST',
+      auth_type: 'bearer',
+      auth_header_name: 'Authorization',
+      api_key_env_var: `CUSTOM_PLATFORM_${index}_API_KEY`,
+      payload_mode: 'multipart_file',
+      file_field_name: 'video',
+      extra_headers: {},
+      extra_fields: {},
+    },
+    analytics: {
+      enabled: false,
+      endpoint_url: '',
+      method: 'GET',
+      auth_type: 'bearer',
+      auth_header_name: 'Authorization',
+      api_key_env_var: `CUSTOM_PLATFORM_${index}_API_KEY`,
+      metrics_map: {
+        views_path: 'data.views',
+        likes_path: 'data.likes',
+        comments_path: 'data.comments',
+        shares_path: 'data.shares',
+        followers_path: 'data.followers',
+      },
+    },
+  };
+}
+
+export const CAMPAIGN_MARKETPLACES: Array<{ id: CampaignMarketplace; label: string }> = [
+  { id: 'whop', label: 'Whop Content Rewards' },
+  { id: 'vyro', label: 'Vyro' },
+  { id: 'other', label: 'Other Marketplace' },
+];
+
+export const CAMPAIGN_PLATFORM_OPTIONS: Array<{ id: string; label: string }> = [
+  { id: 'youtube', label: 'YouTube Shorts' },
+  { id: 'instagram', label: 'Instagram Reels' },
+  { id: 'facebook', label: 'Facebook Reels' },
+  { id: 'tiktok', label: 'TikTok' },
+];
+
+export function createDefaultCampaign(index = 1): CampaignBrief {
+  return {
+    id: `campaign_${index}`,
+    name: `Campaign ${index}`,
+    marketplace: 'whop',
+    cpm_usd: 2.5,
+    budget_remaining_usd: 5000,
+    source_urls: [],
+    brief_text: '',
+    required_hashtags: ['#shorts'],
+    required_caption_prefix: '',
+    min_seconds: 15,
+    max_seconds: 60,
+    banned_keywords: ['sponsor', 'promo code'],
+    watermark_text: 'ClipForge',
+    allowed_platforms: ['youtube', 'instagram'],
+    submission_page_url: '',
+    enabled: true,
+  };
+}
+
+export const SAMPLE_SUBMISSION_RECORDS: CampaignSubmissionRecord[] = [
+  {
+    submission_id: 'whop_creator_clash_2026_clip_01_youtube',
+    clip_id: 'mrbeast_gaming_clutch_01',
+    campaign_id: 'whop_creator_clash_2026',
+    campaign_name: 'Whop Content Rewards — Viral Gaming Clutches',
+    marketplace: 'whop',
+    platform: 'youtube',
+    published_url: 'https://youtube.com/shorts/demo_clutch_01',
+    remote_id: 'demo_clutch_01',
+    submission_page_url: 'https://whop.com/content-rewards/viral-gaming-clutches/',
+    status: 'ready_to_submit',
+    compliance_score: 94,
+    created_at: '2026-12-14T07:10:00+00:00',
+  },
+  {
+    submission_id: 'vyro_podcast_insights_q4_clip_02_instagram',
+    clip_id: 'founder_hook_02',
+    campaign_id: 'vyro_podcast_insights_q4',
+    campaign_name: 'Vyro Creator Insights & Founder Stories',
+    marketplace: 'vyro',
+    platform: 'instagram',
+    published_url: 'https://www.instagram.com/reel/demo_founder_02/',
+    remote_id: 'demo_founder_02',
+    submission_page_url: 'https://app.vyro.io/campaigns/creator-insights-q4',
+    status: 'submitted',
+    compliance_score: 91,
+    created_at: '2026-12-13T07:20:00+00:00',
+  },
+];
+
 export const PLATFORM_OPTIONS: Array<{
   id: SocialPlatform;
   label: string;
@@ -460,6 +603,148 @@ export const PLATFORM_OPTIONS: Array<{
   { id: 'youtube', label: 'YouTube Shorts', destination: 'youtube.upload (Data API v3)' },
   { id: 'instagram', label: 'Instagram Reels', destination: 'IG Graph API v21.0' },
   { id: 'facebook', label: 'Facebook Reels', destination: 'Page Reels Graph API' },
+];
+
+export const DEFAULT_MUSIC_TRACKS: MusicTrackConfig[] = [
+  {
+    id: 'track_01',
+    title: 'Turbo Arena Rush',
+    filename: 'turbo_arena_rush.mp3',
+    mood: 'hype',
+    energy: 'high',
+    enabled: true,
+    source_note: 'YouTube Studio Audio Library',
+  },
+  {
+    id: 'track_02',
+    title: 'Neon Pixel Drift',
+    filename: 'neon_pixel_drift.mp3',
+    mood: 'gaming',
+    energy: 'high',
+    enabled: true,
+    source_note: 'YouTube Studio Audio Library',
+  },
+  {
+    id: 'track_03',
+    title: 'Lo-Fi Late Night',
+    filename: 'lofi_late_night.mp3',
+    mood: 'chill',
+    energy: 'low',
+    enabled: true,
+    source_note: 'YouTube Studio Audio Library',
+  },
+  {
+    id: 'track_04',
+    title: 'Shadow Clutch Tension',
+    filename: 'shadow_clutch_tension.mp3',
+    mood: 'suspense',
+    energy: 'medium',
+    enabled: true,
+    source_note: 'YouTube Studio Audio Library',
+  },
+  {
+    id: 'track_05',
+    title: 'Epic Horizon Rise',
+    filename: 'epic_horizon_rise.mp3',
+    mood: 'cinematic',
+    energy: 'medium',
+    enabled: true,
+    source_note: 'YouTube Studio Audio Library',
+  },
+  {
+    id: 'track_06',
+    title: 'Quirky Arcade Bounce',
+    filename: 'quirky_arcade_bounce.mp3',
+    mood: 'comedy',
+    energy: 'medium',
+    enabled: true,
+    source_note: 'YouTube Studio Audio Library',
+  },
+];
+
+export const MUSIC_SOURCES: Array<{ id: MusicSource; label: string; hint: string }> = [
+  {
+    id: 'local_or_drive',
+    label: 'Local -> Drive Fallback',
+    hint: 'Checks assets/music/ first, then downloads from Google Drive Music/.',
+  },
+  {
+    id: 'local',
+    label: 'Local Folder Only',
+    hint: 'Reads tracks exclusively from assets/music/.',
+  },
+  {
+    id: 'drive',
+    label: 'Google Drive Only',
+    hint: 'Fetches tracks from your Google Drive Music/ folder.',
+  },
+];
+
+export const MUSIC_POOL_STRATEGIES: Array<{
+  id: MusicPoolStrategy;
+  label: string;
+  description: string;
+}> = [
+  {
+    id: 'energy_match',
+    label: 'Energy Match',
+    description: 'Matches track energy & mood to clip audio excitement and tags.',
+  },
+  {
+    id: 'round_robin',
+    label: 'Rotate (Round Robin)',
+    description: 'Cycles sequentially through enabled pool tracks across clips.',
+  },
+  {
+    id: 'random_no_repeat',
+    label: 'Random No Repeat',
+    description: 'Shuffles enabled tracks while avoiding back-to-back repeats.',
+  },
+];
+
+export const MUSIC_MOODS: Array<{ id: MusicMood; label: string }> = [
+  { id: 'hype', label: 'Hype' },
+  { id: 'gaming', label: 'Gaming' },
+  { id: 'chill', label: 'Chill' },
+  { id: 'suspense', label: 'Suspense' },
+  { id: 'cinematic', label: 'Cinematic' },
+  { id: 'comedy', label: 'Comedy' },
+];
+
+export const MUSIC_ENERGIES: Array<{ id: MusicEnergy; label: string }> = [
+  { id: 'high', label: 'High' },
+  { id: 'medium', label: 'Medium' },
+  { id: 'low', label: 'Low' },
+];
+
+export const AUTO_DUCK_PRESETS: Array<{
+  id: 'subtle' | 'balanced' | 'energetic';
+  label: string;
+  duckDb: number;
+  normalDb: number;
+  description: string;
+}> = [
+  {
+    id: 'subtle',
+    label: 'Subtle',
+    duckDb: -19.0,
+    normalDb: -14.0,
+    description: 'Gentle 5 dB dip under speech — keeps background beat present.',
+  },
+  {
+    id: 'balanced',
+    label: 'Balanced',
+    duckDb: -24.0,
+    normalDb: -15.0,
+    description: 'Default 9 dB speech ducking — crisp commentary, smooth pauses.',
+  },
+  {
+    id: 'energetic',
+    label: 'Energetic',
+    duckDb: -28.0,
+    normalDb: -14.0,
+    description: 'Deep 14 dB duck under fast talking, punchy swell in silent gaps.',
+  },
 ];
 
 export const COMMON_TIMEZONES = [
@@ -632,6 +917,24 @@ export function createDefaultConfig(): ClipForgeConfig {
         end_card_seconds: 1.6,
         end_card_subtitle: 'Subscribe & Follow',
       },
+      music: {
+        enabled: false,
+        source: 'local_or_drive',
+        local_music_dir: 'assets/music',
+        drive_music_folder_name: 'Music',
+        selection_mode: 'auto_pool',
+        pool_strategy: 'energy_match',
+        fixed_track_id: '',
+        volume_mode: 'auto',
+        manual_volume: 0.18,
+        auto_duck_level_db: -24.0,
+        auto_normal_level_db: -15.0,
+        voice_volume: 1.0,
+        fade_in_seconds: 0.8,
+        fade_out_seconds: 1.2,
+        loop_if_shorter: true,
+        tracks: DEFAULT_MUSIC_TRACKS.map((t) => ({ ...t })),
+      },
     },
     schedule: {
       edit_start_time: '05:00',
@@ -648,6 +951,20 @@ export function createDefaultConfig(): ClipForgeConfig {
       youtube_category_id: '20',
       graph_api_version: 'v21.0',
       request_timeout_seconds: 120,
+    },
+    custom_platforms: [],
+    campaigns: {
+      enabled: false,
+      discovery_feed_url: '',
+      discovery_api_key_env_var: 'CAMPAIGN_DISCOVERY_API_KEY',
+      filters: {
+        min_cpm_usd: 1.0,
+        min_remaining_budget_usd: 500,
+        allowed_platforms: ['youtube', 'instagram'],
+        open_only: true,
+      },
+      min_compliance_score: 70,
+      active_campaigns: [],
     },
   };
 }

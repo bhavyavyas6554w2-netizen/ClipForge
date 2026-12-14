@@ -6,11 +6,12 @@ import json
 import logging
 import subprocess
 import tempfile
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from clipforge.campaigns.models import CampaignBrief
 from clipforge.config import DriveConfig, EditorConfig
 from clipforge.editor.branding import (
     create_end_card_png,
@@ -23,6 +24,12 @@ from clipforge.editor.facecam import (
     build_facecam_filter_graph,
     detect_facecam_region,
     normalize_facecam_layout,
+)
+from clipforge.editor.music import (
+    MusicFilterGraph,
+    build_music_audio_filter,
+    resolve_music_file,
+    select_music_track,
 )
 from clipforge.editor.subtitles import (
     escape_ffmpeg_filter_path,
@@ -61,6 +68,12 @@ class EditedClipResult:
     video_id: str = ""
     start_sec: float | None = None
     end_sec: float | None = None
+    transcript: str = ""
+    tags: list[str] = field(default_factory=list)
+    campaign_id: str = ""
+    campaign_name: str = ""
+    music_track: dict[str, Any] | None = None
+    music_volume_mode: str | None = None
 
 
 def probe_video_info(video_path: Path) -> tuple[int, int, float, bool]:
@@ -133,6 +146,12 @@ def _edited_app_properties(result: EditedClipResult) -> dict[str, str]:
         raw["start_sec"] = f"{result.start_sec:.3f}"
     if result.end_sec is not None:
         raw["end_sec"] = f"{result.end_sec:.3f}"
+    if result.campaign_id:
+        raw["campaign_id"] = result.campaign_id
+    if result.music_track:
+        raw["music_track"] = str(result.music_track.get("id") or result.music_track.get("filename") or "")
+    if result.music_volume_mode:
+        raw["music_volume_mode"] = result.music_volume_mode
     safe: dict[str, str] = {}
     for k, v in raw.items():
         budget = max(0, 120 - len(k.encode("utf-8")))
@@ -187,6 +206,7 @@ def edit_clip(
     drive_client: GoogleDriveClient | None = None,
     upload_to_drive: bool = False,
     allow_font_download: bool = True,
+    campaign: CampaignBrief | None = None,
 ) -> EditedClipResult:
     """Run Steps 7-10 on one raw clip: facecam layout, word subtitles, branding, and Cclips output."""
     clip_path = Path(clip_path)
@@ -201,6 +221,26 @@ def edit_clip(
     start_sec = float(raw_start) if raw_start not in (None, "") else None
     end_sec = float(raw_end) if raw_end not in (None, "") else None
     existing_words = sidecar.get("words") if isinstance(sidecar.get("words"), list) else None
+    raw_score = sidecar.get("composite_score")
+    clip_score = float(raw_score) if raw_score not in (None, "") else None
+    raw_energy = sidecar.get("audio_score")
+    clip_energy = float(raw_energy) if raw_energy not in (None, "") else None
+    raw_tags_init = sidecar.get("tags")
+    clip_tags = [str(t).strip() for t in raw_tags_init if str(t).strip()] if isinstance(raw_tags_init, list) else None
+    campaign_id = campaign.id if campaign is not None else str(sidecar.get("campaign_id") or "")
+    campaign_name = campaign.name if campaign is not None else str(sidecar.get("campaign_name") or "")
+
+    eff_editor_cfg = editor_cfg
+    if campaign is not None and campaign.watermark_text.strip():
+        eff_editor_cfg = replace(
+            editor_cfg,
+            branding=replace(
+                editor_cfg.branding,
+                enabled=True,
+                brand_text=campaign.watermark_text.strip(),
+            ),
+        )
+    editor_cfg = eff_editor_cfg
 
     src_w, src_h, src_duration, has_audio = probe_video_info(clip_path)
     target_w = editor_cfg.target_width
@@ -307,17 +347,65 @@ def edit_clip(
                 )
                 cur_v = "[v_wm]"
 
+        # Resolve optional background music track before audio stream normalization
+        music_cfg = editor_cfg.music
+        applied_music_track: dict[str, Any] | None = None
+        applied_music_volume_mode: str | None = None
+        music_graph: MusicFilterGraph | None = None
+        if music_cfg.enabled:
+            history_path = music_cfg.history_file or (dest_dir.parent / "music_history.json")
+            selected_track = select_music_track(
+                music_cfg=music_cfg,
+                clip_score=clip_score,
+                clip_energy=clip_energy,
+                clip_tags=clip_tags,
+                clip_id=clip_id,
+                history_path=history_path,
+            )
+            if selected_track is not None:
+                resolved_music = resolve_music_file(
+                    track=selected_track,
+                    music_cfg=music_cfg,
+                    work_dir=work_dir,
+                    drive_client=drive_client,
+                )
+                if resolved_music is not None:
+                    music_idx = len(ffmpeg_inputs)
+                    music_graph = build_music_audio_filter(
+                        music_input_index=music_idx,
+                        clip_duration=src_duration,
+                        music_cfg=music_cfg,
+                        has_source_audio=has_audio,
+                        voice_input_label="[a_voice_raw]",
+                        output_label="[a_main]",
+                    )
+                    ffmpeg_inputs.append(resolved_music.file_path)
+                    extra_input_flags.append(music_graph.input_flags)
+                    applied_music_track = {
+                        "id": resolved_music.track.id,
+                        "title": resolved_music.track.title,
+                        "filename": resolved_music.track.filename,
+                        "mood": resolved_music.track.mood,
+                        "energy": resolved_music.track.energy,
+                        "origin": resolved_music.origin,
+                    }
+                    applied_music_volume_mode = music_graph.volume_mode
+
         # Normalize main video and audio streams
         fps = max(15, int(editor_cfg.fps))
         filter_chains.append(f"{cur_v}fps={fps},format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_main]")
+        voice_out_label = "[a_voice_raw]" if music_graph is not None else "[a_main]"
         if has_audio:
             filter_chains.append(
                 "[0:a]aresample=44100,aformat=sample_fmts=fltp:sample_rates=44100:"
-                "channel_layouts=stereo,asetpts=PTS-STARTPTS[a_main]"
+                f"channel_layouts=stereo,asetpts=PTS-STARTPTS{voice_out_label}"
             )
         else:
             dur_safe = max(0.5, src_duration)
-            filter_chains.append(f"anullsrc=r=44100:cl=stereo:d={dur_safe:.3f}[a_main]")
+            filter_chains.append(f"anullsrc=r=44100:cl=stereo:d={dur_safe:.3f}{voice_out_label}")
+
+        if music_graph is not None:
+            filter_chains.extend(music_graph.filter_chains)
 
         if (
             editor_cfg.branding.enabled
@@ -404,6 +492,21 @@ def edit_clip(
     canonical_anim = normalize_animation_name(editor_cfg.subtitles.animation)
     canonical_filter = normalize_filter_name(editor_cfg.subtitles.filter)
     created_at = datetime.now(timezone.utc).isoformat()
+    resolved_transcript = str(
+        sidecar.get("transcript")
+        or " ".join(str(getattr(w, "text", getattr(w, "word", ""))).strip() for w in words).strip()
+    ).strip()
+    raw_tags = sidecar.get("tags")
+    resolved_tags: list[str] = (
+        [str(t).strip() for t in raw_tags if str(t).strip()]
+        if isinstance(raw_tags, list)
+        else []
+    )
+    if campaign is not None and campaign.required_hashtags:
+        for req_tag in campaign.required_hashtags:
+            cleaned = req_tag.lstrip("#").strip()
+            if cleaned and cleaned.lower() not in {t.lstrip("#").lower() for t in resolved_tags}:
+                resolved_tags.append(cleaned)
 
     result = EditedClipResult(
         clip_id=clip_id,
@@ -426,6 +529,12 @@ def edit_clip(
         video_id=video_id,
         start_sec=start_sec,
         end_sec=end_sec,
+        transcript=resolved_transcript,
+        tags=resolved_tags,
+        campaign_id=campaign_id,
+        campaign_name=campaign_name,
+        music_track=applied_music_track,
+        music_volume_mode=applied_music_volume_mode,
     )
 
     payload = asdict(result)

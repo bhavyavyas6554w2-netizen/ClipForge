@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
+from clipforge.cli import main as cli_main
 from clipforge.config import (
     BrandingConfig,
     DownloadConfig,
@@ -20,6 +21,8 @@ from clipforge.config import (
     FacecamConfig,
     FreeLLMConfig,
     MomentsConfig,
+    MusicConfig,
+    MusicTrackConfig,
     SubtitlesConfig,
     load_config,
 )
@@ -30,6 +33,11 @@ from clipforge.editor.facecam import (
     normalize_facecam_layout,
 )
 from clipforge.editor.fonts import SUPPORTED_FONT_NAMES, resolve_font
+from clipforge.editor.music import (
+    build_music_audio_filter,
+    resolve_music_file,
+    select_music_track,
+)
 from clipforge.editor.pipeline import edit_clip, probe_video_info, upload_edited_clip_to_cclips
 from clipforge.editor.subtitles import (
     CORE_FILTERS,
@@ -380,3 +388,511 @@ def test_edit_clip_no_facecam_and_upload_to_cclips(tmp_path: Path) -> None:
     # Re-upload helper idempotency
     res2 = upload_edited_clip_to_cclips(res, fake_drive)
     assert res2.drive_video_file_id == res.drive_video_file_id
+
+
+def _make_music_audio_file(out_path: Path, duration_s: float = 0.9, freq: int = 220) -> Path:
+    """Generate a synthetic WAV or MP3 music file via FFmpeg."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency={freq}:duration={duration_s}",
+        "-af",
+        "volume=0.7",
+    ]
+    if out_path.suffix.lower() == ".mp3":
+        cmd.extend(["-c:a", "libmp3lame"])
+    cmd.append(str(out_path))
+    subprocess.run(cmd, check=True)
+    return out_path
+
+
+def _make_silent_video_only_mp4(out_path: Path, duration_s: float = 1.6) -> Path:
+    """Create a 640x360 landscape MP4 with NO audio stream."""
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc=duration={duration_s}:size=640x360:rate=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            str(out_path),
+        ],
+        check=True,
+    )
+    return out_path
+
+
+def test_config_loads_music_section_and_drive_music_folder_id(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_cfg = load_config()
+    assert repo_cfg.editor is not None
+    assert repo_cfg.editor.music.enabled is False
+    assert len(repo_cfg.editor.music.tracks) == 6
+    assert repo_cfg.editor.music.volume_mode == "auto"
+    assert repo_cfg.editor.music.manual_volume == pytest.approx(0.18)
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "editor": {
+                    "output_dir": "temp/cclips",
+                    "music": {
+                        "enabled": True,
+                        "source": "drive",
+                        "local_music_dir": "assets/music",
+                        "drive_music_folder_name": "StudioMusic",
+                        "selection_mode": "fixed",
+                        "pool_strategy": "round_robin",
+                        "fixed_track_id": "t2",
+                        "volume_mode": "manual",
+                        "manual_volume": 0.32,
+                        "auto_duck_level_db": -26.0,
+                        "auto_normal_level_db": -14.0,
+                        "voice_volume": 1.25,
+                        "fade_in_seconds": 0.5,
+                        "fade_out_seconds": 1.0,
+                        "loop_if_shorter": False,
+                        "tracks": [
+                            {
+                                "id": "t1",
+                                "title": "Song 1",
+                                "filename": "song1.mp3",
+                                "mood": "hype",
+                                "energy": "high",
+                                "enabled": True,
+                            },
+                            {
+                                "id": "t2",
+                                "title": "Song 2",
+                                "filename": "song2.wav",
+                                "mood": "chill",
+                                "energy": "low",
+                                "enabled": True,
+                            },
+                        ],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    env_path = tmp_path / ".env"
+    env_path.write_text("DRIVE_MUSIC_FOLDER_ID=drv_music_id_123\n", encoding="utf-8")
+    monkeypatch.delenv("DRIVE_MUSIC_FOLDER_ID", raising=False)
+
+    cfg = load_config(config_path=cfg_path, env_path=env_path)
+    assert cfg.drive is not None
+    assert cfg.drive.music_folder_id == "drv_music_id_123"
+    assert cfg.drive.music_folder_name == "StudioMusic"
+    assert cfg.editor is not None
+    m = cfg.editor.music
+    assert m.enabled is True
+    assert m.source == "drive"
+    assert m.selection_mode == "fixed"
+    assert m.fixed_track_id == "t2"
+    assert m.volume_mode == "manual"
+    assert m.manual_volume == pytest.approx(0.32)
+    assert m.voice_volume == pytest.approx(1.25)
+    assert m.loop_if_shorter is False
+    assert len(m.tracks) == 2
+
+
+def test_music_pool_selection_strategies(tmp_path: Path) -> None:
+    pool = [
+        MusicTrackConfig(id="t1", title="Hype 1", filename="t1.mp3", mood="hype", energy="high", enabled=True),
+        MusicTrackConfig(id="t2", title="Gaming 2", filename="t2.mp3", mood="gaming", energy="high", enabled=True),
+        MusicTrackConfig(id="t3", title="Chill 3", filename="t3.mp3", mood="chill", energy="low", enabled=True),
+        MusicTrackConfig(id="t4", title="Comedy 4", filename="t4.mp3", mood="comedy", energy="medium", enabled=True),
+        MusicTrackConfig(id="t5", title="Disabled 5", filename="t5.mp3", mood="hype", energy="high", enabled=False),
+        MusicTrackConfig(id="t6", title="Epic 6", filename="t6.mp3", mood="cinematic", energy="medium", enabled=True),
+    ]
+
+    # 1. Fixed mode
+    fixed_cfg = MusicConfig(
+        enabled=True,
+        selection_mode="fixed",
+        fixed_track_id="t4",
+        tracks=pool,
+    )
+    picked_fixed = select_music_track(fixed_cfg, history_path=tmp_path / "hist_fixed.json")
+    assert picked_fixed is not None
+    assert picked_fixed.id == "t4"
+
+    # 2. Round robin across 5 enabled tracks (skips disabled t5)
+    rr_cfg = MusicConfig(
+        enabled=True,
+        selection_mode="auto_pool",
+        pool_strategy="round_robin",
+        tracks=pool,
+    )
+    rr_hist = tmp_path / "hist_rr.json"
+    rr_ids = [select_music_track(rr_cfg, history_path=rr_hist).id for _ in range(6)]  # type: ignore[union-attr]
+    assert rr_ids == ["t1", "t2", "t3", "t4", "t6", "t1"]
+
+    # 3. Random no-repeat across full cycle of 5 enabled tracks + no back-to-back repeat
+    rand_cfg = MusicConfig(
+        enabled=True,
+        selection_mode="auto_pool",
+        pool_strategy="random_no_repeat",
+        tracks=pool,
+    )
+    rand_hist = tmp_path / "hist_rand.json"
+    first_cycle = [
+        select_music_track(rand_cfg, history_path=rand_hist).id  # type: ignore[union-attr]
+        for _ in range(5)
+    ]
+    assert set(first_cycle) == {"t1", "t2", "t3", "t4", "t6"}
+    next_pick = select_music_track(rand_cfg, history_path=rand_hist)
+    assert next_pick is not None
+    assert next_pick.id != first_cycle[-1]
+
+    # 4. Energy match (high energy rotates between t1/t2; low picks t3; comedy tag picks t4)
+    em_cfg = MusicConfig(
+        enabled=True,
+        selection_mode="auto_pool",
+        pool_strategy="energy_match",
+        tracks=pool,
+    )
+    em_hist = tmp_path / "hist_em.json"
+    high_1 = select_music_track(em_cfg, clip_score=0.92, clip_energy=0.88, history_path=em_hist)
+    high_2 = select_music_track(em_cfg, clip_score=0.90, clip_energy=0.85, history_path=em_hist)
+    assert high_1 is not None and high_2 is not None
+    assert {high_1.id, high_2.id} == {"t1", "t2"}
+
+    low_pick = select_music_track(em_cfg, clip_score=0.25, clip_energy=0.20, history_path=em_hist)
+    assert low_pick is not None and low_pick.id == "t3"
+
+    comedy_pick = select_music_track(
+        em_cfg,
+        clip_score=0.55,
+        clip_energy=0.55,
+        clip_tags=["funny", "comedy"],
+        history_path=em_hist,
+    )
+    assert comedy_pick is not None and comedy_pick.id == "t4"
+    assert em_hist.is_file()
+
+
+def test_build_music_audio_filter_auto_and_manual() -> None:
+    manual_cfg = MusicConfig(
+        enabled=True,
+        volume_mode="manual",
+        manual_volume=0.22,
+        voice_volume=1.15,
+        fade_in_seconds=0.6,
+        fade_out_seconds=1.0,
+        loop_if_shorter=True,
+    )
+    manual_graph = build_music_audio_filter(
+        music_input_index=2,
+        clip_duration=12.0,
+        music_cfg=manual_cfg,
+        has_source_audio=True,
+    )
+    joined_manual = ";".join(manual_graph.filter_chains)
+    assert manual_graph.input_flags == ["-stream_loop", "-1"]
+    assert manual_graph.volume_mode == "manual"
+    assert "[2:a]" in joined_manual
+    assert "afade=t=in:st=0:d=0.600" in joined_manual
+    assert "afade=t=out:st=11.000:d=1.000" in joined_manual
+    assert "volume=0.2200" in joined_manual
+    assert "volume=1.1500" in joined_manual
+    assert "amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_main]" in joined_manual
+    assert "sidechaincompress" not in joined_manual
+
+    auto_cfg = MusicConfig(
+        enabled=True,
+        volume_mode="auto",
+        auto_normal_level_db=-15.0,
+        auto_duck_level_db=-24.0,
+        voice_volume=1.0,
+        fade_in_seconds=0.8,
+        fade_out_seconds=1.2,
+        loop_if_shorter=False,
+    )
+    auto_graph = build_music_audio_filter(
+        music_input_index=1,
+        clip_duration=15.0,
+        music_cfg=auto_cfg,
+        has_source_audio=True,
+    )
+    joined_auto = ";".join(auto_graph.filter_chains)
+    assert auto_graph.input_flags == []
+    assert auto_graph.volume_mode == "auto"
+    assert "loudnorm=I=-15.0" in joined_auto
+    assert "asplit=2[a_voice_src][a_sc]" in joined_auto
+    assert "sidechaincompress=" in joined_auto
+    assert "amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_main]" in joined_auto
+
+    auto_no_audio_graph = build_music_audio_filter(
+        music_input_index=1,
+        clip_duration=8.0,
+        music_cfg=auto_cfg,
+        has_source_audio=False,
+    )
+    joined_no_audio = ";".join(auto_no_audio_graph.filter_chains)
+    assert "loudnorm=I=-15.0" in joined_no_audio
+    assert "sidechaincompress" not in joined_no_audio
+    assert "amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_main]" in joined_no_audio
+
+
+def test_drive_music_folder_and_resolve_music_file(tmp_path: Path) -> None:
+    from tests.test_phase2 import _FakeDriveService, _FakeMediaDownloader
+
+    service = _FakeDriveService()
+    drive_cfg = DriveConfig(
+        credentials_file=tmp_path / "creds.json",
+        token_file=tmp_path / "token.json",
+        music_folder_name="Music",
+    )
+    client = GoogleDriveClient(service=service, config=drive_cfg)
+    folders = client.ensure_stage_folders(include_music=True)
+    assert set(folders.keys()) == {"Aclips", "Cclips", "Pclips", "Music"}
+
+    song_wav = _make_music_audio_file(tmp_path / "drive_src" / "arena_drive.wav", duration_s=0.8)
+    client.upload_file(song_wav, folder="Music", mimetype="audio/wav")
+    listed = client.list_music_files()
+    assert [f.name for f in listed] == ["arena_drive.wav"]
+
+    track = MusicTrackConfig(
+        id="t_drv",
+        title="Arena Drive",
+        filename="arena_drive.wav",
+        mood="hype",
+        energy="high",
+    )
+    local_dir = tmp_path / "local_music"
+    local_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = tmp_path / "work"
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    music_cfg = MusicConfig(
+        enabled=True,
+        source="local_or_drive",
+        local_music_dir=local_dir,
+        drive_music_folder_name="Music",
+        tracks=[track],
+    )
+    with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
+        resolved_drive = resolve_music_file(track, music_cfg, work_dir=work_dir, drive_client=client)
+    assert resolved_drive is not None
+    assert resolved_drive.origin == "drive"
+    assert resolved_drive.file_path.is_file()
+    assert resolved_drive.file_path.stat().st_size > 0
+
+    # Local priority over Drive when file is present locally
+    local_song = _make_music_audio_file(local_dir / "arena_drive.wav", duration_s=0.8)
+    resolved_local = resolve_music_file(track, music_cfg, work_dir=work_dir, drive_client=client)
+    assert resolved_local is not None
+    assert resolved_local.origin == "local"
+    assert resolved_local.file_path == local_song
+
+    # Missing everywhere -> returns None cleanly without raising
+    missing_track = MusicTrackConfig(id="t_miss", title="Missing", filename="does_not_exist.mp3")
+    assert resolve_music_file(missing_track, music_cfg, work_dir=work_dir, drive_client=client) is None
+
+
+def test_edit_clip_with_music_manual_auto_missing_and_cli(tmp_path: Path) -> None:
+    raw_mp4 = _make_landscape_test_mp4(tmp_path / "raw_music.mp4", duration_s=1.8)
+    raw_meta = tmp_path / "raw_music.json"
+    raw_meta.write_text(
+        json.dumps(
+            {
+                "clip_id": "music_clip_01",
+                "channel_name": "IShowSpeed",
+                "hook_title": "Buzzer Beater",
+                "composite_score": 0.91,
+                "audio_score": 0.85,
+                "tags": ["hype", "gaming"],
+                "words": [
+                    {"word": "Let's", "start": 0.1, "end": 0.5},
+                    {"word": "go!", "start": 0.55, "end": 1.1},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    music_dir = tmp_path / "assets_music"
+    _make_music_audio_file(music_dir / "track_high.mp3", duration_s=0.9, freq=220)
+    _make_music_audio_file(music_dir / "track_low.wav", duration_s=0.9, freq=330)
+
+    pool = [
+        MusicTrackConfig(id="m1", title="High Beat", filename="track_high.mp3", mood="hype", energy="high", enabled=True),
+        MusicTrackConfig(id="m2", title="Low Beat", filename="track_low.wav", mood="chill", energy="low", enabled=True),
+        MusicTrackConfig(id="m3", title="Mid Beat", filename="track_high.mp3", mood="gaming", energy="medium", enabled=True),
+        MusicTrackConfig(id="m4", title="Epic Beat", filename="track_low.wav", mood="cinematic", energy="medium", enabled=True),
+    ]
+
+    # 1. Manual volume mode with shorter MP3 looped + faded + mixed
+    manual_editor = EditorConfig(
+        output_dir=tmp_path / "out_manual",
+        target_width=540,
+        target_height=960,
+        fps=24,
+        video_preset="ultrafast",
+        facecam=FacecamConfig(enabled=False),
+        subtitles=SubtitlesConfig(enabled=False, fonts_dir=tmp_path / "fonts"),
+        branding=BrandingConfig(enabled=True, end_card_enabled=True, end_card_seconds=0.6),
+        music=MusicConfig(
+            enabled=True,
+            source="local",
+            local_music_dir=music_dir,
+            selection_mode="auto_pool",
+            pool_strategy="energy_match",
+            volume_mode="manual",
+            manual_volume=0.25,
+            voice_volume=1.0,
+            fade_in_seconds=0.3,
+            fade_out_seconds=0.4,
+            loop_if_shorter=True,
+            tracks=pool,
+            history_file=tmp_path / "music_history.json",
+        ),
+    )
+    res_manual = edit_clip(
+        clip_path=raw_mp4,
+        editor_cfg=manual_editor,
+        metadata_path=raw_meta,
+        face_detector=_NoFaceDetector(),
+        allow_font_download=False,
+    )
+    assert res_manual.output_path.is_file()
+    w, h, dur, has_audio = probe_video_info(res_manual.output_path)
+    assert (w, h) == (540, 960)
+    assert dur >= 2.2
+    assert has_audio is True
+    assert res_manual.music_track is not None
+    assert res_manual.music_track["id"] == "m1"
+    assert res_manual.music_track["origin"] == "local"
+    assert res_manual.music_volume_mode == "manual"
+    sidecar_manual = json.loads(res_manual.metadata_path.read_text(encoding="utf-8"))
+    assert sidecar_manual["music_track"]["id"] == "m1"
+    assert sidecar_manual["music_volume_mode"] == "manual"
+
+    # 2. Auto ducking mode (with source audio + on a video-only clip with no source audio)
+    auto_editor = replace(
+        manual_editor,
+        output_dir=tmp_path / "out_auto",
+        music=replace(
+            manual_editor.music,
+            selection_mode="fixed",
+            fixed_track_id="m2",
+            volume_mode="auto",
+        ),
+    )
+    res_auto = edit_clip(
+        clip_path=raw_mp4,
+        editor_cfg=auto_editor,
+        metadata_path=raw_meta,
+        face_detector=_NoFaceDetector(),
+        allow_font_download=False,
+    )
+    assert res_auto.output_path.is_file()
+    assert probe_video_info(res_auto.output_path)[3] is True
+    assert res_auto.music_track is not None and res_auto.music_track["id"] == "m2"
+    assert res_auto.music_volume_mode == "auto"
+
+    silent_mp4 = _make_silent_video_only_mp4(tmp_path / "silent_only.mp4", duration_s=1.4)
+    res_silent_auto = edit_clip(
+        clip_path=silent_mp4,
+        editor_cfg=replace(auto_editor, output_dir=tmp_path / "out_silent_auto"),
+        face_detector=_NoFaceDetector(),
+        allow_font_download=False,
+    )
+    assert res_silent_auto.output_path.is_file()
+    assert probe_video_info(res_silent_auto.output_path)[3] is True
+    assert res_silent_auto.music_volume_mode == "auto"
+
+    # 3. Graceful skip when music enabled but file missing locally
+    missing_editor = replace(
+        manual_editor,
+        output_dir=tmp_path / "out_missing",
+        music=replace(
+            manual_editor.music,
+            local_music_dir=tmp_path / "empty_music_dir",
+        ),
+    )
+    res_missing = edit_clip(
+        clip_path=raw_mp4,
+        editor_cfg=missing_editor,
+        metadata_path=raw_meta,
+        face_detector=_NoFaceDetector(),
+        allow_font_download=False,
+    )
+    assert res_missing.output_path.is_file()
+    assert probe_video_info(res_missing.output_path)[3] is True
+    assert res_missing.music_track is None
+    assert res_missing.music_volume_mode is None
+
+    # 4. CLI overrides (--music-mode, --music-volume-mode, --music-volume)
+    cli_cfg_path = tmp_path / "cli_config.json"
+    cli_cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "editor": {
+                    "output_dir": str(tmp_path / "cli_cclips"),
+                    "target_width": 540,
+                    "target_height": 960,
+                    "fps": 24,
+                    "video_preset": "ultrafast",
+                    "facecam": {"enabled": False},
+                    "subtitles": {"enabled": False},
+                    "branding": {"enabled": False, "end_card_enabled": False},
+                    "music": {
+                        "enabled": False,
+                        "source": "local",
+                        "local_music_dir": str(music_dir),
+                        "fixed_track_id": "m2",
+                        "tracks": [
+                            {"id": "m1", "title": "High", "filename": "track_high.mp3", "mood": "hype", "energy": "high", "enabled": True},
+                            {"id": "m2", "title": "Low", "filename": "track_low.wav", "mood": "chill", "energy": "low", "enabled": True},
+                        ],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    exit_code = cli_main(
+        [
+            "--config",
+            str(cli_cfg_path),
+            "edit-clip",
+            str(raw_mp4),
+            "--metadata",
+            str(raw_meta),
+            "--music-mode",
+            "fixed",
+            "--music-volume-mode",
+            "manual",
+            "--music-volume",
+            "0.35",
+        ]
+    )
+    assert exit_code == 0
+    cli_meta = json.loads((tmp_path / "cli_cclips" / "music_clip_01_edited.json").read_text(encoding="utf-8"))
+    assert cli_meta["music_track"]["id"] == "m2"
+    assert cli_meta["music_volume_mode"] == "manual"

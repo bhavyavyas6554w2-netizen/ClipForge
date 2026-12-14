@@ -57,13 +57,127 @@ export type WatermarkPosition =
 
 export type SocialPlatform = 'youtube' | 'instagram' | 'facebook';
 
+export type SourcePlatform = 'youtube' | 'kick' | 'twitch' | 'custom';
+
 export type YouTubePrivacyStatus = 'public' | 'unlisted' | 'private';
+
+export type MusicSource = 'local' | 'drive' | 'local_or_drive';
+export type MusicSelectionMode = 'auto_pool' | 'fixed';
+export type MusicPoolStrategy = 'energy_match' | 'round_robin' | 'random_no_repeat';
+export type MusicVolumeMode = 'auto' | 'manual';
+export type MusicMood = 'hype' | 'gaming' | 'chill' | 'suspense' | 'cinematic' | 'comedy';
+export type MusicEnergy = 'high' | 'medium' | 'low';
+
+export interface MusicTrackConfig {
+  id: string;
+  title: string;
+  filename: string;
+  mood: MusicMood;
+  energy: MusicEnergy;
+  enabled: boolean;
+  source_note: string;
+}
+
+export interface MusicConfig {
+  enabled: boolean;
+  source: MusicSource;
+  local_music_dir: string;
+  drive_music_folder_name: string;
+  selection_mode: MusicSelectionMode;
+  pool_strategy: MusicPoolStrategy;
+  fixed_track_id: string;
+  volume_mode: MusicVolumeMode;
+  manual_volume: number;
+  auto_duck_level_db: number;
+  auto_normal_level_db: number;
+  voice_volume: number;
+  fade_in_seconds: number;
+  fade_out_seconds: number;
+  loop_if_shorter: boolean;
+  tracks: MusicTrackConfig[];
+}
+
+export type CampaignMarketplace = 'whop' | 'vyro' | 'other';
+
+export type CampaignSubmissionStatus = 'ready_to_submit' | 'submitted';
+
+export interface CampaignDiscoveryFilters {
+  min_cpm_usd: number;
+  min_remaining_budget_usd: number;
+  allowed_platforms: string[];
+  open_only: boolean;
+}
+
+export interface CampaignBrief {
+  id: string;
+  name: string;
+  marketplace: CampaignMarketplace;
+  cpm_usd: number;
+  budget_remaining_usd: number;
+  source_urls: string[];
+  brief_text: string;
+  required_hashtags: string[];
+  required_caption_prefix: string;
+  min_seconds: number;
+  max_seconds: number;
+  banned_keywords: string[];
+  watermark_text: string;
+  allowed_platforms: string[];
+  submission_page_url: string;
+  enabled: boolean;
+}
+
+export interface CampaignsConfig {
+  enabled: boolean;
+  discovery_feed_url: string;
+  discovery_api_key_env_var: string;
+  filters: CampaignDiscoveryFilters;
+  min_compliance_score: number;
+  active_campaigns: CampaignBrief[];
+}
+
+export interface DiscoveredCampaignItem {
+  id: string;
+  title: string;
+  marketplace: CampaignMarketplace;
+  cpm_usd: number;
+  budget_remaining_usd: number;
+  platforms: string[];
+  open_only: boolean;
+  brief_text: string;
+  campaign_url: string;
+  opportunity_score: number;
+  source_urls?: string[];
+  required_hashtags?: string[];
+  required_caption_prefix?: string;
+  min_seconds?: number;
+  max_seconds?: number;
+  banned_keywords?: string[];
+  watermark_text?: string;
+}
+
+export interface CampaignSubmissionRecord {
+  submission_id: string;
+  clip_id: string;
+  campaign_id: string;
+  campaign_name: string;
+  marketplace: CampaignMarketplace;
+  platform: string;
+  published_url: string;
+  remote_id?: string | null;
+  submission_page_url: string;
+  status: CampaignSubmissionStatus;
+  compliance_score?: number | null;
+  created_at: string;
+}
 
 export interface ChannelConfig {
   name: string;
   channel_id: string;
   handle: string | null;
   enabled: boolean;
+  platform?: SourcePlatform;
+  source_url?: string | null;
 }
 
 export interface ScannerConfig {
@@ -167,6 +281,7 @@ export interface EditorConfig {
   facecam: FacecamConfig;
   subtitles: SubtitlesConfig;
   branding: BrandingConfig;
+  music: MusicConfig;
 }
 
 export interface ScheduleConfig {
@@ -187,6 +302,46 @@ export interface UploaderConfig {
   request_timeout_seconds: number;
 }
 
+export interface CustomPlatformUploadConfig {
+  enabled: boolean;
+  endpoint_url: string;
+  method: 'POST' | 'PUT';
+  auth_type: 'bearer' | 'header' | 'none';
+  auth_header_name: string;
+  api_key_env_var: string;
+  payload_mode: 'multipart_file' | 'json_video_url';
+  file_field_name: string;
+  extra_headers: Record<string, string>;
+  extra_fields: Record<string, string>;
+}
+
+export interface CustomPlatformMetricsMap {
+  views_path: string;
+  likes_path: string;
+  comments_path: string;
+  shares_path: string;
+  followers_path: string;
+}
+
+export interface CustomPlatformAnalyticsConfig {
+  enabled: boolean;
+  endpoint_url: string;
+  method: 'GET' | 'POST';
+  auth_type: 'bearer' | 'header' | 'none';
+  auth_header_name: string;
+  api_key_env_var: string;
+  metrics_map: CustomPlatformMetricsMap;
+}
+
+export interface CustomPlatformConfig {
+  id: string;
+  name: string;
+  enabled: boolean;
+  accent_color?: string;
+  upload: CustomPlatformUploadConfig;
+  analytics: CustomPlatformAnalyticsConfig;
+}
+
 export interface ClipForgeConfig {
   brand_name: string;
   channels: ChannelConfig[];
@@ -197,6 +352,8 @@ export interface ClipForgeConfig {
   editor: EditorConfig;
   schedule: ScheduleConfig;
   uploader: UploaderConfig;
+  custom_platforms: CustomPlatformConfig[];
+  campaigns: CampaignsConfig;
 }
 
 export type StudioSectionId =
@@ -204,7 +361,9 @@ export type StudioSectionId =
   | 'channels'
   | 'facecam'
   | 'subtitles'
+  | 'music'
   | 'branding'
   | 'schedule'
+  | 'campaigns'
   | 'pipeline'
   | 'json';

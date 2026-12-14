@@ -5,6 +5,7 @@ import {
   Database,
   Download,
   Layers,
+  Plug,
   RefreshCw,
   RotateCcw,
   Terminal,
@@ -26,6 +27,7 @@ import type {
 import type { ClipForgeConfig } from '../../types/config';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { ClipDetailModal } from './ClipDetailModal';
+import { CustomPlatformAnalyticsView } from './CustomPlatformAnalyticsView';
 import { FacebookAnalyticsView } from './FacebookAnalyticsView';
 import { InstagramAnalyticsView } from './InstagramAnalyticsView';
 import { TotalAnalyticsView } from './TotalAnalyticsView';
@@ -194,6 +196,18 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                   icon: <FacebookBrandIcon className="h-3.5 w-3.5 text-blue-400" />,
                   badge: formatCompactNumber(activeSnapshot.facebook.kpis.views.value),
                 },
+                ...(activeSnapshot.custom_platforms ?? []).map((cp) => ({
+                  value: cp.id,
+                  label: cp.name,
+                  testId: `analytics-tab-${cp.id}`,
+                  icon: (
+                    <Plug
+                      className="h-3.5 w-3.5"
+                      style={{ color: cp.accent_color || '#38bdf8' }}
+                    />
+                  ),
+                  badge: formatCompactNumber(cp.kpis.views.value),
+                })),
               ]}
             />
           </div>
@@ -326,6 +340,17 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                 </span>
               );
             })}
+            {(activeSnapshot.custom_platforms ?? []).map((cp) => (
+              <span key={cp.id} className="inline-flex items-center gap-1 text-muted-foreground">
+                <CheckCircle2
+                  className={`h-3 w-3 ${cp.connected ? 'text-emerald-400' : 'text-slate-500'}`}
+                />
+                <span>{cp.name}:</span>
+                <span className="font-mono text-slate-300">
+                  {cp.connected ? 'Live' : 'Demo'}
+                </span>
+              </span>
+            ))}
           </div>
 
           <span className="font-mono text-[10px] text-muted-foreground">
@@ -388,6 +413,12 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       {platformTab === 'facebook' && (
         <FacebookAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
       )}
+      {(() => {
+        const activeCustom = (activeSnapshot.custom_platforms ?? []).find(
+          (cp) => cp.id === platformTab,
+        );
+        return activeCustom ? <CustomPlatformAnalyticsView platform={activeCustom} /> : null;
+      })()}
 
       {/* Cross-Platform Clip Detail Inspector Modal */}
       <ClipDetailModal clip={selectedClip} onClose={() => setSelectedClip(null)} />

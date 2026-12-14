@@ -3,25 +3,57 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
 
+from clipforge.campaigns.models import (
+    CampaignBrief,
+    CampaignDiscoveryFilters,
+    CampaignsConfig,
+    normalize_platform_list,
+)
+
+logger = logging.getLogger(__name__)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_CONFIG_PATH = PROJECT_ROOT / "config.json"
+
+SUPPORTED_SOURCE_PLATFORMS = ("youtube", "kick", "twitch", "custom")
+SUPPORTED_MUSIC_SOURCES = ("local", "drive", "local_or_drive")
+SUPPORTED_MUSIC_SELECTION_MODES = ("auto_pool", "fixed")
+SUPPORTED_MUSIC_POOL_STRATEGIES = ("energy_match", "round_robin", "random_no_repeat")
+SUPPORTED_MUSIC_VOLUME_MODES = ("auto", "manual")
+SUPPORTED_MUSIC_MOODS = ("hype", "gaming", "chill", "suspense", "cinematic", "comedy")
+SUPPORTED_MUSIC_ENERGIES = ("high", "medium", "low")
+_ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def is_valid_env_var_name(value: str) -> bool:
+    """Return True if value is a clean environment variable identifier (never a raw token)."""
+    cleaned = value.strip()
+    if not cleaned or len(cleaned) > 64:
+        return False
+    if any(cleaned.startswith(prefix) for prefix in ("sk-", "ghp_", "gho_", "eyJ", "ya29.", "AIza")):
+        return False
+    return bool(_ENV_VAR_NAME_RE.match(cleaned))
 
 
 @dataclass(frozen=True)
 class ChannelConfig:
-    """Configuration for a single monitored YouTube channel."""
+    """Configuration for a single monitored source channel (YouTube, Kick, Twitch, or custom URL)."""
 
     name: str
-    channel_id: str
+    channel_id: str = ""
     handle: str | None = None
     enabled: bool = True
+    platform: str = "youtube"
+    source_url: str | None = None
 
 
 @dataclass(frozen=True)
@@ -117,9 +149,11 @@ class DriveConfig:
     aclips_folder_id: str | None = None
     cclips_folder_id: str | None = None
     pclips_folder_id: str | None = None
+    music_folder_id: str | None = None
     aclips_folder_name: str = "Aclips"
     cclips_folder_name: str = "Cclips"
     pclips_folder_name: str = "Pclips"
+    music_folder_name: str = "Music"
     top_k: int = 6
 
 
@@ -174,6 +208,90 @@ class BrandingConfig:
 
 
 @dataclass(frozen=True)
+class MusicTrackConfig:
+    """Single background music track entry in the 4-6 track pool."""
+
+    id: str
+    title: str
+    filename: str
+    mood: str = "hype"
+    energy: str = "medium"
+    enabled: bool = True
+    source_note: str = "YouTube Studio Audio Library"
+
+
+def default_music_tracks() -> list[MusicTrackConfig]:
+    """Return the default 6 YouTube Studio Audio Library preset slots."""
+    return [
+        MusicTrackConfig(
+            id="track_01",
+            title="Turbo Arena Rush",
+            filename="turbo_arena_rush.mp3",
+            mood="hype",
+            energy="high",
+        ),
+        MusicTrackConfig(
+            id="track_02",
+            title="Neon Pixel Drift",
+            filename="neon_pixel_drift.mp3",
+            mood="gaming",
+            energy="high",
+        ),
+        MusicTrackConfig(
+            id="track_03",
+            title="Lo-Fi Late Night",
+            filename="lofi_late_night.mp3",
+            mood="chill",
+            energy="low",
+        ),
+        MusicTrackConfig(
+            id="track_04",
+            title="Shadow Clutch Tension",
+            filename="shadow_clutch_tension.mp3",
+            mood="suspense",
+            energy="medium",
+        ),
+        MusicTrackConfig(
+            id="track_05",
+            title="Epic Horizon Rise",
+            filename="epic_horizon_rise.mp3",
+            mood="cinematic",
+            energy="medium",
+        ),
+        MusicTrackConfig(
+            id="track_06",
+            title="Quirky Arcade Bounce",
+            filename="quirky_arcade_bounce.mp3",
+            mood="comedy",
+            energy="medium",
+        ),
+    ]
+
+
+@dataclass(frozen=True)
+class MusicConfig:
+    """Configuration for background music pooling, Drive/local lookup, and mixing."""
+
+    enabled: bool = False
+    source: str = "local_or_drive"
+    local_music_dir: Path = PROJECT_ROOT / "assets" / "music"
+    drive_music_folder_name: str = "Music"
+    selection_mode: str = "auto_pool"
+    pool_strategy: str = "energy_match"
+    fixed_track_id: str = ""
+    volume_mode: str = "auto"
+    manual_volume: float = 0.18
+    auto_duck_level_db: float = -24.0
+    auto_normal_level_db: float = -15.0
+    voice_volume: float = 1.0
+    fade_in_seconds: float = 0.8
+    fade_out_seconds: float = 1.2
+    loop_if_shorter: bool = True
+    tracks: list[MusicTrackConfig] = field(default_factory=default_music_tracks)
+    history_file: Path | None = None
+
+
+@dataclass(frozen=True)
 class EditorConfig:
     """Configuration for Phase 3 editing pipeline and Stage 2 output."""
 
@@ -187,6 +305,7 @@ class EditorConfig:
     facecam: FacecamConfig = field(default_factory=FacecamConfig)
     subtitles: SubtitlesConfig = field(default_factory=SubtitlesConfig)
     branding: BrandingConfig = field(default_factory=BrandingConfig)
+    music: MusicConfig = field(default_factory=MusicConfig)
 
 
 @dataclass(frozen=True)
@@ -243,6 +362,58 @@ class GmailAlertConfig:
 
 
 @dataclass(frozen=True)
+class CustomPlatformUploadConfig:
+    """Upload API configuration for a user-defined custom destination platform."""
+
+    enabled: bool = True
+    endpoint_url: str = ""
+    method: str = "POST"
+    auth_type: str = "bearer"
+    auth_header_name: str = "Authorization"
+    api_key_env_var: str = ""
+    payload_mode: str = "multipart_file"
+    file_field_name: str = "video"
+    extra_headers: dict[str, str] = field(default_factory=dict)
+    extra_fields: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class CustomPlatformMetricsMap:
+    """Dot-notation JSON response paths for custom platform analytics."""
+
+    views_path: str = "views"
+    likes_path: str = "likes"
+    comments_path: str = "comments"
+    shares_path: str = "shares"
+    followers_path: str = "followers"
+
+
+@dataclass(frozen=True)
+class CustomPlatformAnalyticsConfig:
+    """Analytics API configuration for a user-defined custom destination platform."""
+
+    enabled: bool = False
+    endpoint_url: str = ""
+    method: str = "GET"
+    auth_type: str = "bearer"
+    auth_header_name: str = "Authorization"
+    api_key_env_var: str = ""
+    metrics_map: CustomPlatformMetricsMap = field(default_factory=CustomPlatformMetricsMap)
+
+
+@dataclass(frozen=True)
+class CustomPlatformConfig:
+    """Extensible plug-and-play custom destination platform (upload + analytics)."""
+
+    id: str
+    name: str
+    enabled: bool = True
+    accent_color: str = "#38BDF8"
+    upload: CustomPlatformUploadConfig = field(default_factory=CustomPlatformUploadConfig)
+    analytics: CustomPlatformAnalyticsConfig = field(default_factory=CustomPlatformAnalyticsConfig)
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Top-level application configuration."""
 
@@ -257,18 +428,38 @@ class AppConfig:
     schedule: ScheduleConfig | None = None
     uploader: UploaderConfig | None = None
     gmail_alert: GmailAlertConfig | None = None
+    custom_platforms: list[CustomPlatformConfig] = field(default_factory=list)
+    campaigns: CampaignsConfig = field(default_factory=CampaignsConfig)
     raw: dict[str, Any] = field(default_factory=dict)
 
     def get_channel(self, identifier: str) -> ChannelConfig | None:
-        """Find a channel by channel_id, handle, or case-insensitive name."""
+        """Find a channel by channel_id, handle, source_url, or case-insensitive name."""
         needle = identifier.strip().lower()
         for ch in self.channels:
-            if ch.channel_id.lower() == needle:
+            if ch.channel_id and ch.channel_id.lower() == needle:
                 return ch
             if ch.name.lower() == needle:
                 return ch
             if ch.handle and ch.handle.lower().lstrip("@") == needle.lstrip("@"):
                 return ch
+            if ch.source_url and ch.source_url.lower() == needle:
+                return ch
+        return None
+
+    def get_custom_platform(self, identifier: str) -> CustomPlatformConfig | None:
+        """Find a custom platform by id or case-insensitive name."""
+        needle = identifier.strip().lower()
+        for cp in self.custom_platforms:
+            if cp.id.lower() == needle or cp.name.lower() == needle:
+                return cp
+        return None
+
+    def get_campaign(self, identifier: str) -> CampaignBrief | None:
+        """Find an active campaign brief by id or case-insensitive name."""
+        needle = identifier.strip().lower()
+        for camp in self.campaigns.active_campaigns:
+            if camp.id.lower() == needle or camp.name.strip().lower() == needle:
+                return camp
         return None
 
 
@@ -298,15 +489,21 @@ def load_config(
     with cfg_path.open("r", encoding="utf-8") as fh:
         data: dict[str, Any] = json.load(fh)
 
-    channels = [
-        ChannelConfig(
-            name=ch["name"],
-            channel_id=ch["channel_id"],
-            handle=ch.get("handle"),
-            enabled=bool(ch.get("enabled", True)),
+    channels: list[ChannelConfig] = []
+    for ch in data.get("channels", []):
+        raw_plat = str(ch.get("platform") or "youtube").strip().lower()
+        plat = raw_plat if raw_plat in SUPPORTED_SOURCE_PLATFORMS else "custom"
+        raw_url = ch.get("source_url")
+        channels.append(
+            ChannelConfig(
+                name=str(ch.get("name") or ""),
+                channel_id=str(ch.get("channel_id") or ""),
+                handle=ch.get("handle"),
+                enabled=bool(ch.get("enabled", True)),
+                platform=plat,
+                source_url=str(raw_url).strip() if raw_url else None,
+            )
         )
-        for ch in data.get("channels", [])
-    ]
 
     scanner_raw = data.get("scanner", {})
     scanner = ScannerConfig(
@@ -372,25 +569,33 @@ def load_config(
         timeout_seconds=moments.freellm_timeout_seconds,
     )
 
+    editor_raw = data.get("editor", {})
+    facecam_raw = editor_raw.get("facecam", {})
+    subtitles_raw = editor_raw.get("subtitles", {})
+    branding_raw = editor_raw.get("branding", {})
+    music_raw = editor_raw.get("music", {}) or {}
+
     drive_raw = data.get("drive", {})
     creds_env = os.getenv("GOOGLE_DRIVE_CREDENTIALS_FILE", "").strip() or "credentials.json"
     token_env = os.getenv("GOOGLE_TOKEN_FILE", "").strip() or "token.json"
+    drive_music_name = str(
+        drive_raw.get("music_folder_name")
+        or music_raw.get("drive_music_folder_name")
+        or "Music"
+    ).strip() or "Music"
     drive = DriveConfig(
         credentials_file=_resolve_path(creds_env, base_dir),
         token_file=_resolve_path(token_env, base_dir),
         aclips_folder_id=os.getenv("DRIVE_ACLIPS_FOLDER_ID", "").strip() or None,
         cclips_folder_id=os.getenv("DRIVE_CCLIPS_FOLDER_ID", "").strip() or None,
         pclips_folder_id=os.getenv("DRIVE_PCLIPS_FOLDER_ID", "").strip() or None,
+        music_folder_id=os.getenv("DRIVE_MUSIC_FOLDER_ID", "").strip() or None,
         aclips_folder_name=str(drive_raw.get("aclips_folder_name", "Aclips")),
         cclips_folder_name=str(drive_raw.get("cclips_folder_name", "Cclips")),
         pclips_folder_name=str(drive_raw.get("pclips_folder_name", "Pclips")),
+        music_folder_name=drive_music_name,
         top_k=int(drive_raw.get("top_k", 6)),
     )
-
-    editor_raw = data.get("editor", {})
-    facecam_raw = editor_raw.get("facecam", {})
-    subtitles_raw = editor_raw.get("subtitles", {})
-    branding_raw = editor_raw.get("branding", {})
 
     raw_model_path = str(facecam_raw.get("model_path", "")).strip()
     facecam = FacecamConfig(
@@ -437,6 +642,77 @@ def load_config(
         end_card_subtitle=str(branding_raw.get("end_card_subtitle", "Subscribe & Follow")),
     )
 
+    music_source = str(music_raw.get("source") or "local_or_drive").strip().lower()
+    if music_source not in SUPPORTED_MUSIC_SOURCES:
+        music_source = "local_or_drive"
+    music_sel_mode = str(music_raw.get("selection_mode") or "auto_pool").strip().lower()
+    if music_sel_mode not in SUPPORTED_MUSIC_SELECTION_MODES:
+        music_sel_mode = "auto_pool"
+    music_strategy = str(music_raw.get("pool_strategy") or "energy_match").strip().lower()
+    if music_strategy not in SUPPORTED_MUSIC_POOL_STRATEGIES:
+        music_strategy = "energy_match"
+    music_vol_mode = str(music_raw.get("volume_mode") or "auto").strip().lower()
+    if music_vol_mode not in SUPPORTED_MUSIC_VOLUME_MODES:
+        music_vol_mode = "auto"
+
+    if "tracks" in music_raw and isinstance(music_raw["tracks"], list):
+        music_tracks: list[MusicTrackConfig] = []
+        for idx, tr in enumerate(music_raw["tracks"]):
+            if not isinstance(tr, dict):
+                continue
+            tr_id = str(tr.get("id") or f"track_{idx + 1:02d}").strip()
+            tr_mood = str(tr.get("mood") or "hype").strip().lower()
+            if tr_mood not in SUPPORTED_MUSIC_MOODS:
+                tr_mood = "hype"
+            tr_energy = str(tr.get("energy") or "medium").strip().lower()
+            if tr_energy not in SUPPORTED_MUSIC_ENERGIES:
+                tr_energy = "medium"
+            music_tracks.append(
+                MusicTrackConfig(
+                    id=tr_id,
+                    title=str(tr.get("title") or tr_id).strip(),
+                    filename=str(tr.get("filename") or "").strip(),
+                    mood=tr_mood,
+                    energy=tr_energy,
+                    enabled=bool(tr.get("enabled", True)),
+                    source_note=str(
+                        tr.get("source_note") or "YouTube Studio Audio Library"
+                    ).strip(),
+                )
+            )
+    else:
+        music_tracks = default_music_tracks()
+
+    raw_manual_vol = float(music_raw.get("manual_volume", 0.18))
+    raw_voice_vol = float(music_raw.get("voice_volume", 1.0))
+    raw_normal_db = float(music_raw.get("auto_normal_level_db", -15.0))
+    raw_duck_db = float(music_raw.get("auto_duck_level_db", -24.0))
+    raw_music_hist = str(music_raw.get("history_file") or "temp/music_history.json").strip()
+    music = MusicConfig(
+        enabled=bool(music_raw.get("enabled", False)),
+        source=music_source,
+        local_music_dir=_resolve_path(
+            str(music_raw.get("local_music_dir") or "assets/music"), base_dir
+        ),
+        drive_music_folder_name=str(
+            music_raw.get("drive_music_folder_name") or drive.music_folder_name or "Music"
+        ).strip()
+        or "Music",
+        selection_mode=music_sel_mode,
+        pool_strategy=music_strategy,
+        fixed_track_id=str(music_raw.get("fixed_track_id") or "").strip(),
+        volume_mode=music_vol_mode,
+        manual_volume=max(0.0, min(1.0, raw_manual_vol)),
+        auto_duck_level_db=max(-48.0, min(0.0, raw_duck_db)),
+        auto_normal_level_db=max(-40.0, min(0.0, raw_normal_db)),
+        voice_volume=max(0.0, min(1.5, raw_voice_vol)),
+        fade_in_seconds=max(0.0, float(music_raw.get("fade_in_seconds", 0.8))),
+        fade_out_seconds=max(0.0, float(music_raw.get("fade_out_seconds", 1.2))),
+        loop_if_shorter=bool(music_raw.get("loop_if_shorter", True)),
+        tracks=music_tracks,
+        history_file=_resolve_path(raw_music_hist, base_dir),
+    )
+
     editor = EditorConfig(
         output_dir=_resolve_path(str(editor_raw.get("output_dir", "temp/cclips")), base_dir),
         target_width=int(editor_raw.get("target_width", 1080)),
@@ -448,6 +724,7 @@ def load_config(
         facecam=facecam,
         subtitles=subtitles,
         branding=branding,
+        music=music,
     )
 
     schedule_raw = data.get("schedule", {})
@@ -493,6 +770,144 @@ def load_config(
         smtp_port=int(os.getenv("GMAIL_SMTP_PORT", "465").strip() or "465"),
     )
 
+    custom_platforms: list[CustomPlatformConfig] = []
+    for idx, cp_raw in enumerate(data.get("custom_platforms") or []):
+        if not isinstance(cp_raw, dict):
+            continue
+        cp_id = str(cp_raw.get("id") or f"custom_{idx + 1}").strip().lower()
+        cp_name = str(cp_raw.get("name") or cp_id).strip()
+        up_raw = cp_raw.get("upload") or {}
+        an_raw = cp_raw.get("analytics") or {}
+        mmap_raw = an_raw.get("metrics_map") or {}
+
+        up_env = str(up_raw.get("api_key_env_var") or "").strip()
+        if up_env and not is_valid_env_var_name(up_env):
+            logger.warning(
+                "Custom platform '%s' upload.api_key_env_var does not look like an env var name; "
+                "never place raw secrets in config.json.",
+                cp_id,
+            )
+        an_env = str(an_raw.get("api_key_env_var") or "").strip()
+        if an_env and not is_valid_env_var_name(an_env):
+            logger.warning(
+                "Custom platform '%s' analytics.api_key_env_var does not look like an env var name; "
+                "never place raw secrets in config.json.",
+                cp_id,
+            )
+
+        up_method = str(up_raw.get("method") or "POST").strip().upper()
+        if up_method not in {"POST", "PUT"}:
+            up_method = "POST"
+        up_auth = str(up_raw.get("auth_type") or "bearer").strip().lower()
+        if up_auth not in {"bearer", "header", "none"}:
+            up_auth = "bearer"
+        up_payload = str(up_raw.get("payload_mode") or "multipart_file").strip().lower()
+        if up_payload not in {"multipart_file", "json_video_url"}:
+            up_payload = "multipart_file"
+
+        an_method = str(an_raw.get("method") or "GET").strip().upper()
+        if an_method not in {"GET", "POST"}:
+            an_method = "GET"
+        an_auth = str(an_raw.get("auth_type") or "bearer").strip().lower()
+        if an_auth not in {"bearer", "header", "none"}:
+            an_auth = "bearer"
+
+        raw_extra_headers = up_raw.get("extra_headers")
+        extra_headers = (
+            {str(k): str(v) for k, v in raw_extra_headers.items()}
+            if isinstance(raw_extra_headers, dict)
+            else {}
+        )
+        raw_extra_fields = up_raw.get("extra_fields")
+        extra_fields = dict(raw_extra_fields) if isinstance(raw_extra_fields, dict) else {}
+
+        custom_platforms.append(
+            CustomPlatformConfig(
+                id=cp_id,
+                name=cp_name,
+                enabled=bool(cp_raw.get("enabled", True)),
+                accent_color=str(cp_raw.get("accent_color") or "#38BDF8").strip() or "#38BDF8",
+                upload=CustomPlatformUploadConfig(
+                    enabled=bool(up_raw.get("enabled", True)),
+                    endpoint_url=str(up_raw.get("endpoint_url") or "").strip(),
+                    method=up_method,
+                    auth_type=up_auth,
+                    auth_header_name=str(up_raw.get("auth_header_name") or "Authorization").strip() or "Authorization",
+                    api_key_env_var=up_env,
+                    payload_mode=up_payload,
+                    file_field_name=str(up_raw.get("file_field_name") or "video").strip() or "video",
+                    extra_headers=extra_headers,
+                    extra_fields=extra_fields,
+                ),
+                analytics=CustomPlatformAnalyticsConfig(
+                    enabled=bool(an_raw.get("enabled", False)),
+                    endpoint_url=str(an_raw.get("endpoint_url") or "").strip(),
+                    method=an_method,
+                    auth_type=an_auth,
+                    auth_header_name=str(an_raw.get("auth_header_name") or "Authorization").strip() or "Authorization",
+                    api_key_env_var=an_env,
+                    metrics_map=CustomPlatformMetricsMap(
+                        views_path=str(mmap_raw.get("views_path") or "views").strip() or "views",
+                        likes_path=str(mmap_raw.get("likes_path") or "likes").strip() or "likes",
+                        comments_path=str(mmap_raw.get("comments_path") or "comments").strip() or "comments",
+                        shares_path=str(mmap_raw.get("shares_path") or "shares").strip() or "shares",
+                        followers_path=str(mmap_raw.get("followers_path") or "followers").strip() or "followers",
+                    ),
+                ),
+            )
+        )
+
+    campaigns_raw = data.get("campaigns") or {}
+    if not isinstance(campaigns_raw, dict):
+        campaigns_raw = {}
+    disc_env_var = str(
+        campaigns_raw.get("discovery_api_key_env_var") or "CAMPAIGN_DISCOVERY_API_KEY"
+    ).strip() or "CAMPAIGN_DISCOVERY_API_KEY"
+    if disc_env_var and not is_valid_env_var_name(disc_env_var):
+        logger.warning(
+            "campaigns.discovery_api_key_env_var does not look like an env var name; "
+            "never place raw API keys in config.json."
+        )
+
+    filters_raw = campaigns_raw.get("filters") or {}
+    if not isinstance(filters_raw, dict):
+        filters_raw = {}
+    raw_allowed_plats = filters_raw.get("allowed_platforms")
+    allowed_plats = (
+        normalize_platform_list(raw_allowed_plats)
+        if raw_allowed_plats is not None
+        else ("youtube", "instagram")
+    )
+    campaign_filters = CampaignDiscoveryFilters(
+        min_cpm_usd=max(0.0, float(filters_raw.get("min_cpm_usd", 1.0) or 0.0)),
+        min_remaining_budget_usd=max(
+            0.0, float(filters_raw.get("min_remaining_budget_usd", 500.0) or 0.0)
+        ),
+        allowed_platforms=allowed_plats,
+        open_only=bool(filters_raw.get("open_only", True)),
+    )
+
+    raw_min_score = campaigns_raw.get("min_compliance_score", 70)
+    min_compliance_score = max(0, min(100, int(70 if raw_min_score is None else raw_min_score)))
+
+    active_campaigns: list[CampaignBrief] = []
+    for idx, camp_raw in enumerate(campaigns_raw.get("active_campaigns") or []):
+        if isinstance(camp_raw, dict):
+            active_campaigns.append(CampaignBrief.from_dict(camp_raw, index=idx))
+
+    campaigns = CampaignsConfig(
+        enabled=bool(campaigns_raw.get("enabled", False)),
+        discovery_feed_url=str(campaigns_raw.get("discovery_feed_url") or "").strip(),
+        discovery_api_key_env_var=disc_env_var,
+        filters=campaign_filters,
+        min_compliance_score=min_compliance_score,
+        active_campaigns=active_campaigns,
+        submissions_file=_resolve_path(
+            str(campaigns_raw.get("submissions_file") or "temp/campaign_submissions.json"),
+            base_dir,
+        ),
+    )
+
     return AppConfig(
         brand_name=brand_name,
         channels=channels,
@@ -505,5 +920,7 @@ def load_config(
         schedule=schedule,
         uploader=uploader,
         gmail_alert=gmail_alert,
+        custom_platforms=custom_platforms,
+        campaigns=campaigns,
         raw=data,
     )

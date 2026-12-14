@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import requests
 import yt_dlp
@@ -53,6 +54,7 @@ class ScannedVideo:
     is_short: bool = False
     has_english_audio_track: bool = False
     language: str | None = None
+    platform: str = "youtube"
 
 
 @dataclass(frozen=True)
@@ -273,6 +275,61 @@ def _extract_ytdlp_metadata(
         return ydl.sanitize_info(info) if info else {}
 
 
+def _extract_ytdlp_flat_entries(
+    url: str,
+    max_entries: int = 15,
+    cookies_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    """List recent channel/VOD entries via yt-dlp without downloading."""
+    ydl_opts: dict[str, Any] = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": "in_playlist",
+        "playlistend": max(1, int(max_entries)),
+        "logger": _YdlSilentLogger(),
+    }
+    if cookies_file is not None and cookies_file.is_file():
+        ydl_opts["cookiefile"] = str(cookies_file)
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+        sanitized = ydl.sanitize_info(info) if info else {}
+    entries = sanitized.get("entries") if isinstance(sanitized, dict) else None
+    if not isinstance(entries, list):
+        return [sanitized] if isinstance(sanitized, dict) and sanitized.get("id") else []
+    return [e for e in entries[:max_entries] if isinstance(e, dict)]
+
+
+def _resolve_kick_slug(channel: ChannelConfig) -> str:
+    if channel.source_url:
+        parsed = urlparse(channel.source_url.strip())
+        parts = [p for p in parsed.path.split("/") if p]
+        if parts:
+            return parts[0]
+    if channel.channel_id.strip():
+        return channel.channel_id.strip().lstrip("@")
+    if channel.handle and channel.handle.strip():
+        return channel.handle.strip().lstrip("@")
+    return channel.name.strip().lower().replace(" ", "")
+
+
+def _resolve_source_url(channel: ChannelConfig) -> str:
+    if channel.source_url and channel.source_url.strip():
+        return channel.source_url.strip()
+    plat = (channel.platform or "youtube").strip().lower()
+    slug = (
+        channel.channel_id.strip()
+        or (channel.handle or "").strip().lstrip("@")
+        or channel.name.strip()
+    )
+    if plat == "kick":
+        return f"https://kick.com/{_resolve_kick_slug(channel)}/videos"
+    if plat == "twitch":
+        return f"https://www.twitch.tv/{slug}/videos?filter=archives&sort=time"
+    return slug
+
+
 def _resolve_effective_timestamp(
     info: dict[str, Any],
     entry: RssEntry,
@@ -299,20 +356,312 @@ def _resolve_effective_timestamp(
     return entry.published_at
 
 
+def _build_scanned_video_from_info(
+    channel: ChannelConfig,
+    scanner_config: ScannerConfig,
+    info: dict[str, Any],
+    fallback_id: str,
+    fallback_title: str,
+    fallback_url: str,
+    fallback_published_at: datetime,
+    cutoff: datetime,
+    current_time: datetime,
+) -> ScannedVideo | None:
+    live_status = str(info.get("live_status") or "not_live")
+    if live_status in {"is_live", "is_upcoming", "post_live"}:
+        logger.info(
+            "Skipping %s (%s) — live_status='%s' (not yet a completed VOD).",
+            fallback_id,
+            fallback_title,
+            live_status,
+        )
+        return None
+
+    dummy_entry = RssEntry(
+        video_id=str(info.get("id") or fallback_id),
+        title=str(info.get("title") or fallback_title),
+        url=str(info.get("webpage_url") or fallback_url),
+        published_at=fallback_published_at,
+        updated_at=fallback_published_at,
+    )
+    effective_at = _resolve_effective_timestamp(info, dummy_entry)
+    if effective_at < cutoff or effective_at > current_time + timedelta(minutes=5):
+        return None
+
+    is_short = "/shorts/" in dummy_entry.url.lower() or (info.get("media_type") == "short")
+    if is_short and not scanner_config.include_shorts:
+        logger.info("Skipping Short %s (%s) per config.", dummy_entry.video_id, dummy_entry.title)
+        return None
+
+    lang_decision = evaluate_video_language(info, scanner_config)
+    if not lang_decision.allowed:
+        if lang_decision.language is not None:
+            logger.info(
+                "Skipping non-English video %s (%s) (lang=%s, no English audio track).",
+                dummy_entry.video_id,
+                dummy_entry.title,
+                lang_decision.language,
+            )
+        else:
+            logger.info(
+                "Skipping video %s (%s) (%s).",
+                dummy_entry.video_id,
+                dummy_entry.title,
+                lang_decision.skip_reason,
+            )
+        return None
+
+    if (
+        lang_decision.has_english_audio_track
+        and lang_decision.language
+        and not _is_english_language(lang_decision.language)
+    ):
+        logger.info(
+            "Keeping video %s (%s) with English AI-dubbed audio track (source lang=%s).",
+            dummy_entry.video_id,
+            dummy_entry.title,
+            lang_decision.language,
+        )
+
+    duration = info.get("duration")
+    return ScannedVideo(
+        channel_name=channel.name,
+        channel_id=channel.channel_id or _resolve_kick_slug(channel),
+        video_id=dummy_entry.video_id,
+        title=dummy_entry.title,
+        url=dummy_entry.url,
+        live_status=live_status,
+        was_live=bool(info.get("was_live", live_status == "was_live")),
+        duration_seconds=float(duration) if duration is not None else None,
+        published_at=fallback_published_at,
+        effective_at=effective_at,
+        is_short=is_short,
+        has_english_audio_track=lang_decision.has_english_audio_track,
+        language=lang_decision.language,
+        platform=(channel.platform or "youtube").lower(),
+    )
+
+
+def _scan_ytdlp_channel_source(
+    channel: ChannelConfig,
+    source_url: str,
+    scanner_config: ScannerConfig,
+    cookies_file: Path | None,
+    current_time: datetime,
+    cutoff: datetime,
+) -> list[ScannedVideo]:
+    flat_entries = _extract_ytdlp_flat_entries(
+        source_url,
+        max_entries=scanner_config.max_rss_entries,
+        cookies_file=cookies_file,
+    )
+    prefilter_cutoff = cutoff - timedelta(hours=48)
+    results: list[ScannedVideo] = []
+
+    for idx, entry in enumerate(flat_entries):
+        entry_url = str(entry.get("webpage_url") or entry.get("url") or "").strip()
+        if not entry_url:
+            continue
+        vid_id = str(entry.get("id") or f"{channel.name}_{idx}")
+        vid_title = str(entry.get("title") or vid_id)
+        flat_ts = entry.get("timestamp") or entry.get("release_timestamp")
+        if flat_ts is not None:
+            flat_dt = datetime.fromtimestamp(float(flat_ts), tz=timezone.utc)
+            if flat_dt < prefilter_cutoff:
+                continue
+            fallback_pub = flat_dt
+        else:
+            fallback_pub = current_time
+
+        try:
+            info = _extract_ytdlp_metadata(entry_url, cookies_file=cookies_file)
+        except Exception as exc:
+            logger.warning(
+                "Skipping video %s (%s) on '%s' due to metadata error: %s",
+                vid_id,
+                vid_title,
+                channel.name,
+                exc,
+            )
+            continue
+
+        if not info:
+            continue
+
+        scanned = _build_scanned_video_from_info(
+            channel=channel,
+            scanner_config=scanner_config,
+            info=info,
+            fallback_id=vid_id,
+            fallback_title=vid_title,
+            fallback_url=entry_url,
+            fallback_published_at=fallback_pub,
+            cutoff=cutoff,
+            current_time=current_time,
+        )
+        if scanned is not None:
+            results.append(scanned)
+
+    return results
+
+
+def _scan_kick_channel(
+    channel: ChannelConfig,
+    scanner_config: ScannerConfig,
+    cookies_file: Path | None,
+    current_time: datetime,
+    cutoff: datetime,
+) -> list[ScannedVideo]:
+    slug = _resolve_kick_slug(channel)
+    api_url = f"https://kick.com/api/v2/channels/{slug}/videos"
+    try:
+        resp = requests.get(
+            api_url,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+            timeout=scanner_config.request_timeout_seconds,
+        )
+        if resp.status_code == 200:
+            payload = resp.json()
+            items = payload if isinstance(payload, list) else (payload.get("data") or [])
+            if isinstance(items, list):
+                results: list[ScannedVideo] = []
+                for item in items[: scanner_config.max_rss_entries]:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("is_live") is True:
+                        continue
+                    raw_uuid = str(
+                        (item.get("video") or {}).get("uuid")
+                        if isinstance(item.get("video"), dict)
+                        else ""
+                    ).strip()
+                    vid_id = str(item.get("id") or raw_uuid or item.get("slug") or "").strip()
+                    if not vid_id:
+                        continue
+                    title = str(item.get("session_title") or item.get("title") or vid_id).strip()
+                    raw_dt = (
+                        _parse_iso_datetime(item.get("created_at"))
+                        or _parse_iso_datetime(item.get("updated_at"))
+                        or _parse_iso_datetime(item.get("start_time"))
+                    )
+                    if raw_dt is None:
+                        continue
+                    if raw_dt < cutoff or raw_dt > current_time + timedelta(minutes=5):
+                        continue
+
+                    raw_dur = item.get("duration")
+                    dur_secs: float | None = None
+                    if raw_dur is not None:
+                        dur_val = float(raw_dur)
+                        dur_secs = dur_val / 1000.0 if dur_val > 86400 else dur_val
+
+                    vod_url = str(
+                        item.get("url")
+                        or (f"https://kick.com/{slug}/videos/{raw_uuid or vid_id}")
+                    ).strip()
+
+                    lang_info = {
+                        "language": item.get("language"),
+                        "formats": item.get("formats") or [],
+                    }
+                    lang_decision = evaluate_video_language(lang_info, scanner_config)
+                    if not lang_decision.allowed:
+                        logger.info(
+                            "Skipping Kick video %s (%s) (%s).",
+                            vid_id,
+                            title,
+                            lang_decision.skip_reason or f"lang={lang_decision.language}",
+                        )
+                        continue
+
+                    results.append(
+                        ScannedVideo(
+                            channel_name=channel.name,
+                            channel_id=channel.channel_id or slug,
+                            video_id=vid_id,
+                            title=title,
+                            url=vod_url,
+                            live_status="was_live",
+                            was_live=True,
+                            duration_seconds=dur_secs,
+                            published_at=raw_dt,
+                            effective_at=raw_dt,
+                            is_short=False,
+                            has_english_audio_track=lang_decision.has_english_audio_track,
+                            language=lang_decision.language,
+                            platform="kick",
+                        )
+                    )
+                return results
+    except Exception as exc:
+        logger.info(
+            "Kick v2 API unavailable for '%s' (%s); falling back to yt-dlp extractor.",
+            slug,
+            exc,
+        )
+
+    return _scan_ytdlp_channel_source(
+        channel=channel,
+        source_url=_resolve_source_url(channel),
+        scanner_config=scanner_config,
+        cookies_file=cookies_file,
+        current_time=current_time,
+        cutoff=cutoff,
+    )
+
+
 def scan_channel(
     channel: ChannelConfig,
     scanner_config: ScannerConfig,
     cookies_file: Path | None = None,
     now: datetime | None = None,
 ) -> list[ScannedVideo]:
-    """Scan a single channel for new uploads or ended livestreams in the lookback window."""
+    """Scan a single channel (YouTube RSS, Kick, Twitch, or custom yt-dlp URL) within lookback."""
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     cutoff = current_time - timedelta(hours=scanner_config.lookback_hours)
+    platform = (channel.platform or "youtube").strip().lower()
+
+    logger.info("Scanning %s channel '%s' (%s)...", platform, channel.name, channel.channel_id or channel.source_url or "")
+
+    if platform == "kick":
+        results = _scan_kick_channel(
+            channel=channel,
+            scanner_config=scanner_config,
+            cookies_file=cookies_file,
+            current_time=current_time,
+            cutoff=cutoff,
+        )
+        logger.info(
+            "Channel '%s' (kick): found %d eligible video(s) in last %dh.",
+            channel.name,
+            len(results),
+            scanner_config.lookback_hours,
+        )
+        return results
+
+    if platform in {"twitch", "custom"}:
+        results = _scan_ytdlp_channel_source(
+            channel=channel,
+            source_url=_resolve_source_url(channel),
+            scanner_config=scanner_config,
+            cookies_file=cookies_file,
+            current_time=current_time,
+            cutoff=cutoff,
+        )
+        logger.info(
+            "Channel '%s' (%s): found %d eligible video(s) in last %dh.",
+            channel.name,
+            platform,
+            len(results),
+            scanner_config.lookback_hours,
+        )
+        return results
+
+    # Default YouTube path: zero-quota Atom RSS + yt-dlp metadata checks
     # Allow up to 48h earlier for RSS published_at so long streams starting before cutoff are checked,
     # without wasting yt-dlp calls on weeks-old videos whose RSS <updated> bumped on metadata edits.
     rss_prefilter_cutoff = cutoff - timedelta(hours=48)
 
-    logger.info("Scanning channel '%s' (%s)...", channel.name, channel.channel_id)
     entries = fetch_channel_rss(
         channel_id=channel.channel_id,
         timeout_seconds=scanner_config.request_timeout_seconds,
@@ -342,75 +691,19 @@ def scan_channel(
         if not info:
             continue
 
-        live_status = str(info.get("live_status") or "not_live")
-        if live_status in {"is_live", "is_upcoming", "post_live"}:
-            logger.info(
-                "Skipping %s (%s) — live_status='%s' (not yet a completed VOD).",
-                entry.video_id,
-                entry.title,
-                live_status,
-            )
-            continue
-
-        effective_at = _resolve_effective_timestamp(info, entry)
-        if effective_at < cutoff or effective_at > current_time + timedelta(minutes=5):
-            continue
-
-        is_short = "/shorts/" in entry.url.lower() or (
-            info.get("media_type") == "short"
+        scanned = _build_scanned_video_from_info(
+            channel=channel,
+            scanner_config=scanner_config,
+            info=info,
+            fallback_id=entry.video_id,
+            fallback_title=entry.title,
+            fallback_url=entry.url,
+            fallback_published_at=entry.published_at,
+            cutoff=cutoff,
+            current_time=current_time,
         )
-        if is_short and not scanner_config.include_shorts:
-            logger.info("Skipping Short %s (%s) per config.", entry.video_id, entry.title)
-            continue
-
-        lang_decision = evaluate_video_language(info, scanner_config)
-        if not lang_decision.allowed:
-            if lang_decision.language is not None:
-                logger.info(
-                    "Skipping non-English video %s (%s) (lang=%s, no English audio track).",
-                    entry.video_id,
-                    entry.title,
-                    lang_decision.language,
-                )
-            else:
-                logger.info(
-                    "Skipping video %s (%s) (%s).",
-                    entry.video_id,
-                    entry.title,
-                    lang_decision.skip_reason,
-                )
-            continue
-
-        if (
-            lang_decision.has_english_audio_track
-            and lang_decision.language
-            and not _is_english_language(lang_decision.language)
-        ):
-            logger.info(
-                "Keeping video %s (%s) with English AI-dubbed audio track (source lang=%s).",
-                entry.video_id,
-                entry.title,
-                lang_decision.language,
-            )
-
-        duration = info.get("duration")
-        results.append(
-            ScannedVideo(
-                channel_name=channel.name,
-                channel_id=channel.channel_id,
-                video_id=entry.video_id,
-                title=str(info.get("title") or entry.title),
-                url=str(info.get("webpage_url") or entry.url),
-                live_status=live_status,
-                was_live=bool(info.get("was_live", live_status == "was_live")),
-                duration_seconds=float(duration) if duration is not None else None,
-                published_at=entry.published_at,
-                effective_at=effective_at,
-                is_short=is_short,
-                has_english_audio_track=lang_decision.has_english_audio_track,
-                language=lang_decision.language,
-            )
-        )
+        if scanned is not None:
+            results.append(scanned)
 
     logger.info(
         "Channel '%s': found %d eligible video(s) in last %dh.",

@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Sequence
 
-from clipforge.config import UploaderConfig
+from clipforge.config import CustomPlatformConfig, UploaderConfig
+from clipforge.uploader.custom_api import upload_to_custom_platform
 from clipforge.uploader.facebook import upload_to_facebook_reels
 from clipforge.uploader.instagram import upload_to_instagram_reels
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
@@ -14,17 +15,26 @@ from clipforge.uploader.youtube import upload_to_youtube_shorts
 SUPPORTED_PLATFORMS = ("youtube", "instagram", "facebook")
 
 
-def normalize_platforms(platforms: Sequence[str] | None) -> tuple[str, ...]:
-    """Validate and deduplicate target upload platform names."""
+def normalize_platforms(
+    platforms: Sequence[str] | None,
+    custom_platforms: Sequence[CustomPlatformConfig] | None = None,
+) -> tuple[str, ...]:
+    """Validate and deduplicate target upload platform names (built-in + enabled custom)."""
+    custom_by_id = {cp.id.lower(): cp for cp in (custom_platforms or ())}
     if not platforms:
-        return SUPPORTED_PLATFORMS
+        enabled_custom = tuple(
+            cp.id.lower()
+            for cp in (custom_platforms or ())
+            if cp.enabled and cp.upload.enabled and cp.id.lower() not in SUPPORTED_PLATFORMS
+        )
+        return SUPPORTED_PLATFORMS + enabled_custom
+
     out: list[str] = []
     for raw in platforms:
         key = str(raw).strip().lower()
-        if key not in SUPPORTED_PLATFORMS:
-            raise ValueError(
-                f"Unsupported upload platform '{raw}'. Expected one of: {', '.join(SUPPORTED_PLATFORMS)}"
-            )
+        if key not in SUPPORTED_PLATFORMS and key not in custom_by_id:
+            valid = ", ".join(list(SUPPORTED_PLATFORMS) + sorted(custom_by_id.keys()))
+            raise ValueError(f"Unsupported upload platform '{raw}'. Expected one of: {valid}")
         if key not in out:
             out.append(key)
     return tuple(out)
@@ -39,9 +49,11 @@ def upload_to_platforms(
     youtube_service: Any | None = None,
     http_session: Any | None = None,
     allow_interactive_oauth: bool = False,
+    custom_platforms: Sequence[CustomPlatformConfig] | None = None,
 ) -> list[PlatformUploadResult]:
-    """Upload one edited clip sequentially to all requested social platforms."""
-    targets = normalize_platforms(platforms)
+    """Upload one edited clip sequentially to built-in and enabled custom platforms."""
+    custom_by_id = {cp.id.lower(): cp for cp in (custom_platforms or ())}
+    targets = normalize_platforms(platforms, custom_platforms=custom_platforms)
     results: list[PlatformUploadResult] = []
 
     for platform in targets:
@@ -62,11 +74,20 @@ def upload_to_platforms(
                 session=http_session,
                 dry_run=dry_run,
             )
-        else:
+        elif platform == "facebook":
             res = upload_to_facebook_reels(
                 video_path=video_path,
                 metadata=metadata,
                 uploader_cfg=uploader_cfg,
+                session=http_session,
+                dry_run=dry_run,
+            )
+        else:
+            res = upload_to_custom_platform(
+                video_path=video_path,
+                metadata=metadata,
+                platform_cfg=custom_by_id[platform],
+                request_timeout_seconds=uploader_cfg.request_timeout_seconds,
                 session=http_session,
                 dry_run=dry_run,
             )

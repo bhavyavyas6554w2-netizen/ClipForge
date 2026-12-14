@@ -10,8 +10,17 @@ from dataclasses import asdict, replace
 from pathlib import Path
 
 from clipforge.analytics import collect_analytics_snapshot, serve_analytics_api
+from clipforge.campaigns import (
+    CampaignDiscoveryFilters,
+    append_campaign_submission,
+    discover_campaigns_report,
+    evaluate_clip_compliance,
+    load_campaign_submissions,
+    resolve_campaign_for_clip,
+    update_submission_status,
+)
 from clipforge.config import DEFAULT_CONFIG_PATH, load_config
-from clipforge.editor import edit_clip
+from clipforge.editor import edit_clip, probe_video_info
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
@@ -102,19 +111,33 @@ def main(argv: list[str] | None = None) -> int:
     moments_parser.add_argument("--min-score", type=float, default=None, help="Override min composite score")
     moments_parser.add_argument("--whisper-model", type=str, default=None, help="Override Whisper model")
     moments_parser.add_argument(
+        "--campaign",
+        type=str,
+        default=None,
+        help="Optional active campaign ID or name for brief-aware scoring and duration bounds",
+    )
+    moments_parser.add_argument(
         "--upload-drive",
         action="store_true",
         help="Upload extracted clips and metadata JSON to Drive Aclips/",
     )
 
-    subparsers.add_parser("drive-init", help="Ensure Aclips/, Cclips/, Pclips/ exist on Google Drive")
+    drive_init_parser = subparsers.add_parser(
+        "drive-init",
+        help="Ensure Aclips/, Cclips/, Pclips/ (and optional Music/) exist on Google Drive",
+    )
+    drive_init_parser.add_argument(
+        "--include-music",
+        action="store_true",
+        help="Also ensure the Music/ folder exists on Drive",
+    )
 
     drive_list_parser = subparsers.add_parser("drive-list", help="List files in a Drive stage folder")
     drive_list_parser.add_argument(
         "--folder",
         type=str,
         default="Aclips",
-        help="Stage folder (Aclips, Cclips, Pclips) or folder ID",
+        help="Stage folder (Aclips, Cclips, Pclips, Music) or folder ID",
     )
 
     select_parser = subparsers.add_parser(
@@ -144,7 +167,26 @@ def main(argv: list[str] | None = None) -> int:
     edit_parser.add_argument("--font", type=str, default=None, help="Override subtitle font preset")
     edit_parser.add_argument("--animation", type=str, default=None, help="Override subtitle animation")
     edit_parser.add_argument("--filter", dest="sub_filter", type=str, default=None, help="Override subtitle visual filter")
+    edit_parser.add_argument("--campaign", type=str, default=None, help="Optional active campaign ID or name")
     edit_parser.add_argument("--no-end-card", action="store_true", help="Disable ClipForge end card")
+    edit_parser.add_argument(
+        "--music-mode",
+        choices=["off", "auto_pool", "fixed"],
+        default=None,
+        help="Override background music mode (off, auto_pool, fixed)",
+    )
+    edit_parser.add_argument(
+        "--music-volume-mode",
+        choices=["auto", "manual"],
+        default=None,
+        help="Override background music volume mode (auto ducking vs manual level)",
+    )
+    edit_parser.add_argument(
+        "--music-volume",
+        type=float,
+        default=None,
+        help="Override manual background music volume (0.0 to 1.0)",
+    )
     edit_parser.add_argument("--upload-drive", action="store_true", help="Upload edited clip & JSON to Drive Cclips/")
 
     # Phase 4 commands
@@ -158,9 +200,17 @@ def main(argv: list[str] | None = None) -> int:
         "--platforms",
         nargs="+",
         default=None,
-        help="Target platforms (default: config schedule.platforms)",
+        help="Target platforms (default: config schedule.platforms + enabled custom_platforms)",
+    )
+    upload_parser.add_argument(
+        "--platform",
+        dest="single_platform",
+        type=str,
+        default=None,
+        help="Single target platform (e.g. youtube, instagram, facebook, or custom platform id)",
     )
     upload_parser.add_argument("--video-url", type=str, default=None, help="Public video URL for Instagram Reels")
+    upload_parser.add_argument("--campaign", type=str, default=None, help="Optional active campaign ID or name")
     upload_parser.add_argument("--dry-run", action="store_true", help="Validate and simulate uploads without API calls")
 
     plan_parser = subparsers.add_parser(
@@ -240,6 +290,46 @@ def main(argv: list[str] | None = None) -> int:
     )
     analytics_serve_parser.add_argument("--host", type=str, default="127.0.0.1")
     analytics_serve_parser.add_argument("--port", type=int, default=8765)
+
+    # Campaign Mode commands
+    camp_discover_parser = subparsers.add_parser(
+        "campaigns-discover",
+        help="Discover, filter, and rank Whop/Vyro pay-per-view clipping campaigns",
+    )
+    camp_discover_parser.add_argument(
+        "--feed",
+        type=str,
+        default=None,
+        help="Optional JSON feed URL or local JSON file path overriding discovery_feed_url",
+    )
+    camp_discover_parser.add_argument("--min-cpm", type=float, default=None, help="Override min CPM USD")
+    camp_discover_parser.add_argument("--min-budget", type=float, default=None, help="Override min remaining budget USD")
+    camp_discover_parser.add_argument(
+        "--platform",
+        action="append",
+        dest="platforms",
+        default=None,
+        help="Allowed platform filter (repeatable)",
+    )
+    camp_discover_parser.add_argument(
+        "--include-closed",
+        action="store_true",
+        help="Include closed or paused campaigns",
+    )
+    camp_discover_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Return sample Whop/Vyro fixtures when no discovery feed URL is configured",
+    )
+    camp_discover_parser.add_argument("--json", action="store_true", help="Output JSON")
+
+    camp_sub_parser = subparsers.add_parser(
+        "campaign-submissions",
+        help="List or update manual submission status in temp/campaign_submissions.json",
+    )
+    camp_sub_parser.add_argument("--mark-submitted", type=str, default=None, help="Submission ID to mark submitted")
+    camp_sub_parser.add_argument("--mark-ready", type=str, default=None, help="Submission ID to mark ready_to_submit")
+    camp_sub_parser.add_argument("--json", action="store_true", help="Output JSON")
 
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
@@ -358,6 +448,17 @@ def main(argv: list[str] | None = None) -> int:
         matched_ch = cfg.get_channel(args.channel)
         ch_name = matched_ch.name if matched_ch else args.channel
         ch_id = matched_ch.channel_id if matched_ch else args.channel.lower()
+        linked_campaign = (
+            cfg.get_campaign(args.campaign)
+            if args.campaign
+            else resolve_campaign_for_clip(
+                cfg.campaigns,
+                sidecar={"channel_id": ch_id, "video_id": args.video_id or ""},
+            )
+        )
+        if args.campaign and linked_campaign is None:
+            print(f"Campaign not found in config.json: {args.campaign}", file=sys.stderr)
+            return 1
 
         drive_client = GoogleDriveClient.from_config(cfg.drive) if args.upload_drive else None
         clips = extract_best_moments(
@@ -369,6 +470,7 @@ def main(argv: list[str] | None = None) -> int:
             video_id=args.video_id,
             video_title=args.video_title,
             drive_client=drive_client,
+            campaign=linked_campaign,
         )
 
         drive_uploads = []
@@ -408,7 +510,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "drive-init":
         assert cfg.drive is not None
         drive = GoogleDriveClient.from_config(cfg.drive)
-        folders = drive.ensure_stage_folders()
+        include_music = bool(args.include_music or (cfg.editor and cfg.editor.music.enabled))
+        folders = drive.ensure_stage_folders(include_music=include_music)
         print(json.dumps(folders, indent=2))
         return 0
 
@@ -470,10 +573,39 @@ def main(argv: list[str] | None = None) -> int:
         if args.no_end_card:
             editor_cfg = replace(editor_cfg, branding=replace(editor_cfg.branding, end_card_enabled=False))
 
+        music_cfg = editor_cfg.music
+        if args.music_mode == "off":
+            music_cfg = replace(music_cfg, enabled=False)
+        elif args.music_mode in {"auto_pool", "fixed"}:
+            music_cfg = replace(music_cfg, enabled=True, selection_mode=args.music_mode)
+        if args.music_volume_mode is not None:
+            music_cfg = replace(music_cfg, volume_mode=args.music_volume_mode)
+        if args.music_volume is not None:
+            if not (0.0 <= args.music_volume <= 1.0):
+                parser.error("--music-volume must be between 0.0 and 1.0")
+            music_cfg = replace(music_cfg, manual_volume=float(args.music_volume))
+        editor_cfg = replace(editor_cfg, music=music_cfg)
+
+        linked_campaign = cfg.get_campaign(args.campaign) if args.campaign else None
+        if args.campaign and linked_campaign is None:
+            print(f"Campaign not found in config.json: {args.campaign}", file=sys.stderr)
+            return 1
+
         drive_client = None
         if args.upload_drive:
             assert cfg.drive is not None
             drive_client = GoogleDriveClient.from_config(cfg.drive)
+        elif (
+            editor_cfg.music.enabled
+            and editor_cfg.music.source in {"drive", "local_or_drive"}
+            and cfg.drive is not None
+        ):
+            try:
+                drive_client = GoogleDriveClient.from_config(
+                    cfg.drive, allow_interactive_oauth=False
+                )
+            except Exception:
+                drive_client = None
 
         edited = edit_clip(
             clip_path=args.clip_path,
@@ -481,6 +613,7 @@ def main(argv: list[str] | None = None) -> int:
             metadata_path=args.metadata,
             drive_client=drive_client,
             upload_to_drive=args.upload_drive,
+            campaign=linked_campaign,
         )
         print(
             json.dumps(
@@ -497,6 +630,8 @@ def main(argv: list[str] | None = None) -> int:
                     "subtitle_filter": edited.subtitle_filter,
                     "word_count": edited.word_count,
                     "end_card_applied": edited.end_card_applied,
+                    "music_track": edited.music_track,
+                    "music_volume_mode": edited.music_volume_mode,
                     "drive_video_file_id": edited.drive_video_file_id,
                 },
                 indent=2,
@@ -507,13 +642,91 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "upload-clip":
         assert cfg.uploader is not None and cfg.schedule is not None
+        sidecar_data: dict = {}
+        sidecar_candidate = args.metadata or args.clip_path.with_suffix(".json")
+        if sidecar_candidate.is_file():
+            try:
+                loaded_sc = json.loads(sidecar_candidate.read_text(encoding="utf-8"))
+                if isinstance(loaded_sc, dict):
+                    sidecar_data = loaded_sc
+            except Exception:
+                sidecar_data = {}
+
+        linked_campaign = resolve_campaign_for_clip(
+            cfg.campaigns,
+            sidecar=sidecar_data,
+            explicit_campaign=args.campaign,
+        )
+        if args.campaign and linked_campaign is None:
+            print(f"Campaign not found in config.json: {args.campaign}", file=sys.stderr)
+            return 1
+
         meta = build_upload_metadata(
             video_path=args.clip_path,
+            sidecar=sidecar_data or None,
             metadata_path=args.metadata,
             brand_name=cfg.brand_name,
             video_url=args.video_url,
+            campaign=linked_campaign,
         )
-        target_platforms = args.platforms or cfg.schedule.platforms
+        if args.single_platform:
+            target_platforms = [args.single_platform]
+        elif args.platforms:
+            target_platforms = args.platforms
+        else:
+            target_platforms = list(cfg.schedule.platforms) + [
+                cp.id for cp in cfg.custom_platforms if cp.enabled and cp.upload.enabled
+            ]
+            if linked_campaign is not None and linked_campaign.allowed_platforms:
+                allowed = {p.lower() for p in linked_campaign.allowed_platforms}
+                filtered = [p for p in target_platforms if p.lower() in allowed]
+                if filtered:
+                    target_platforms = filtered
+
+        compliance_score: int | None = None
+        if linked_campaign is not None:
+            dur_val = sidecar_data.get("duration_seconds")
+            if dur_val in (None, "") and args.clip_path.is_file():
+                try:
+                    _, _, probed_dur, _ = probe_video_info(args.clip_path)
+                    dur_val = probed_dur if probed_dur > 0 else None
+                except Exception:
+                    dur_val = None
+            judge_meta: dict = {
+                "clip_id": meta.clip_id,
+                "title": meta.title,
+                "description": meta.description,
+                "tags": list(meta.tags),
+                "platforms": list(target_platforms),
+            }
+            if dur_val not in (None, ""):
+                judge_meta["duration_seconds"] = float(dur_val)
+            transcript = str(sidecar_data.get("transcript") or sidecar_data.get("hook_title") or "")
+            judgment = evaluate_clip_compliance(
+                clip_metadata=judge_meta,
+                transcript=transcript,
+                campaign=linked_campaign,
+                freellm_cfg=cfg.freellm,
+                min_compliance_score=cfg.campaigns.min_compliance_score,
+                target_platforms=target_platforms,
+            )
+            compliance_score = int(judgment["score"])
+            if not judgment["passed"]:
+                print(
+                    json.dumps(
+                        {
+                            "blocked": True,
+                            "clip_id": meta.clip_id,
+                            "campaign_id": linked_campaign.id,
+                            "campaign_name": linked_campaign.name,
+                            "compliance": judgment,
+                        },
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                )
+                return 1
+
         results = upload_to_platforms(
             video_path=args.clip_path,
             metadata=meta,
@@ -521,7 +734,21 @@ def main(argv: list[str] | None = None) -> int:
             platforms=target_platforms,
             dry_run=args.dry_run,
             allow_interactive_oauth=True,
+            custom_platforms=cfg.custom_platforms,
         )
+        if linked_campaign is not None and not args.dry_run:
+            for res in results:
+                if res.success and res.remote_url:
+                    append_campaign_submission(
+                        submissions_file=cfg.campaigns.submissions_file,
+                        clip_id=meta.clip_id,
+                        campaign=linked_campaign,
+                        platform=res.platform,
+                        published_url=res.remote_url,
+                        remote_id=res.remote_id,
+                        compliance_score=compliance_score,
+                        status="ready_to_submit",
+                    )
         print(json.dumps([r.to_dict() for r in results], indent=2, ensure_ascii=False))
         return 0 if all(r.success for r in results) else 1
 
@@ -625,6 +852,77 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "analytics-serve":
         serve_analytics_api(config_path=args.config, host=args.host, port=args.port)
+        return 0
+
+    if args.command == "campaigns-discover":
+        base_filters = cfg.campaigns.filters
+        eff_filters = CampaignDiscoveryFilters(
+            min_cpm_usd=args.min_cpm if args.min_cpm is not None else base_filters.min_cpm_usd,
+            min_remaining_budget_usd=(
+                args.min_budget
+                if args.min_budget is not None
+                else base_filters.min_remaining_budget_usd
+            ),
+            allowed_platforms=(
+                tuple(p.strip().lower() for p in args.platforms if p.strip())
+                if args.platforms
+                else base_filters.allowed_platforms
+            ),
+            open_only=False if args.include_closed else base_filters.open_only,
+        )
+        report = discover_campaigns_report(
+            campaigns_cfg=cfg.campaigns,
+            feed_override=args.feed,
+            filters_override=eff_filters,
+            dry_run=args.dry_run,
+        )
+        if args.json:
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+        else:
+            camps = report["campaigns"]
+            if not camps:
+                print("No matching campaigns found.")
+            for c in camps:
+                plats = ",".join(c["platforms"])
+                print(
+                    f"[{c['marketplace'].upper()}] {c['title']} | "
+                    f"score={c['opportunity_score']} | CPM=${c['cpm_usd']:.2f} | "
+                    f"budget=${c['budget_remaining_usd']:,.0f} | platforms={plats} | {c['campaign_url']}"
+                )
+        return 0
+
+    if args.command == "campaign-submissions":
+        if args.mark_submitted:
+            updated = update_submission_status(
+                cfg.campaigns.submissions_file,
+                submission_id=args.mark_submitted,
+                status="submitted",
+            )
+            if updated is None:
+                print(f"Submission ID not found: {args.mark_submitted}", file=sys.stderr)
+                return 1
+        elif args.mark_ready:
+            updated = update_submission_status(
+                cfg.campaigns.submissions_file,
+                submission_id=args.mark_ready,
+                status="ready_to_submit",
+            )
+            if updated is None:
+                print(f"Submission ID not found: {args.mark_ready}", file=sys.stderr)
+                return 1
+
+        records = load_campaign_submissions(cfg.campaigns.submissions_file)
+        if args.json:
+            print(json.dumps(records, indent=2, ensure_ascii=False))
+        else:
+            if not records:
+                print(f"No campaign submissions logged yet ({cfg.campaigns.submissions_file}).")
+            for rec in records:
+                print(
+                    f"[{rec['status']}] {rec['campaign_name']} ({rec['platform']}) | "
+                    f"clip={rec['clip_id']} | published={rec['published_url']} | "
+                    f"submit_at={rec['submission_page_url']}"
+                )
         return 0
 
     return 1
