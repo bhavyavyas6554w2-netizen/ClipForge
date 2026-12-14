@@ -59,7 +59,7 @@ const FACECAM_POSITION_SET = new Set<FacecamPosition>([
   'bottom_right',
 ]);
 
-const SUBTITLE_POSITION_SET = new Set<SubtitlePosition>(['top', 'center', 'bottom']);
+const SUBTITLE_POSITION_SET = new Set<SubtitlePosition>(['top', 'center', 'bottom', 'custom']);
 
 const ANIMATION_ALIASES: Record<string, SubtitleAnimation> = {
   karaoke_color_fill: 'karaoke_color_fill',
@@ -116,6 +116,7 @@ const WATERMARK_POSITIONS = new Set<WatermarkPosition>([
   'top_right',
   'bottom_left',
   'bottom_right',
+  'custom',
   'none',
 ]);
 
@@ -274,7 +275,7 @@ export function normalizeSubtitleFilter(raw: unknown): SubtitleFilter {
 export function normalizeWatermarkPosition(raw: unknown): WatermarkPosition {
   if (typeof raw === 'string') {
     const k = normalizeSlug(raw);
-    if (k === 'off' || k === 'disabled') return 'none';
+    if (k === 'off' || k === 'disabled' || k === 'hidden') return 'none';
     if (WATERMARK_POSITIONS.has(k as WatermarkPosition)) return k as WatermarkPosition;
   }
   return 'top_left';
@@ -713,6 +714,12 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         position: normalizeSubtitlePosition(
           subtitlesRaw.position ?? defaults.editor.subtitles.position,
         ),
+        ...(subtitlesRaw.x_percent != null
+          ? { x_percent: Math.min(100, Math.max(0, Math.round(asFloat(subtitlesRaw.x_percent, 50)))) }
+          : {}),
+        ...(subtitlesRaw.y_percent != null
+          ? { y_percent: Math.min(95, Math.max(5, Math.round(asFloat(subtitlesRaw.y_percent, 82)))) }
+          : {}),
         weight: normalizeSubtitleWeight(subtitlesRaw.weight ?? defaults.editor.subtitles.weight),
         animation: normalizeSubtitleAnimation(
           subtitlesRaw.animation ?? defaults.editor.subtitles.animation,
@@ -742,6 +749,22 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         watermark_position: normalizeWatermarkPosition(
           brandingRaw.watermark_position ?? defaults.editor.branding.watermark_position,
         ),
+        ...(brandingRaw.watermark_x_percent != null
+          ? {
+              watermark_x_percent: Math.min(
+                100,
+                Math.max(0, Math.round(asFloat(brandingRaw.watermark_x_percent, 14))),
+              ),
+            }
+          : {}),
+        ...(brandingRaw.watermark_y_percent != null
+          ? {
+              watermark_y_percent: Math.min(
+                100,
+                Math.max(0, Math.round(asFloat(brandingRaw.watermark_y_percent, 8))),
+              ),
+            }
+          : {}),
         watermark_opacity: Math.min(
           1.0,
           Math.max(
@@ -986,12 +1009,27 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     facecamOut.model_path = cfg.editor.facecam.model_path.trim();
   }
 
+  const subPos = normalizeSubtitlePosition(cfg.editor.subtitles.position);
   const subtitlesOut: Record<string, unknown> = {
     enabled: Boolean(cfg.editor.subtitles.enabled),
     font: normalizeSubtitleFont(cfg.editor.subtitles.font),
     available_fonts: [...AVAILABLE_FONT_NAMES],
     size: Math.max(24, Math.round(cfg.editor.subtitles.size)),
-    position: normalizeSubtitlePosition(cfg.editor.subtitles.position),
+    position: subPos,
+    ...(subPos === 'custom' ||
+    cfg.editor.subtitles.x_percent != null ||
+    cfg.editor.subtitles.y_percent != null
+      ? {
+          x_percent: Math.min(
+            100,
+            Math.max(0, Math.round(cfg.editor.subtitles.x_percent ?? 50)),
+          ),
+          y_percent: Math.min(
+            95,
+            Math.max(5, Math.round(cfg.editor.subtitles.y_percent ?? 82)),
+          ),
+        }
+      : {}),
     weight: normalizeSubtitleWeight(cfg.editor.subtitles.weight),
     animation: normalizeSubtitleAnimation(cfg.editor.subtitles.animation),
     filter: normalizeSubtitleFilter(cfg.editor.subtitles.filter),
@@ -1089,6 +1127,20 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         enabled: Boolean(cfg.editor.branding.enabled),
         brand_text: cfg.editor.branding.brand_text.trim() || cfg.brand_name.trim() || 'ClipForge',
         watermark_position: normalizeWatermarkPosition(cfg.editor.branding.watermark_position),
+        ...(normalizeWatermarkPosition(cfg.editor.branding.watermark_position) === 'custom' ||
+        cfg.editor.branding.watermark_x_percent != null ||
+        cfg.editor.branding.watermark_y_percent != null
+          ? {
+              watermark_x_percent: Math.min(
+                100,
+                Math.max(0, Math.round(cfg.editor.branding.watermark_x_percent ?? 14)),
+              ),
+              watermark_y_percent: Math.min(
+                100,
+                Math.max(0, Math.round(cfg.editor.branding.watermark_y_percent ?? 8)),
+              ),
+            }
+          : {}),
         watermark_opacity: Number(
           Math.min(1.0, Math.max(0.15, cfg.editor.branding.watermark_opacity)).toFixed(2),
         ),

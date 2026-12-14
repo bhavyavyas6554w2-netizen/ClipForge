@@ -15,7 +15,7 @@ export type FacecamPosition =
   | 'bottom_center'
   | 'bottom_right';
 
-export type SubtitlePosition = 'top' | 'center' | 'bottom';
+export type SubtitlePosition = 'top' | 'center' | 'bottom' | 'custom';
 
 export type SubtitleWeight = 'regular' | 'medium' | 'bold';
 
@@ -53,6 +53,7 @@ export type WatermarkPosition =
   | 'top_right'
   | 'bottom_left'
   | 'bottom_right'
+  | 'custom'
   | 'none';
 
 export type SocialPlatform = 'youtube' | 'instagram' | 'facebook';
@@ -250,6 +251,8 @@ export interface SubtitlesConfig {
   available_fonts: string[];
   size: number;
   position: SubtitlePosition;
+  x_percent?: number;
+  y_percent?: number;
   weight: SubtitleWeight;
   animation: SubtitleAnimation;
   filter: SubtitleFilter;
@@ -264,6 +267,8 @@ export interface BrandingConfig {
   enabled: boolean;
   brand_text: string;
   watermark_position: WatermarkPosition;
+  watermark_x_percent?: number;
+  watermark_y_percent?: number;
   watermark_opacity: number;
   end_card_enabled: boolean;
   end_card_seconds: number;

@@ -1,5 +1,11 @@
 import type { ClipForgeConfig } from '../../types/config';
-import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+import {
+  FieldLabel,
+  PanelHeader,
+  SliderField,
+  StudioCard,
+  ToggleSwitch,
+} from '../ui/StudioControls';
 
 interface PipelinePanelProps {
   config: ClipForgeConfig;
@@ -23,14 +29,19 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
 
   return (
     <div className="space-y-5">
-      {/* Best Moments & Whisper + FreeLLM */}
+      <PanelHeader
+        title="Pipeline"
+        description="librosa audio energy peaks, faster-whisper CPU transcription, FreeLLM scoring, yt-dlp chunker, and Google Drive staging."
+      />
+
+      {/* Card 1: Best-Moment Extraction & AI Scoring */}
       <StudioCard
         title="Best-Moment Extraction & AI Scoring"
-        description="librosa audio energy peaks + faster-whisper (CPU int8) + OpenAI-compatible FreeLLMAPI ranking."
+        description="Hybrid librosa energy curve + faster-whisper (CPU int8) + OpenAI-compatible FreeLLMAPI ranking."
         badge={`${moments.min_clip_seconds}s–${moments.max_clip_seconds}s`}
       >
         <div className="space-y-5">
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
             <SliderField
               id="moments-min-sec"
               label="Min Clip Length"
@@ -93,7 +104,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <FieldLabel htmlFor="moments-clips-dir">Stage 1 Clips Dir</FieldLabel>
               <input
@@ -101,7 +112,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                 type="text"
                 value={moments.clips_dir}
                 onChange={(e) => updateMoments({ clips_dir: e.target.value })}
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
             <div>
@@ -110,7 +121,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                 id="moments-whisper-model"
                 value={moments.whisper_model}
                 onChange={(e) => updateMoments({ whisper_model: e.target.value })}
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               >
                 {['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => (
                   <option key={m} value={m}>
@@ -126,7 +137,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                 type="text"
                 value={moments.freellm_model}
                 onChange={(e) => updateMoments({ freellm_model: e.target.value })}
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
             <div>
@@ -141,7 +152,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                     whisper_language: e.target.value.trim() === '' ? null : e.target.value.trim(),
                   })
                 }
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
             <div>
@@ -153,7 +164,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                 max={16}
                 value={moments.whisper_cpu_threads}
                 onChange={(e) => updateMoments({ whisper_cpu_threads: Number(e.target.value) })}
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
             <div>
@@ -167,12 +178,12 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                 onChange={(e) =>
                   updateMoments({ freellm_timeout_seconds: Number(e.target.value) })
                 }
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
           </div>
 
-          <div className="rounded-xl border border-border/70 bg-muted/25 px-4 py-3">
+          <div className="cf-recessed-surface rounded-2xl px-4 py-3">
             <ToggleSwitch
               id="moments-reencode"
               checked={moments.reencode_clips}
@@ -182,19 +193,19 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
             />
           </div>
 
-          <div className="space-y-3 rounded-xl border border-border/70 bg-muted/30 p-4">
+          <div className="cf-recessed-surface space-y-3 rounded-2xl p-4">
             <ToggleSwitch
               id="moments-deduplicate-clips"
               checked={moments.deduplicate_clips}
               onChange={(deduplicate_clips) => updateMoments({ deduplicate_clips })}
               label="Skip Already-Clipped Segments"
-              description="Re-scanned videos won't re-select previously clipped timestamps; unused segments from the same video can still be clipped."
+              description="Re-scanned videos won't re-select previously clipped timestamps while keeping unused segments eligible."
             />
 
-            <div className="border-l-2 border-border/80 pl-4">
+            <div className="border-l-2 border-border pl-4">
               <div
-                className={`grid grid-cols-1 gap-4 rounded-lg border border-border/60 bg-background/45 p-3.5 md:grid-cols-2 ${
-                  !moments.deduplicate_clips ? 'opacity-50' : ''
+                className={`grid grid-cols-1 gap-4 rounded-2xl border border-border bg-background/50 p-4 md:grid-cols-2 ${
+                  !moments.deduplicate_clips ? 'pointer-events-none opacity-45' : ''
                 }`}
               >
                 <SliderField
@@ -206,7 +217,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                   step={5}
                   unit="%"
                   disabled={!moments.deduplicate_clips}
-                  hint="Skip a candidate if >= this % of its duration overlaps a prior clip for the same video_id."
+                  hint="Skip a candidate if overlap >= this threshold for the same video_id."
                   onChange={(pct) =>
                     updateMoments({ dedup_overlap_ratio: Number((pct / 100).toFixed(2)) })
                   }
@@ -222,7 +233,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                     disabled={!moments.deduplicate_clips}
                     value={moments.clip_history_file}
                     onChange={(e) => updateMoments({ clip_history_file: e.target.value })}
-                    className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary disabled:cursor-not-allowed"
+                    className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)] disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -231,10 +242,10 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
         </div>
       </StudioCard>
 
-      {/* Downloader & 1-Hour Chunker */}
+      {/* Card 2: yt-dlp Downloader & 1-Hour Chunker */}
       <StudioCard
         title="yt-dlp Downloader & 1-Hour Chunker"
-        description="Controls download paths, H.264/MP4 stream sorting, Node.js runtime, cookies.txt, and FFmpeg chunk duration."
+        description="Controls download paths, H.264/MP4 stream sorting, cookies.txt, and FFmpeg chunk duration."
       >
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -244,7 +255,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={download.output_dir}
               onChange={(e) => updateDownload({ output_dir: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div>
@@ -254,7 +265,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={download.chunks_dir}
               onChange={(e) => updateDownload({ chunks_dir: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div>
@@ -264,7 +275,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={download.cookies_file}
               onChange={(e) => updateDownload({ cookies_file: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div>
@@ -279,7 +290,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               step={60}
               value={download.chunk_duration_seconds}
               onChange={(e) => updateDownload({ chunk_duration_seconds: Number(e.target.value) })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div className="sm:col-span-2">
@@ -294,15 +305,15 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={download.format_spec}
               onChange={(e) => updateDownload({ format_spec: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-[11px] text-slate-200 outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
         </div>
       </StudioCard>
 
-      {/* Google Drive Stage Folders */}
+      {/* Card 3: Google Drive Stage Folders & Top-K Selector */}
       <StudioCard
-        title="Google Drive Stage Folders & Top-K Selector"
+        title="Google Drive Stage Folders & Top-K"
         description="Stage folder names on Google Drive and cross-channel Top-K ranking count."
         badge={`Top-${drive.top_k}`}
       >
@@ -314,7 +325,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={drive.aclips_folder_name}
               onChange={(e) => updateDrive({ aclips_folder_name: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div>
@@ -324,7 +335,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={drive.cclips_folder_name}
               onChange={(e) => updateDrive({ cclips_folder_name: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div>
@@ -334,7 +345,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               type="text"
               value={drive.pclips_folder_name}
               onChange={(e) => updateDrive({ pclips_folder_name: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
           <div>
@@ -346,7 +357,7 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               max={20}
               value={drive.top_k}
               onChange={(e) => updateDrive({ top_k: Number(e.target.value) })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
         </div>

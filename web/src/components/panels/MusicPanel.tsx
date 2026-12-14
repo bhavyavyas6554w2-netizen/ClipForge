@@ -8,9 +8,9 @@ import {
   Play,
   Plus,
   Repeat,
+  RotateCcw,
   Shuffle,
   Trash2,
-  Volume2,
   Zap,
 } from 'lucide-react';
 import {
@@ -32,7 +32,13 @@ import type {
   MusicVolumeMode,
 } from '../../types/config';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+import {
+  FieldLabel,
+  PanelHeader,
+  SliderField,
+  StudioCard,
+  ToggleSwitch,
+} from '../ui/StudioControls';
 
 interface MusicPanelProps {
   config: ClipForgeConfig;
@@ -57,7 +63,6 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
   const activeTracks = useMemo(() => music.tracks.filter((t) => t.enabled), [music.tracks]);
   const activeCount = activeTracks.length;
 
-  // Local in-browser audition preview state (never uploaded anywhere)
   const audioInputRef = useRef<HTMLInputElement>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const [auditionUrl, setAuditionUrl] = useState<string | null>(null);
@@ -111,8 +116,8 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
         id,
         title: `Custom Track ${nextNum}`,
         filename: `custom_track_${nextNum}.mp3`,
-        mood: 'gaming',
-        energy: 'medium',
+        mood: 'hype',
+        energy: 'high',
         enabled: true,
         source_note: 'YouTube Studio Audio Library',
       };
@@ -231,41 +236,51 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
 
   return (
     <div className="space-y-5">
-      {/* Card 1: Master Toggle & YouTube Studio Audio Library Source */}
-      <StudioCard
-        title="Background Music & YouTube Studio Audio Library"
-        description="Royalty-free background soundtrack mixed into 9:16 renders with speech-aware ducking or manual balance."
-        badge={
-          music.enabled
-            ? music.volume_mode === 'auto'
-              ? 'Auto Duck'
-              : `Manual ${Math.round(music.manual_volume * 100)}%`
-            : 'disabled'
-        }
+      <PanelHeader
+        title="Music"
+        description="Royalty-free background soundtrack mixed into 9:16 renders with speech-aware ducking."
         rightSlot={
-          <ToggleSwitch
-            id="music-enabled"
-            checked={music.enabled}
-            onChange={(enabled) => updateMusic({ enabled })}
-            label="Enable Background Music"
-          />
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
+              {music.enabled
+                ? music.volume_mode === 'auto'
+                  ? 'Auto Duck'
+                  : `Manual ${Math.round(music.manual_volume * 100)}%`
+                : 'Disabled'}
+            </span>
+            <ToggleSwitch
+              id="music-enabled"
+              checked={music.enabled}
+              onChange={(enabled) => updateMusic({ enabled })}
+              label="Enable Background Music"
+            />
+          </div>
         }
-      >
+      />
+
+      {/* Card 1: Audio Source & Playback Rules */}
+      <StudioCard title="Audio Source & Playback Rules">
         <div className="space-y-4">
-          {/* Quick link banner */}
-          <div className="flex flex-col justify-between gap-3 rounded-xl border border-amber-400/25 bg-amber-400/[0.06] p-3.5 sm:flex-row sm:items-center">
-            <div className="flex min-w-0 items-start gap-2.5">
-              <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-amber-400/15 text-amber-300">
+          {/* Monochrome YouTube Studio Audio Library Banner */}
+          <div className="cf-recessed-surface flex flex-col justify-between gap-3 rounded-2xl p-4 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 items-start gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-accent text-foreground">
                 <Music className="h-4 w-4" />
               </div>
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-foreground">
                   YouTube Studio Audio Library
                 </div>
-                <p className="text-[11px] text-muted-foreground">
-                  Download royalty-free tracks there and drop your MP3/WAV files into{' '}
-                  <code className="text-zinc-200">{music.local_music_dir || 'assets/music'}/</code>{' '}
-                  or Google Drive <code className="text-zinc-200">{music.drive_music_folder_name || 'Music'}/</code>.
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  Drop royalty-free MP3/WAV tracks into{' '}
+                  <code className="font-mono text-foreground">
+                    {music.local_music_dir || 'assets/music'}/
+                  </code>{' '}
+                  or Drive{' '}
+                  <code className="font-mono text-foreground">
+                    {music.drive_music_folder_name || 'Music'}/
+                  </code>
+                  .
                 </p>
               </div>
             </div>
@@ -274,9 +289,9 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
               target="_blank"
               rel="noopener noreferrer"
               data-testid="yt-audio-library-link"
-              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/15 px-3 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-400/25"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
-              Open Audio Library
+              <span>Open Audio Library</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
@@ -291,7 +306,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                   id="music-source-select"
                   value={music.source}
                   onChange={(e) => updateMusic({ source: e.target.value as MusicSource })}
-                  className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs font-medium text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 >
                   {MUSIC_SOURCES.map((src) => (
                     <option key={src.id} value={src.id}>
@@ -310,7 +325,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                   type="text"
                   value={music.local_music_dir}
                   onChange={(e) => updateMusic({ local_music_dir: e.target.value })}
-                  className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 />
               </div>
 
@@ -323,49 +338,44 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                   type="text"
                   value={music.drive_music_folder_name}
                   onChange={(e) => updateMusic({ drive_music_folder_name: e.target.value })}
-                  className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 />
               </div>
             </div>
 
-            <div className="rounded-xl border border-border/70 bg-muted/25 px-4 py-3">
+            <div className="cf-recessed-surface rounded-2xl px-4 py-3">
               <ToggleSwitch
                 id="music-loop-shorter"
                 checked={music.loop_if_shorter}
                 onChange={(loop_if_shorter) => updateMusic({ loop_if_shorter })}
                 label="Loop Track If Shorter Than Clip"
-                description="Passes -stream_loop -1 to FFmpeg and trims cleanly to exact clip duration."
+                description="Wraps audio via FFmpeg -stream_loop -1 and trims cleanly to clip length."
               />
             </div>
           </div>
         </div>
       </StudioCard>
 
-      {/* Card 2: 4–6 Track Pool Manager */}
+      {/* Card 2: Track Pool Manager */}
       <StudioCard
-        title="4–6 Track Pool Manager & Selection Mode"
-        description="Enable 4 to 6 tracks for auto-rotation or pin a single track. Missing files on disk/Drive log a warning and render safely."
+        title="Track Pool Manager"
         badge={`${activeCount}/${MAX_ACTIVE_POOL_TRACKS} active`}
         rightSlot={
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={restoreDefaultTracks}
-              className="cursor-pointer rounded-lg border border-border bg-muted px-2.5 py-1.5 text-[11px] font-medium text-slate-300 hover:border-primary/50 hover:text-foreground"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-[11px] font-medium text-[var(--cf-text-secondary)] transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
             >
+              <RotateCcw className="h-3 w-3" />
               Restore 6 Presets
             </button>
             <button
               type="button"
               data-testid="music-add-track-btn"
-              disabled={activeCount >= MAX_ACTIVE_POOL_TRACKS}
               onClick={addTrack}
-              title={
-                activeCount >= MAX_ACTIVE_POOL_TRACKS
-                  ? 'Maximum 6 active pool tracks reached'
-                  : 'Add track slot'
-              }
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-45"
+              disabled={activeCount >= MAX_ACTIVE_POOL_TRACKS}
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
               Add Track
@@ -373,31 +383,24 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
           </div>
         }
       >
-        <div className={!music.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}>
+        <div
+          className={!music.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}
+        >
           {/* Selection Mode */}
-          <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/25 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <div className="text-xs font-semibold text-foreground">Track Selection Mode</div>
-              <p className="text-[11px] text-muted-foreground">
-                Pick 1 track automatically from your enabled 4–6 pool or lock to a single track.
-              </p>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs font-medium text-[var(--cf-text-secondary)]">
+              Track Selection Mode
+            </span>
             <SegmentedControl<MusicSelectionMode>
+              aria-label="Track Selection Mode"
               size="sm"
-              aria-label="Music selection mode"
               value={music.selection_mode}
-              onChange={(selection_mode) => {
-                if (selection_mode === 'fixed' && !music.fixed_track_id && activeTracks[0]) {
-                  updateMusic({ selection_mode, fixed_track_id: activeTracks[0].id });
-                } else {
-                  updateMusic({ selection_mode });
-                }
-              }}
+              onChange={(selection_mode) => updateMusic({ selection_mode })}
               options={[
                 {
                   value: 'auto_pool',
                   label: 'Auto-pick 1 from 4–6 pool',
-                  testId: 'music-mode-auto-pool',
+                  testId: 'music-mode-auto_pool',
                 },
                 {
                   value: 'fixed',
@@ -408,46 +411,41 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
             />
           </div>
 
-          {/* Strategy selector or Fixed track picker */}
+          {/* Strategy Cards OR Fixed Dropdown */}
           {music.selection_mode === 'auto_pool' ? (
-            <div>
-              <FieldLabel hint="History persisted in temp/music_history.json">
-                Auto-Pool Strategy
-              </FieldLabel>
-              <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-                {MUSIC_POOL_STRATEGIES.map((strat) => {
-                  const Icon = STRATEGY_ICONS[strat.id];
-                  const selected = music.pool_strategy === strat.id;
-                  return (
-                    <button
-                      key={strat.id}
-                      type="button"
-                      data-testid={`music-strategy-${strat.id}`}
-                      onClick={() => updateMusic({ pool_strategy: strat.id })}
-                      className={`flex cursor-pointer items-start gap-2.5 rounded-xl border p-3 text-left transition-all ${
-                        selected
-                          ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
-                          : 'border-border bg-muted/40 hover:border-slate-500'
-                      }`}
-                    >
-                      <Icon
-                        className={`mt-0.5 h-4 w-4 shrink-0 ${
-                          selected ? 'text-primary' : 'text-muted-foreground'
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              {MUSIC_POOL_STRATEGIES.map((strat) => {
+                const Icon = STRATEGY_ICONS[strat.id];
+                const selected = music.pool_strategy === strat.id;
+                return (
+                  <button
+                    key={strat.id}
+                    type="button"
+                    data-testid={`music-strategy-${strat.id}`}
+                    onClick={() => updateMusic({ pool_strategy: strat.id })}
+                    className={`flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3.5 text-left transition-all ${
+                      selected
+                        ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                        : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
+                    }`}
+                  >
+                    <Icon className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold">{strat.label}</div>
+                      <p
+                        className={`mt-0.5 text-[11px] leading-snug ${
+                          selected ? 'text-primary-foreground/80' : 'text-muted-foreground'
                         }`}
-                      />
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-foreground">{strat.label}</div>
-                        <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
-                          {strat.description}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      >
+                        {strat.description}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
           ) : (
-            <div className="rounded-xl border border-border/70 bg-muted/25 p-4">
+            <div className="cf-recessed-surface rounded-2xl p-4">
               <FieldLabel htmlFor="music-fixed-track" hint="Pinned track for all clips">
                 Fixed Single Track
               </FieldLabel>
@@ -455,7 +453,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                 id="music-fixed-track"
                 value={fixedSelectedTrack?.id ?? ''}
                 onChange={(e) => updateMusic({ fixed_track_id: e.target.value })}
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               >
                 {activeTracks.length === 0 && <option value="">No enabled tracks in pool</option>}
                 {activeTracks.map((tr) => (
@@ -471,11 +469,11 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-[11px] text-muted-foreground">
               <span>
-                Pool Tracks ({activeCount} enabled of {music.tracks.length} slots — max{' '}
+                Pool Tracks ({activeCount} enabled of {music.tracks.length} slots · max{' '}
                 {MAX_ACTIVE_POOL_TRACKS} active)
               </span>
               {activeCount >= MAX_ACTIVE_POOL_TRACKS && (
-                <span className="text-amber-300">Pool full (6/6 active)</span>
+                <span className="font-mono text-[10px] text-foreground">Pool full (6/6 active)</span>
               )}
             </div>
 
@@ -490,12 +488,12 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                 <div
                   key={`${track.id}-${idx}`}
                   data-testid={`music-track-row-${idx}`}
-                  className={`grid grid-cols-1 gap-2.5 rounded-xl border p-3 transition-colors md:grid-cols-12 md:items-center ${
+                  className={`grid grid-cols-1 gap-2.5 rounded-2xl border p-3 transition-all md:grid-cols-12 md:items-center ${
                     track.enabled
                       ? isFixedSelected
-                        ? 'border-primary/70 bg-primary/10'
-                        : 'border-border/90 bg-muted/50'
-                      : 'border-border/40 bg-background/40 opacity-60'
+                        ? 'border-[var(--cf-outline-strong)] bg-accent'
+                        : 'border-border bg-accent/60'
+                      : 'border-border/50 bg-accent/25 opacity-55'
                   }`}
                 >
                   {/* Enable checkbox + Title */}
@@ -506,7 +504,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       checked={track.enabled}
                       disabled={!canEnableMore}
                       onChange={(e) => updateTrack(idx, { enabled: e.target.checked })}
-                      className="h-4 w-4 shrink-0 cursor-pointer accent-amber-400 disabled:cursor-not-allowed"
+                      className="h-4 w-4 shrink-0 cursor-pointer accent-[var(--cf-primary)] disabled:cursor-not-allowed"
                     />
                     <div className="min-w-0 flex-1">
                       <input
@@ -515,7 +513,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                         value={track.title}
                         onChange={(e) => updateTrack(idx, { title: e.target.value })}
                         placeholder="Track Title"
-                        className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground outline-none focus:border-primary"
+                        className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 text-xs font-medium text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                       />
                     </div>
                   </div>
@@ -528,7 +526,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       value={track.filename}
                       onChange={(e) => updateTrack(idx, { filename: e.target.value })}
                       placeholder="song_name.mp3"
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   </div>
 
@@ -538,7 +536,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       aria-label={`Track ${idx + 1} mood`}
                       value={track.mood}
                       onChange={(e) => updateTrack(idx, { mood: e.target.value as MusicMood })}
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2 py-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                      className="w-full cursor-pointer rounded-full border border-border bg-background/60 px-2.5 py-1.5 text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     >
                       {MUSIC_MOODS.map((m) => (
                         <option key={m.id} value={m.id}>
@@ -550,7 +548,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       aria-label={`Track ${idx + 1} energy`}
                       value={track.energy}
                       onChange={(e) => updateTrack(idx, { energy: e.target.value as MusicEnergy })}
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2 py-1.5 text-[11px] text-foreground outline-none focus:border-primary"
+                      className="w-full cursor-pointer rounded-full border border-border bg-background/60 px-2.5 py-1.5 text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     >
                       {MUSIC_ENERGIES.map((en) => (
                         <option key={en.id} value={en.id}>
@@ -567,7 +565,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                         type="button"
                         onClick={() => updateMusic({ fixed_track_id: track.id })}
                         title="Use as fixed track"
-                        className={`cursor-pointer rounded-md px-2 py-1 text-[10px] font-semibold ${
+                        className={`cursor-pointer rounded-full px-2.5 py-1 text-[10px] font-semibold transition-colors ${
                           isFixedSelected
                             ? 'bg-primary text-primary-foreground'
                             : 'border border-border bg-background text-muted-foreground hover:text-foreground'
@@ -580,7 +578,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       type="button"
                       aria-label={`Remove ${track.title || track.id}`}
                       onClick={() => removeTrack(idx)}
-                      className="cursor-pointer rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-red-500/15 hover:text-red-300"
+                      className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -592,127 +590,97 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
         </div>
       </StudioCard>
 
-      {/* Card 3: Volume Control (Auto Smart Ducking vs Manual) & Browser Audition */}
+      {/* Card 3: Volume & Smart Ducking + Local Browser Audition */}
       <StudioCard
-        title="Volume Control & Smart Speech Ducking"
-        description="Switch between speech-triggered FFmpeg sidechaincompress ducking (Auto) or exact percentage sliders (Manual)."
-        badge={
-          music.volume_mode === 'auto'
-            ? `Auto (${music.auto_duck_level_db}dB / ${music.auto_normal_level_db}dB)`
-            : `Manual ${Math.round(music.manual_volume * 100)}%`
+        title="Volume & Smart Ducking"
+        rightSlot={
+          <SegmentedControl<MusicVolumeMode>
+            aria-label="Volume Mode"
+            size="sm"
+            value={music.volume_mode}
+            onChange={(volume_mode) => updateMusic({ volume_mode })}
+            options={[
+              {
+                value: 'auto',
+                label: 'Auto Ducking',
+                testId: 'music-vol-mode-auto',
+              },
+              {
+                value: 'manual',
+                label: 'Manual',
+                testId: 'music-vol-mode-manual',
+              },
+            ]}
+          />
         }
       >
-        <div className={!music.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}>
-          {/* Segmented Mode Switch */}
-          <div className="flex flex-col gap-3 rounded-xl border border-border/70 bg-muted/25 p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-center gap-2.5">
-              <Volume2 className="h-4 w-4 text-primary" />
-              <div>
-                <div className="text-xs font-semibold text-foreground">Volume Mode</div>
-                <p className="text-[11px] text-muted-foreground">
-                  {music.volume_mode === 'auto'
-                    ? 'Music drops softly when the creator speaks and rises during pauses.'
-                    : 'Fixed music gain & voice mix balance across the entire clip.'}
-                </p>
-              </div>
-            </div>
-            <SegmentedControl<MusicVolumeMode>
-              size="sm"
-              aria-label="Music volume mode"
-              value={music.volume_mode}
-              onChange={(volume_mode) => updateMusic({ volume_mode })}
-              options={[
-                {
-                  value: 'auto',
-                  label: 'Auto (Smart Ducking)',
-                  testId: 'music-vol-mode-auto',
-                },
-                {
-                  value: 'manual',
-                  label: 'Manual',
-                  testId: 'music-vol-mode-manual',
-                },
-              ]}
-            />
-          </div>
-
+        <div
+          className={!music.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}
+        >
           {music.volume_mode === 'manual' ? (
-            /* Manual Mode Sliders */
-            <div className="space-y-5 rounded-xl border border-border/70 bg-muted/25 p-4">
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-                <SliderField
-                  id="music-manual-volume"
-                  label="Music Volume (0% – 100%)"
-                  value={Math.round(music.manual_volume * 100)}
-                  min={0}
-                  max={100}
-                  step={1}
-                  displayValue={`${Math.round(music.manual_volume * 100)}% (${music.manual_volume.toFixed(
-                    2,
-                  )})`}
-                  hint="Increase or decrease song volume relative to voice."
-                  onChange={(pct) => updateMusic({ manual_volume: Number((pct / 100).toFixed(2)) })}
-                />
+            <div className="cf-recessed-surface grid grid-cols-1 gap-5 rounded-2xl p-4 sm:grid-cols-2">
+              <SliderField
+                id="music-manual-volume"
+                label="Music Volume"
+                value={Math.round(music.manual_volume * 100)}
+                min={0}
+                max={100}
+                step={1}
+                displayValue={`${Math.round(music.manual_volume * 100)}%`}
+                hint="Relative background bed gain."
+                onChange={(pct) => updateMusic({ manual_volume: Number((pct / 100).toFixed(2)) })}
+              />
 
-                <SliderField
-                  id="music-voice-volume"
-                  label="Original Voice Volume (0% – 150%)"
-                  value={Math.round(music.voice_volume * 100)}
-                  min={0}
-                  max={150}
-                  step={5}
-                  displayValue={`${Math.round(music.voice_volume * 100)}% (${music.voice_volume.toFixed(
-                    2,
-                  )})`}
-                  hint="Original clip commentary/gameplay audio scale."
-                  onChange={(pct) => updateMusic({ voice_volume: Number((pct / 100).toFixed(2)) })}
-                />
+              <SliderField
+                id="music-voice-volume"
+                label="Original Voice Volume"
+                value={Math.round(music.voice_volume * 100)}
+                min={0}
+                max={150}
+                step={5}
+                displayValue={`${Math.round(music.voice_volume * 100)}%`}
+                hint="Creator vocal gain scale."
+                onChange={(pct) => updateMusic({ voice_volume: Number((pct / 100).toFixed(2)) })}
+              />
 
-                <SliderField
-                  id="music-fade-in"
-                  label="Fade In (seconds)"
-                  value={music.fade_in_seconds}
-                  min={0}
-                  max={3}
-                  step={0.1}
-                  displayValue={`${music.fade_in_seconds.toFixed(1)}s`}
-                  onChange={(fade_in_seconds) => updateMusic({ fade_in_seconds })}
-                />
+              <SliderField
+                id="music-fade-in"
+                label="Fade In"
+                value={music.fade_in_seconds}
+                min={0}
+                max={3}
+                step={0.1}
+                displayValue={`${music.fade_in_seconds.toFixed(1)}s`}
+                onChange={(fade_in_seconds) => updateMusic({ fade_in_seconds })}
+              />
 
-                <SliderField
-                  id="music-fade-out"
-                  label="Fade Out (seconds)"
-                  value={music.fade_out_seconds}
-                  min={0}
-                  max={3}
-                  step={0.1}
-                  displayValue={`${music.fade_out_seconds.toFixed(1)}s`}
-                  onChange={(fade_out_seconds) => updateMusic({ fade_out_seconds })}
-                />
-              </div>
+              <SliderField
+                id="music-fade-out"
+                label="Fade Out"
+                value={music.fade_out_seconds}
+                min={0}
+                max={3}
+                step={0.1}
+                displayValue={`${music.fade_out_seconds.toFixed(1)}s`}
+                onChange={(fade_out_seconds) => updateMusic({ fade_out_seconds })}
+              />
             </div>
           ) : (
-            /* Auto Smart Ducking Mode Visualizer & Presets */
-            <div className="space-y-4 rounded-xl border border-border/70 bg-muted/25 p-4">
-              {/* Visual Speech-Ducking Indicator */}
-              <div className="rounded-xl border border-white/[0.08] bg-[#090b10] p-3.5">
-                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-zinc-100">
-                    <AudioLines className="h-3.5 w-3.5 text-amber-400" />
-                    Live Speech-Ducking Envelope Preview
+            <div className="space-y-4">
+              {/* Strictly Monochrome Speech-Ducking Visualizer */}
+              <div className="cf-recessed-surface rounded-2xl p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                    <AudioLines className="h-3.5 w-3.5" />
+                    Live Speech-Ducking Envelope
                   </span>
-                  <div className="flex items-center gap-3 font-mono text-[10px]">
-                    <span className="text-sky-300">
-                      Under Speech: {music.auto_duck_level_db.toFixed(1)} dB
-                    </span>
-                    <span className="text-amber-300">
-                      During Pauses: {music.auto_normal_level_db.toFixed(1)} dB
-                    </span>
+                  <div className="flex items-center gap-3 font-mono text-[10px] tabular-nums text-[var(--cf-text-secondary)]">
+                    <span>Under Speech: {music.auto_duck_level_db.toFixed(1)} dB</span>
+                    <span>Pause Bed: {music.auto_normal_level_db.toFixed(1)} dB</span>
                   </div>
                 </div>
 
-                {/* Envelope bar diagram showing speech peaks vs ducked music */}
-                <div className="grid grid-cols-12 items-end gap-1 rounded-lg border border-white/[0.05] bg-black/40 px-2.5 py-3">
+                <div className="grid grid-cols-12 items-end gap-1.5 rounded-xl border border-border/70 bg-background/60 px-3 py-3">
                   {[
                     { talk: true, hVoice: 78, hMusic: 24 },
                     { talk: true, hVoice: 90, hMusic: 22 },
@@ -727,83 +695,87 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                     { talk: false, hVoice: 11, hMusic: 68 },
                     { talk: true, hVoice: 80, hMusic: 22 },
                   ].map((col, idx) => (
-                    <div key={idx} className="flex h-14 items-end gap-0.5">
+                    <div key={idx} className="flex h-12 items-end gap-0.5">
                       <div
                         title={col.talk ? 'Creator speaking' : 'Pause'}
                         style={{ height: `${col.hVoice}%` }}
-                        className={`flex-1 rounded-t-xs transition-all ${
-                          col.talk ? 'bg-sky-400/80' : 'bg-zinc-700/50'
+                        className={`flex-1 rounded-t-sm transition-all ${
+                          col.talk ? 'bg-foreground/85' : 'bg-muted-foreground/25'
                         }`}
                       />
                       <div
                         title={col.talk ? 'Music ducked' : 'Music normal'}
                         style={{ height: `${col.hMusic}%` }}
-                        className={`flex-1 rounded-t-xs transition-all ${
-                          col.talk ? 'bg-amber-400/45' : 'bg-amber-400/90'
+                        className={`flex-1 rounded-t-sm transition-all ${
+                          col.talk ? 'bg-foreground/30' : 'bg-foreground/65'
                         }`}
                       />
                     </div>
                   ))}
                 </div>
+
                 <div className="mt-2 flex items-center justify-between text-[10px] text-muted-foreground">
                   <span className="flex items-center gap-3">
-                    <span className="inline-flex items-center gap-1">
-                      <span className="inline-block h-2 w-2 rounded-xs bg-sky-400/80" /> Creator
-                      Speech
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-block h-2 w-2 rounded-xs bg-foreground/85" />
+                      Creator Speech
                     </span>
-                    <span className="inline-flex items-center gap-1">
-                      <span className="inline-block h-2 w-2 rounded-xs bg-amber-400/90" /> Music
-                      Level
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="inline-block h-2 w-2 rounded-xs bg-foreground/45" />
+                      Music Level
                     </span>
                   </span>
-                  <span>FFmpeg loudnorm + sidechaincompress</span>
+                  <span className="font-mono">FFmpeg loudnorm + sidechaincompress</span>
                 </div>
               </div>
 
-              {/* Subtle / Balanced / Energetic Ducking Presets */}
-              <div>
-                <FieldLabel hint="Fine-tune ducking depth">Ducking Intensity Preset</FieldLabel>
-                <div className="grid grid-cols-1 gap-2.5 md:grid-cols-3">
-                  {AUTO_DUCK_PRESETS.map((preset) => {
-                    const selected = activeDuckPreset === preset.id;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`music-duck-preset-${preset.id}`}
-                        onClick={() =>
-                          updateMusic({
-                            auto_duck_level_db: preset.duckDb,
-                            auto_normal_level_db: preset.normalDb,
-                          })
-                        }
-                        className={`cursor-pointer rounded-xl border p-3 text-left transition-all ${
-                          selected
-                            ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
-                            : 'border-border bg-background/60 hover:border-slate-500'
+              {/* 3 Monochrome Ducking Presets */}
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                {AUTO_DUCK_PRESETS.map((preset) => {
+                  const selected = activeDuckPreset === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`music-duck-preset-${preset.id}`}
+                      onClick={() =>
+                        updateMusic({
+                          auto_duck_level_db: preset.duckDb,
+                          auto_normal_level_db: preset.normalDb,
+                        })
+                      }
+                      className={`cursor-pointer rounded-2xl border p-3.5 text-left transition-all ${
+                        selected
+                          ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                          : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{preset.label}</span>
+                        <span
+                          className={`font-mono text-[10px] ${
+                            selected ? 'text-primary-foreground/80' : 'text-muted-foreground'
+                          }`}
+                        >
+                          {preset.duckDb}/{preset.normalDb}dB
+                        </span>
+                      </div>
+                      <p
+                        className={`mt-1 text-[11px] leading-snug ${
+                          selected ? 'text-primary-foreground/80' : 'text-muted-foreground'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-foreground">
-                            {preset.label}
-                          </span>
-                          <span className="font-mono text-[10px] text-primary">
-                            {preset.duckDb}dB / {preset.normalDb}dB
-                          </span>
-                        </div>
-                        <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
-                          {preset.description}
-                        </p>
-                      </button>
-                    );
-                  })}
-                </div>
+                        {preset.description}
+                      </p>
+                    </button>
+                  );
+                })}
               </div>
 
-              <div className="grid grid-cols-1 gap-4 pt-1 md:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 pt-1 sm:grid-cols-3">
                 <SliderField
                   id="music-auto-voice-volume"
-                  label="Original Voice Volume"
+                  label="Original Voice"
                   value={Math.round(music.voice_volume * 100)}
                   min={0}
                   max={150}
@@ -832,11 +804,34 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                   onChange={(fade_out_seconds) => updateMusic({ fade_out_seconds })}
                 />
               </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <SliderField
+                  id="music-duck-level-db"
+                  label="Duck Floor (Under Speech)"
+                  value={music.auto_duck_level_db}
+                  min={-30}
+                  max={-6}
+                  step={0.5}
+                  displayValue={`${music.auto_duck_level_db.toFixed(1)} dB`}
+                  onChange={(auto_duck_level_db) => updateMusic({ auto_duck_level_db })}
+                />
+                <SliderField
+                  id="music-normal-level-db"
+                  label="Bed Level (During Pauses)"
+                  value={music.auto_normal_level_db}
+                  min={-24}
+                  max={-3}
+                  step={0.5}
+                  displayValue={`${music.auto_normal_level_db.toFixed(1)} dB`}
+                  onChange={(auto_normal_level_db) => updateMusic({ auto_normal_level_db })}
+                />
+              </div>
             </div>
           )}
 
-          {/* Optional Local Browser Audio Audition */}
-          <div className="rounded-xl border border-dashed border-border/80 bg-background/50 p-4">
+          {/* Local Browser Audio Audition */}
+          <div className="cf-recessed-surface rounded-2xl border border-dashed border-[var(--cf-outline-strong)]/60 p-4">
             <input
               ref={audioInputRef}
               type="file"
@@ -860,14 +855,14 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                     ? `Loaded "${auditionName}" — live playback gain ${Math.round(
                         effectivePreviewGain * 100,
                       )}%`
-                    : 'Pick any local .mp3 / .wav file to test volume & ducking live in your browser.'}
+                    : 'Pick any local .mp3 / .wav file to test volume & ducking live.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => audioInputRef.current?.click()}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-primary/50"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   {auditionUrl ? 'Change File' : 'Pick Local .mp3'}
@@ -877,7 +872,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                     <button
                       type="button"
                       onClick={toggleAuditionPlayback}
-                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground"
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground"
                     >
                       {isAuditionPlaying ? (
                         <>
@@ -895,10 +890,10 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       <button
                         type="button"
                         onClick={() => setSimulateSpeechDuck((v) => !v)}
-                        className={`cursor-pointer rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                        className={`cursor-pointer rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
                           simulateSpeechDuck
-                            ? 'border-sky-400/50 bg-sky-400/15 text-sky-200'
-                            : 'border-border bg-muted text-muted-foreground hover:text-foreground'
+                            ? 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                            : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:text-foreground'
                         }`}
                       >
                         {simulateSpeechDuck ? 'Speech Duck: ON' : 'Simulate Speech Duck'}

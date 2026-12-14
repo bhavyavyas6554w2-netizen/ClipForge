@@ -59,28 +59,28 @@ export function TotalAnalyticsView({
           {
             id: 'total',
             label: 'Combined Reach',
-            color: '#f5b932',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.total_reach),
             dashed: true,
           },
           {
             id: 'youtube',
             label: 'YouTube Unique',
-            color: '#ef4444',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.youtube_reach),
             area: true,
           },
           {
             id: 'instagram',
             label: 'Instagram Reach',
-            color: '#ec4899',
+            color: 'var(--cf-text-secondary)',
             values: total.daily_series.map((d) => d.instagram_reach),
             area: true,
           },
           {
             id: 'facebook',
             label: 'Facebook Reach',
-            color: '#3b82f6',
+            color: 'var(--cf-muted)',
             values: total.daily_series.map((d) => d.facebook_reach),
             area: true,
           },
@@ -95,28 +95,28 @@ export function TotalAnalyticsView({
           {
             id: 'total',
             label: 'Total Watch Hours',
-            color: '#f5b932',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.total_watch_hours),
             dashed: true,
           },
           {
             id: 'youtube',
             label: 'YouTube',
-            color: '#ef4444',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.youtube_watch_hours),
             area: true,
           },
           {
             id: 'instagram',
             label: 'Instagram',
-            color: '#ec4899',
+            color: 'var(--cf-text-secondary)',
             values: total.daily_series.map((d) => d.instagram_watch_hours),
             area: true,
           },
           {
             id: 'facebook',
             label: 'Facebook',
-            color: '#3b82f6',
+            color: 'var(--cf-muted)',
             values: total.daily_series.map((d) => d.facebook_watch_hours),
             area: true,
           },
@@ -131,28 +131,28 @@ export function TotalAnalyticsView({
           {
             id: 'total',
             label: 'Combined Interactions',
-            color: '#f5b932',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.total_interactions),
             dashed: true,
           },
           {
             id: 'youtube',
             label: 'YouTube',
-            color: '#ef4444',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.youtube_interactions),
             area: true,
           },
           {
             id: 'instagram',
             label: 'Instagram',
-            color: '#ec4899',
+            color: 'var(--cf-text-secondary)',
             values: total.daily_series.map((d) => d.instagram_interactions),
             area: true,
           },
           {
             id: 'facebook',
             label: 'Facebook',
-            color: '#3b82f6',
+            color: 'var(--cf-muted)',
             values: total.daily_series.map((d) => d.facebook_interactions),
             area: true,
           },
@@ -167,28 +167,28 @@ export function TotalAnalyticsView({
           {
             id: 'total',
             label: 'Net Followers + Subs',
-            color: '#f5b932',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.total_followers_gained),
             dashed: true,
           },
           {
             id: 'youtube',
             label: 'YouTube Subs',
-            color: '#ef4444',
+            color: 'var(--cf-primary)',
             values: total.daily_series.map((d) => d.youtube_subs_gained),
             area: true,
           },
           {
             id: 'instagram',
             label: 'Instagram Followers',
-            color: '#ec4899',
+            color: 'var(--cf-text-secondary)',
             values: total.daily_series.map((d) => d.instagram_followers_gained),
             area: true,
           },
           {
             id: 'facebook',
             label: 'Facebook Follows',
-            color: '#3b82f6',
+            color: 'var(--cf-muted)',
             values: total.daily_series.map((d) => d.facebook_followers_gained),
             area: true,
           },
@@ -202,28 +202,28 @@ export function TotalAnalyticsView({
         {
           id: 'total',
           label: 'Total Cross-Platform Views',
-          color: '#f5b932',
+          color: 'var(--cf-primary)',
           values: total.daily_series.map((d) => d.total_views),
           dashed: true,
         },
         {
           id: 'youtube',
           label: 'YouTube Shorts',
-          color: '#ef4444',
+          color: 'var(--cf-primary)',
           values: total.daily_series.map((d) => d.youtube_views),
           area: true,
         },
         {
           id: 'instagram',
           label: 'Instagram Reels',
-          color: '#ec4899',
+          color: 'var(--cf-text-secondary)',
           values: total.daily_series.map((d) => d.instagram_views),
           area: true,
         },
         {
           id: 'facebook',
           label: 'Facebook Reels',
-          color: '#3b82f6',
+          color: 'var(--cf-muted)',
           values: total.daily_series.map((d) => d.facebook_views),
           area: true,
         },
@@ -257,39 +257,33 @@ export function TotalAnalyticsView({
     {
       icon: typeof YouTubeBrandIcon;
       color: string;
-      border: string;
       badgeBg: string;
     }
   > = {
     youtube: {
       icon: YouTubeBrandIcon,
-      color: '#ef4444',
-      border: 'border-red-500/30',
-      badgeBg: 'bg-red-500/15 text-red-400',
+      color: 'var(--cf-primary)',
+      badgeBg: 'border border-[var(--cf-outline)] bg-accent text-foreground',
     },
     instagram: {
       icon: InstagramBrandIcon,
-      color: '#ec4899',
-      border: 'border-pink-500/30',
-      badgeBg: 'bg-pink-500/15 text-pink-400',
+      color: 'var(--cf-text-secondary)',
+      badgeBg: 'border border-border bg-[var(--cf-surface-elevated)] text-[var(--cf-text-secondary)]',
     },
     facebook: {
       icon: FacebookBrandIcon,
-      color: '#3b82f6',
-      border: 'border-blue-500/30',
-      badgeBg: 'bg-blue-500/15 text-blue-400',
+      color: 'var(--cf-muted)',
+      badgeBg: 'border border-border/70 bg-[var(--cf-surface-recessed)] text-muted-foreground',
     },
   };
 
   const getPlatformVisual = (platformId: string) => {
     const builtIn = platformVisuals[platformId];
     if (builtIn) return builtIn;
-    const customMatch = (snapshot.custom_platforms ?? []).find((c) => c.id === platformId);
     return {
       icon: Plug,
-      color: customMatch?.accent_color || '#38bdf8',
-      border: 'border-sky-500/30',
-      badgeBg: 'bg-sky-500/15 text-sky-400',
+      color: 'var(--cf-outline-strong)',
+      badgeBg: 'border border-border bg-accent text-foreground',
     };
   };
 
@@ -308,7 +302,7 @@ export function TotalAnalyticsView({
           subtitle="vs prev period"
           active={chartMetric === 'views'}
           onClick={() => setChartMetric('views')}
-          icon={<Eye className="h-4 w-4 text-primary" />}
+          icon={<Eye className="h-4 w-4" />}
           sparkValues={total.daily_series.map((d) => d.total_views)}
           testId="total-kpi-views"
         />
@@ -319,8 +313,7 @@ export function TotalAnalyticsView({
           subtitle="YT + IG + FB"
           active={chartMetric === 'reach'}
           onClick={() => setChartMetric('reach')}
-          accentColor="#38bdf8"
-          icon={<Users className="h-4 w-4 text-sky-400" />}
+          icon={<Users className="h-4 w-4" />}
           sparkValues={total.daily_series.map((d) => d.total_reach)}
         />
         <KpiStatCard
@@ -330,8 +323,7 @@ export function TotalAnalyticsView({
           subtitle="hours watched"
           active={chartMetric === 'watch_time'}
           onClick={() => setChartMetric('watch_time')}
-          accentColor="#a855f7"
-          icon={<Clock className="h-4 w-4 text-purple-400" />}
+          icon={<Clock className="h-4 w-4" />}
           sparkValues={total.daily_series.map((d) => d.total_watch_hours)}
         />
         <KpiStatCard
@@ -341,8 +333,7 @@ export function TotalAnalyticsView({
           subtitle="likes, shares, saves"
           active={chartMetric === 'interactions'}
           onClick={() => setChartMetric('interactions')}
-          accentColor="#ec4899"
-          icon={<Heart className="h-4 w-4 text-pink-400" />}
+          icon={<Heart className="h-4 w-4" />}
           sparkValues={total.daily_series.map((d) => d.total_interactions)}
         />
         <KpiStatCard
@@ -352,8 +343,7 @@ export function TotalAnalyticsView({
           subtitle="new audience"
           active={chartMetric === 'followers'}
           onClick={() => setChartMetric('followers')}
-          accentColor="#22c55e"
-          icon={<UserPlus className="h-4 w-4 text-emerald-400" />}
+          icon={<UserPlus className="h-4 w-4" />}
           sparkValues={total.daily_series.map((d) => d.total_followers_gained)}
         />
         <KpiStatCard
@@ -361,8 +351,7 @@ export function TotalAnalyticsView({
           valueText={`${total.kpis.engagement_rate_pct.value}%`}
           deltaPct={total.kpis.engagement_rate_pct.delta_pct}
           subtitle={formatCurrencyUsd(total.kpis.estimated_revenue_usd.value)}
-          accentColor="#10b981"
-          icon={<DollarSign className="h-4 w-4 text-emerald-400" />}
+          icon={<DollarSign className="h-4 w-4" />}
         />
       </div>
 
@@ -420,7 +409,9 @@ export function TotalAnalyticsView({
                   <span className="text-muted-foreground">{p.label} Followers</span>
                   <span className="font-mono font-semibold text-foreground tabular-nums">
                     {formatCompactNumber(p.followers_total)}{' '}
-                    <span className="text-emerald-400">(+{formatCompactNumber(p.followers_gained)})</span>
+                    <span className="text-[var(--cf-text-secondary)]">
+                      (+{formatCompactNumber(p.followers_gained)})
+                    </span>
                   </span>
                 </div>
               ))}
@@ -438,63 +429,63 @@ export function TotalAnalyticsView({
           return (
             <div
               key={card.platform}
-              className={`studio-interactive-card flex flex-col justify-between rounded-xl border ${meta.border} p-5`}
+              className="cf-glass-panel flex flex-col justify-between rounded-3xl p-5 transition-colors hover:border-[var(--cf-outline-strong)]"
             >
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className={`flex h-9 w-9 items-center justify-center rounded-lg ${meta.badgeBg}`}>
+                  <div className="flex items-center gap-3">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-border bg-accent text-foreground">
                       <Icon className="h-4 w-4" />
                     </div>
                     <div>
                       <div className="text-sm font-bold text-foreground">{card.label}</div>
                       <div className="text-[11px] text-muted-foreground">
                         {conn?.account_name || 'Connected Account'} •{' '}
-                        <span className={conn?.connected ? 'text-emerald-400' : 'text-amber-300'}>
+                        <span className="font-medium text-foreground">
                           {conn?.connected ? 'Live API' : 'Demo Telemetry'}
                         </span>
                       </div>
                     </div>
                   </div>
-                  <span className="rounded-md bg-muted px-2 py-1 font-mono text-xs font-semibold text-foreground">
+                  <span className="rounded-full border border-border bg-accent px-2.5 py-1 font-mono text-xs font-semibold text-foreground">
                     {card.views_share_pct}% share
                   </span>
                 </div>
 
-                <div className="mt-4 grid grid-cols-3 gap-2.5 rounded-xl border border-border/60 bg-background/50 p-3 text-xs">
+                <div className="cf-recessed-surface mt-4 grid grid-cols-3 gap-2.5 rounded-2xl p-3.5 text-xs">
                   <div>
                     <div className="text-[10px] text-muted-foreground">Views</div>
-                    <div className="mt-0.5 font-mono font-bold text-foreground">
+                    <div className="mt-0.5 font-mono font-bold text-foreground tabular-nums">
                       {formatCompactNumber(card.views)}
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-muted-foreground">Reach</div>
-                    <div className="mt-0.5 font-mono font-bold text-foreground">
+                    <div className="mt-0.5 font-mono font-bold text-foreground tabular-nums">
                       {formatCompactNumber(card.reach)}
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-muted-foreground">Hook Hold</div>
-                    <div className="mt-0.5 font-mono font-bold text-emerald-400">
+                    <div className="mt-0.5 font-mono font-bold text-foreground tabular-nums">
                       {card.hook_hold_pct}%
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-muted-foreground">Avg Watch</div>
-                    <div className="mt-0.5 font-mono font-semibold text-foreground">
+                    <div className="mt-0.5 font-mono font-semibold text-foreground tabular-nums">
                       {card.avg_watch_seconds}s
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-muted-foreground">Eng. Rate</div>
-                    <div className="mt-0.5 font-mono font-semibold text-foreground">
+                    <div className="mt-0.5 font-mono font-semibold text-foreground tabular-nums">
                       {card.engagement_rate_pct}%
                     </div>
                   </div>
                   <div>
                     <div className="text-[10px] text-muted-foreground">Shares / 1K</div>
-                    <div className="mt-0.5 font-mono font-semibold text-primary">
+                    <div className="mt-0.5 font-mono font-semibold text-foreground tabular-nums">
                       {card.shares_per_1k}
                     </div>
                   </div>
@@ -504,10 +495,10 @@ export function TotalAnalyticsView({
               <button
                 type="button"
                 onClick={() => onNavigatePlatform(card.platform)}
-                className="mt-4 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border bg-muted/70 px-3 py-2 text-xs font-semibold text-foreground transition-colors hover:border-primary/60 hover:bg-muted"
+                className="mt-4 inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-2 text-xs font-semibold text-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:bg-[var(--cf-surface-elevated)]"
               >
                 Open {card.label} Analytics
-                <ArrowRight className="h-3.5 w-3.5 text-primary" />
+                <ArrowRight className="h-3.5 w-3.5" />
               </button>
             </div>
           );
@@ -541,31 +532,37 @@ export function TotalAnalyticsView({
                   const igW = (ch.instagram_views / tot) * 100;
                   const fbW = Math.max(0, 100 - ytW - igW);
                   return (
-                    <tr key={ch.channel_id} className="hover:bg-white/[0.02]">
+                    <tr key={ch.channel_id} className="transition-colors hover:bg-accent/40">
                       <td className="py-2.5 pr-3">
                         <div className="font-semibold text-foreground">{ch.channel_name}</div>
                         <div className="font-mono text-[10px] text-muted-foreground">
                           {ch.handle || ch.channel_id} • score {ch.avg_score}
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-slate-300">{ch.clips_published}</td>
+                      <td className="py-2.5 pr-3 font-mono text-[var(--cf-text-secondary)]">
+                        {ch.clips_published}
+                      </td>
                       <td className="py-2.5 pr-3 font-mono font-semibold text-foreground tabular-nums">
                         {formatCompactNumber(ch.total_views)}
                       </td>
                       <td className="py-2.5 pr-3">
-                        <div className="flex h-2 w-32 overflow-hidden rounded-full bg-muted">
-                          <div style={{ width: `${ytW}%` }} className="bg-red-500" />
-                          <div style={{ width: `${igW}%` }} className="bg-pink-500" />
-                          <div style={{ width: `${fbW}%` }} className="bg-blue-500" />
+                        <div className="flex h-2 w-32 overflow-hidden rounded-full border border-border/50 bg-[var(--cf-surface-elevated)]">
+                          <div style={{ width: `${ytW}%`, backgroundColor: 'var(--cf-primary)' }} />
+                          <div
+                            style={{ width: `${igW}%`, backgroundColor: 'var(--cf-text-secondary)' }}
+                          />
+                          <div
+                            style={{ width: `${fbW}%`, backgroundColor: 'var(--cf-outline-strong)' }}
+                          />
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 font-mono text-emerald-400">
+                      <td className="py-2.5 pr-3 font-mono font-semibold text-foreground">
                         {ch.avg_retention_pct}%
                       </td>
                       <td className="py-2.5 text-right">
                         <span
-                          className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                            platformVisuals[ch.best_platform].badgeBg
+                          className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
+                            getPlatformVisual(ch.best_platform).badgeBg
                           }`}
                         >
                           {ch.best_platform}
@@ -595,16 +592,16 @@ export function TotalAnalyticsView({
               return (
                 <div
                   key={slot.slot_time}
-                  className="rounded-lg border border-border/60 bg-background/50 p-3"
+                  className="cf-recessed-surface rounded-2xl p-3"
                 >
                   <div className="flex items-center justify-between text-xs">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono font-bold text-primary">{slot.slot_time}</span>
+                      <span className="font-mono font-bold text-foreground">{slot.slot_time}</span>
                       <span
-                        className={`rounded-sm px-1.5 py-0.5 font-mono text-[10px] ${
+                        className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${
                           slot.pool === 'Cclips'
-                            ? 'bg-emerald-500/15 text-emerald-300'
-                            : 'bg-sky-500/15 text-sky-300'
+                            ? 'border-[var(--cf-outline-strong)] bg-primary font-semibold text-primary-foreground'
+                            : 'border-border bg-[var(--cf-surface-elevated)] text-[var(--cf-text-secondary)]'
                         }`}
                       >
                         {slot.pool}
@@ -612,14 +609,14 @@ export function TotalAnalyticsView({
                     </div>
                     <div className="flex items-center gap-3 font-mono text-[11px]">
                       <span className="text-muted-foreground">Hook {slot.avg_hook_pct}%</span>
-                      <span className="font-semibold text-foreground">
+                      <span className="font-semibold text-foreground tabular-nums">
                         {formatCompactNumber(slot.avg_views)} avg
                       </span>
                     </div>
                   </div>
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--cf-surface-elevated)]">
                     <div
-                      className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-300"
+                      className="h-full rounded-full bg-primary transition-all"
                       style={{ width: `${pct}%` }}
                     />
                   </div>
@@ -636,29 +633,29 @@ export function TotalAnalyticsView({
         description="Compare the same ClipForge clip side-by-side across YouTube Shorts, Instagram Reels, and Facebook Reels. Click any row for deep retention & engagement details."
         badge={`${filteredClips.length} clips`}
         rightSlot={
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute top-2 left-2.5 h-3.5 w-3.5 text-muted-foreground" />
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative w-full sm:w-auto">
+              <Search className="pointer-events-none absolute top-2 left-3 h-3.5 w-3.5 text-muted-foreground" />
               <input
                 type="text"
                 value={clipSearch}
                 onChange={(e) => setClipSearch(e.target.value)}
                 placeholder="Filter clips or creator..."
                 aria-label="Filter cross-platform clips"
-                className="w-44 rounded-lg border border-border bg-muted py-1.5 pr-2.5 pl-8 text-xs text-foreground outline-none focus:border-primary"
+                className="cf-recessed-surface w-full rounded-full py-1.5 pr-3 pl-8 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)] sm:w-48"
               />
             </div>
             <select
               value={clipSort}
               onChange={(e) => setClipSort(e.target.value as ClipSortKey)}
               aria-label="Sort clips by metric"
-              className="rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+              className="cf-recessed-surface cursor-pointer rounded-full px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             >
-              <option value="total_views">Sort: Total Views</option>
-              <option value="youtube">Sort: YouTube Views</option>
-              <option value="instagram">Sort: Instagram Views</option>
-              <option value="facebook">Sort: Facebook Views</option>
-              <option value="interactions">Sort: Interactions</option>
+              <option value="total_views" className="bg-card text-foreground">Sort: Total Views</option>
+              <option value="youtube" className="bg-card text-foreground">Sort: YouTube Views</option>
+              <option value="instagram" className="bg-card text-foreground">Sort: Instagram Views</option>
+              <option value="facebook" className="bg-card text-foreground">Sort: Facebook Views</option>
+              <option value="interactions" className="bg-card text-foreground">Sort: Interactions</option>
             </select>
           </div>
         }
@@ -669,10 +666,10 @@ export function TotalAnalyticsView({
               <tr className="border-b border-border/70 text-[11px] text-muted-foreground">
                 <th className="pb-2.5 font-medium">Clip / Source</th>
                 <th className="pb-2.5 font-medium">Slot / Style</th>
-                <th className="pb-2.5 font-medium text-right text-red-400">YouTube</th>
-                <th className="pb-2.5 font-medium text-right text-pink-400">Instagram</th>
-                <th className="pb-2.5 font-medium text-right text-blue-400">Facebook</th>
-                <th className="pb-2.5 font-medium text-right text-primary">Total Views</th>
+                <th className="pb-2.5 font-medium text-right">YouTube</th>
+                <th className="pb-2.5 font-medium text-right">Instagram</th>
+                <th className="pb-2.5 font-medium text-right">Facebook</th>
+                <th className="pb-2.5 font-medium text-right text-foreground">Total Views</th>
                 <th className="pb-2.5 font-medium text-right">Interactions</th>
                 <th className="pb-2.5 font-medium text-right">Winner</th>
               </tr>
@@ -682,11 +679,11 @@ export function TotalAnalyticsView({
                 <tr
                   key={clip.clip_id}
                   onClick={() => onSelectClip(clip)}
-                  className="cursor-pointer transition-colors hover:bg-primary/5"
+                  className="cursor-pointer transition-colors hover:bg-accent/50"
                 >
                   <td className="py-3 pr-3">
-                    <div className="flex items-center gap-2">
-                      <Flame className="h-3.5 w-3.5 shrink-0 text-primary" />
+                    <div className="flex items-center gap-2.5">
+                      <Flame className="h-3.5 w-3.5 shrink-0 text-foreground" />
                       <div className="min-w-0">
                         <div className="max-w-[260px] truncate font-semibold text-foreground">
                           {clip.title}
@@ -698,34 +695,34 @@ export function TotalAnalyticsView({
                     </div>
                   </td>
                   <td className="py-3 pr-3">
-                    <div className="font-mono text-[11px] text-slate-300">
+                    <div className="font-mono text-[11px] text-[var(--cf-text-secondary)]">
                       {clip.upload_slot} ({clip.source_pool})
                     </div>
                     <div className="text-[10px] text-muted-foreground">
-                      <Sparkles className="mr-1 inline h-2.5 w-2.5 text-primary" />
+                      <Sparkles className="mr-1 inline h-2.5 w-2.5 text-foreground" />
                       {clip.facecam_layout} • {clip.subtitle_font}
                     </div>
                   </td>
-                  <td className="py-3 pr-3 text-right font-mono text-slate-200 tabular-nums">
+                  <td className="py-3 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
                     {formatCompactNumber(clip.youtube.views)}
                   </td>
-                  <td className="py-3 pr-3 text-right font-mono text-slate-200 tabular-nums">
+                  <td className="py-3 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
                     {formatCompactNumber(clip.instagram.views)}
                   </td>
-                  <td className="py-3 pr-3 text-right font-mono text-slate-200 tabular-nums">
+                  <td className="py-3 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
                     {formatCompactNumber(clip.facebook.views)}
                   </td>
-                  <td className="py-3 pr-3 text-right font-mono font-bold text-primary tabular-nums">
+                  <td className="py-3 pr-3 text-right font-mono font-bold text-foreground tabular-nums">
                     {formatCompactNumber(clip.total_views)}
                   </td>
-                  <td className="py-3 pr-3 text-right font-mono text-slate-300 tabular-nums">
-                    <TrendingUp className="mr-1 inline h-3 w-3 text-emerald-400" />
+                  <td className="py-3 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
+                    <TrendingUp className="mr-1 inline h-3 w-3 text-foreground" />
                     {formatCompactNumber(clip.total_interactions)}
                   </td>
                   <td className="py-3 text-right">
                     <span
-                      className={`inline-block rounded-md px-2 py-0.5 text-[10px] font-semibold uppercase ${
-                        platformVisuals[clip.best_platform].badgeBg
+                      className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase ${
+                        getPlatformVisual(clip.best_platform).badgeBg
                       }`}
                     >
                       {clip.best_platform}

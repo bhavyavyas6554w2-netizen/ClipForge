@@ -100,11 +100,25 @@ def resolve_watermark_xy(
     avoid_corner: str | None = None,
     margin_x: int = 36,
     margin_y: int = 72,
+    x_percent: float | None = None,
+    y_percent: float | None = None,
 ) -> tuple[int, int] | None:
     """Resolve watermark (x, y) placement, avoiding collision with a PiP facecam corner."""
     pos = position.strip().lower().replace("-", "_")
     if pos in {"none", "off", "disabled"}:
         return None
+
+    if pos == "custom":
+        # Center badge on user-chosen (x_percent, y_percent) matching web preview translate(-50%, -50%)
+        xp = max(0.0, min(100.0, float(14.0 if x_percent is None else x_percent)))
+        yp = max(0.0, min(100.0, float(8.0 if y_percent is None else y_percent)))
+        cx = (xp / 100.0) * canvas_w
+        cy = (yp / 100.0) * canvas_h
+        max_x = max(0, canvas_w - badge_w)
+        max_y = max(0, canvas_h - badge_h)
+        x = max(0, min(max_x, int(round(cx - badge_w / 2.0))))
+        y = max(0, min(max_y, int(round(cy - badge_h / 2.0))))
+        return x, y
 
     if avoid_corner and pos == avoid_corner:
         flip = {

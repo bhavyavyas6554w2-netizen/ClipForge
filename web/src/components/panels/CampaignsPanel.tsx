@@ -36,9 +36,26 @@ import {
   normalizeCampaignMarketplace,
   normalizeStringList,
 } from '../../utils/configSchema';
-import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+import {
+  FieldLabel,
+  PanelHeader,
+  SliderField,
+  StudioCard,
+  ToggleSwitch,
+} from '../ui/StudioControls';
 
 const SUBMISSIONS_STORAGE_KEY = 'clipforge_campaign_submissions_v1';
+
+function getSafeExternalUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
 
 interface CampaignsPanelProps {
   config: ClipForgeConfig;
@@ -83,7 +100,7 @@ function TokenTextInput({
         setFocused(false);
         onCommit(parse(draft));
       }}
-      className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+      className="w-full rounded-full border border-border bg-accent px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
     />
   );
 }
@@ -119,7 +136,7 @@ function SourceUrlsTextarea({
         setFocused(false);
         onCommit(normalizeStringList(draft));
       }}
-      className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+      className="w-full rounded-2xl border border-border bg-accent px-3.5 py-2.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
     />
   );
 }
@@ -413,7 +430,10 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       const payload = (await resp.json()) as unknown;
       const parsed = parseSubmissionsPayload(payload);
       setSubmissions(parsed);
-      onNotify?.('success', `Synced ${parsed.length} submission record(s) from temp/campaign_submissions.json.`);
+      onNotify?.(
+        'success',
+        `Synced ${parsed.length} submission record(s) from temp/campaign_submissions.json.`,
+      );
     } catch {
       onNotify?.(
         'warning',
@@ -445,24 +465,31 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
         className="hidden"
       />
 
-      {/* 1. Mode & Discovery Filters */}
-      <StudioCard
-        title="Campaign Mode & Discovery Filters"
-        description="Pay-per-view workflow for Whop Content Rewards & Vyro: automates discovery, policy judging, editing & channel uploads while keeping final marketplace submission manual."
-        badge={campaigns.enabled ? `Active • ${activeCount} briefs` : 'Disabled (Creator Mode)'}
-      >
-        <div className="space-y-5">
-          <div className="rounded-xl border border-border/70 bg-muted/35 p-4">
+      <PanelHeader
+        title="Campaigns"
+        description="Pay-per-view workflow for Whop Content Rewards & Vyro with Pre-Upload Policy Judge and manual 1-click submission handoff."
+        rightSlot={
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
+              {campaigns.enabled ? `Active · ${activeCount} briefs` : 'Creator Mode'}
+            </span>
             <ToggleSwitch
               id="campaigns-enabled"
               checked={campaigns.enabled}
               onChange={(enabled) => updateCampaigns({ enabled })}
-              label="Enable Campaign Mode (Pay-Per-View Clipping Workflow)"
-              description="When disabled, standard 8-channel creator mode runs untouched. When enabled, linked campaigns steer moment extraction and enforce the Pre-Upload Policy Judge."
+              label="Enable Campaign Mode"
             />
           </div>
+        }
+      />
 
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+      {/* Card 1: Discovery & Compliance Filters */}
+      <StudioCard
+        title="Discovery & Compliance Filters"
+        description="Configure opportunity filters, Policy Judge score threshold, and optional JSON/Apify feed endpoints."
+      >
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <SliderField
               id="campaigns-compliance-score"
               label="Policy Judge Min Score"
@@ -471,17 +498,17 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
               max={100}
               step={1}
               unit="/100"
-              hint="Clips scoring below this threshold or hitting banned keywords/duration bounds are blocked before upload."
+              hint="Clips scoring below threshold or hitting banned keywords/duration bounds are blocked."
               onChange={(min_compliance_score) => updateCampaigns({ min_compliance_score })}
             />
 
-            <div className="flex items-center rounded-xl border border-border/70 bg-muted/30 px-4 py-3">
+            <div className="cf-recessed-surface flex items-center rounded-2xl px-4 py-3">
               <ToggleSwitch
                 id="campaigns-filter-open"
                 checked={campaigns.filters.open_only}
                 onChange={(open_only) => updateFilters({ open_only })}
                 label="Open Campaigns Only"
-                description="Filter out closed, paused, or depleted-budget campaigns during discovery."
+                description="Filter out closed, paused, or depleted-budget campaigns."
               />
             </div>
 
@@ -498,7 +525,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                 onChange={(e) =>
                   updateFilters({ min_cpm_usd: Math.max(0, Number(e.target.value) || 0) })
                 }
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
 
@@ -517,7 +544,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                     min_remaining_budget_usd: Math.max(0, Number(e.target.value) || 0),
                   })
                 }
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
           </div>
@@ -533,20 +560,20 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                     type="button"
                     data-testid={`campaign-filter-platform-${plat.id}`}
                     onClick={() => toggleFilterPlatform(plat.id)}
-                    className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
                       active
-                        ? 'border-primary bg-primary/15 text-foreground ring-1 ring-primary/35'
-                        : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
+                        ? 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                        : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                     }`}
                   >
                     <span
-                      className={`flex h-4 w-4 items-center justify-center rounded border ${
+                      className={`flex h-4 w-4 items-center justify-center rounded-full border ${
                         active
-                          ? 'border-primary bg-primary text-primary-foreground'
-                          : 'border-border bg-background'
+                          ? 'border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground'
+                          : 'border-border bg-background text-transparent'
                       }`}
                     >
-                      {active && <Check className="h-3 w-3" />}
+                      {active && <Check className="h-2.5 w-2.5" />}
                     </span>
                     {plat.label}
                   </button>
@@ -555,7 +582,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-4 border-t border-border/60 pt-4 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 md:grid-cols-3">
             <div className="md:col-span-2">
               <FieldLabel htmlFor="campaigns-feed-url" hint="HTTP JSON or Apify dataset API">
                 Discovery Feed URL
@@ -566,7 +593,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                 value={campaigns.discovery_feed_url}
                 placeholder="https://api.apify.com/v2/datasets/.../items?format=json"
                 onChange={(e) => updateCampaigns({ discovery_feed_url: e.target.value })}
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
 
@@ -580,24 +607,27 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                 value={campaigns.discovery_api_key_env_var}
                 placeholder="CAMPAIGN_DISCOVERY_API_KEY"
                 onChange={(e) => updateCampaigns({ discovery_api_key_env_var: e.target.value })}
-                className={`w-full rounded-lg border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary ${
-                  badDiscoveryEnv ? 'border-red-500' : 'border-border'
+                className={`w-full rounded-full border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)] ${
+                  badDiscoveryEnv ? 'border-foreground' : 'border-border'
                 }`}
               />
               {badDiscoveryEnv && (
-                <p className="mt-1 flex items-center gap-1 text-[11px] text-red-400">
-                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                <p className="mt-1.5 flex items-center gap-1.5 text-[11px] font-medium text-foreground">
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                   Use env var NAME only, never paste raw tokens.
                 </p>
               )}
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-background/50 p-3.5">
+          <div className="cf-recessed-surface flex flex-wrap items-center justify-between gap-3 rounded-2xl px-4 py-3">
             <div className="flex items-start gap-2 text-xs text-muted-foreground">
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-foreground" />
               <span>
-                CLI equivalent: <code>python -m clipforge.cli campaigns-discover --json --dry-run</code>
+                CLI equivalent:{' '}
+                <code className="font-mono text-foreground">
+                  python -m clipforge.cli campaigns-discover --json --dry-run
+                </code>
               </span>
             </div>
             <button
@@ -605,7 +635,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
               data-testid="discover-campaigns-btn"
               onClick={handleDiscoverCampaigns}
               disabled={discovering}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-primary/50 disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
             >
               <Search className="h-3.5 w-3.5" />
               {discovering ? 'Scanning...' : 'Preview Discovery Ranking'}
@@ -613,7 +643,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
           </div>
 
           {discovered.length > 0 && (
-            <div className="space-y-2.5 rounded-xl border border-border/80 bg-background/60 p-3.5">
+            <div className="cf-recessed-surface space-y-2.5 rounded-2xl p-4">
               <div className="text-xs font-semibold text-foreground">
                 Ranked Opportunities ({discovered.length})
               </div>
@@ -621,28 +651,28 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                 {discovered.map((item) => (
                   <div
                     key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/40 px-3 py-2.5"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-accent/70 px-4 py-3"
                   >
-                    <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-foreground">
-                        <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-primary">
+                        <span className="rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[10px] uppercase">
                           {item.marketplace}
                         </span>
                         <span className="truncate">{item.title}</span>
-                        <span className="rounded border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                        <span className="rounded-full border border-border bg-primary/10 px-2 py-0.5 font-mono text-[10px] text-foreground">
                           Score {item.opportunity_score}
                         </span>
                       </div>
                       <div className="text-[11px] text-muted-foreground">
-                        ${item.cpm_usd.toFixed(2)} CPM • $
-                        {item.budget_remaining_usd.toLocaleString()} budget left •{' '}
+                        ${item.cpm_usd.toFixed(2)} CPM · $
+                        {item.budget_remaining_usd.toLocaleString()} budget left ·{' '}
                         {item.platforms.join(', ')}
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => addDiscoveredToActive(item)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-primary px-2.5 py-1.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Add to Active
@@ -655,9 +685,9 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
         </div>
       </StudioCard>
 
-      {/* 2. Active Campaign Brief Manager */}
+      {/* Card 2: Active Campaign Brief Manager */}
       <StudioCard
-        title="Active Campaign Brief Manager"
+        title="Active Campaign Briefs"
         description="Configure briefs, policy rules, required hashtags, banned words, duration bounds, source URLs, and manual submission URLs."
         badge={`${activeCount}/${campaigns.active_campaigns.length} active`}
         rightSlot={
@@ -665,18 +695,18 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
             type="button"
             data-testid="add-campaign-btn"
             onClick={addCampaign}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
-            Add Campaign Brief
+            Add Brief
           </button>
         }
       >
         {campaigns.active_campaigns.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-border bg-background/40 p-6 text-center text-xs text-muted-foreground">
+          <div className="cf-recessed-surface rounded-2xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
             No active campaign briefs saved yet. Click{' '}
-            <strong className="text-foreground">+ Add Campaign Brief</strong> or preview discovered
-            Whop / Vyro campaigns above.
+            <strong className="text-foreground">+ Add Brief</strong> or preview discovered Whop /
+            Vyro campaigns above.
           </div>
         ) : (
           <div className="space-y-3">
@@ -686,28 +716,28 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                 <div
                   key={`${camp.id}-${idx}`}
                   data-testid={`campaign-card-${idx}`}
-                  className={`rounded-xl border p-4 transition-colors ${
+                  className={`rounded-2xl border p-4 transition-all ${
                     camp.enabled
-                      ? 'border-border/90 bg-muted/35'
-                      : 'border-border/40 bg-background/40 opacity-70'
+                      ? 'border-border bg-accent/70'
+                      : 'border-border/50 bg-accent/25 opacity-60'
                   }`}
                 >
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/15 text-primary">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground">
                         <Megaphone className="h-4 w-4" />
                       </div>
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-foreground">
                           <span className="truncate">{camp.name || camp.id}</span>
-                          <span className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+                          <span className="rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
                             {camp.marketplace}
                           </span>
                         </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          ${camp.cpm_usd.toFixed(2)} CPM • $
-                          {camp.budget_remaining_usd.toLocaleString()} budget • {camp.min_seconds}s–
-                          {camp.max_seconds}s • {camp.allowed_platforms.join(', ') || 'no platforms'}
+                        <div className="mt-0.5 text-[11px] text-muted-foreground">
+                          ${camp.cpm_usd.toFixed(2)} CPM · $
+                          {camp.budget_remaining_usd.toLocaleString()} budget · {camp.min_seconds}s–
+                          {camp.max_seconds}s · {camp.allowed_platforms.join(', ') || 'no platforms'}
                         </div>
                       </div>
                     </div>
@@ -722,7 +752,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                       <button
                         type="button"
                         onClick={() => setExpandedIdx(isExpanded ? null : idx)}
-                        className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-background/70 px-2.5 py-1.5 text-xs text-slate-200 hover:border-primary/50"
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                       >
                         {isExpanded ? (
                           <>
@@ -738,7 +768,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         type="button"
                         aria-label={`Remove ${camp.name}`}
                         onClick={() => removeCampaign(idx)}
-                        className="cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-red-500/15 hover:text-red-400"
+                        className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -746,7 +776,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                   </div>
 
                   {isExpanded && (
-                    <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
+                    <div className="mt-4 space-y-4 border-t border-border pt-4">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div className="sm:col-span-2">
                           <FieldLabel htmlFor={`camp-name-${idx}`}>Campaign Name</FieldLabel>
@@ -755,7 +785,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                             type="text"
                             value={camp.name}
                             onChange={(e) => updateCampaign(idx, { name: e.target.value })}
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                         <div>
@@ -765,7 +795,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                             type="text"
                             value={camp.id}
                             onChange={(e) => updateCampaign(idx, { id: e.target.value })}
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                         <div>
@@ -778,7 +808,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                 marketplace: e.target.value as CampaignMarketplace,
                               })
                             }
-                            className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           >
                             {CAMPAIGN_MARKETPLACES.map((mp) => (
                               <option key={mp.id} value={mp.id}>
@@ -801,7 +831,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                 cpm_usd: Math.max(0, Number(e.target.value) || 0),
                               })
                             }
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                         <div>
@@ -817,7 +847,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                 budget_remaining_usd: Math.max(0, Number(e.target.value) || 0),
                               })
                             }
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                         <div>
@@ -833,7 +863,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                 min_seconds: Math.max(1, Number(e.target.value) || 1),
                               })
                             }
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                         <div>
@@ -849,13 +879,16 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                 max_seconds: Math.max(1, Number(e.target.value) || 1),
                               })
                             }
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                       </div>
 
                       <div>
-                        <FieldLabel htmlFor={`camp-brief-${idx}`} hint="Used by Moment Extractor & Policy Judge">
+                        <FieldLabel
+                          htmlFor={`camp-brief-${idx}`}
+                          hint="Used by Moment Extractor & Policy Judge"
+                        >
                           Campaign Brief &amp; Policy Rules
                         </FieldLabel>
                         <textarea
@@ -864,7 +897,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                           value={camp.brief_text}
                           placeholder="Paste campaign guidelines, required hooks, visual rules, and disallowed topics..."
                           onChange={(e) => updateCampaign(idx, { brief_text: e.target.value })}
-                          className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                          className="w-full rounded-2xl border border-border bg-background/70 px-3.5 py-2.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                         />
                       </div>
 
@@ -909,7 +942,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                             onChange={(e) =>
                               updateCampaign(idx, { required_caption_prefix: e.target.value })
                             }
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                         <div>
@@ -922,7 +955,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                             value={camp.watermark_text}
                             placeholder="ClipForge"
                             onChange={(e) => updateCampaign(idx, { watermark_text: e.target.value })}
-                            className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                            className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                           />
                         </div>
                       </div>
@@ -939,16 +972,16 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                 key={`camp-${idx}-plat-${plat.id}`}
                                 type="button"
                                 onClick={() => toggleCampaignPlatform(idx, plat.id)}
-                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-all ${
                                   active
-                                    ? 'border-primary bg-primary/15 text-foreground'
-                                    : 'border-border bg-muted/40 text-muted-foreground'
+                                    ? 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                                    : 'border-border bg-background/70 text-[var(--cf-text-secondary)] hover:text-foreground'
                                 }`}
                               >
                                 <span
-                                  className={`flex h-3.5 w-3.5 items-center justify-center rounded border ${
+                                  className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${
                                     active
-                                      ? 'border-primary bg-primary text-primary-foreground'
+                                      ? 'border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground'
                                       : 'border-border bg-background'
                                   }`}
                                 >
@@ -985,19 +1018,22 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                               onChange={(e) =>
                                 updateCampaign(idx, { submission_page_url: e.target.value })
                               }
-                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                             />
-                            {camp.submission_page_url.trim() && (
-                              <a
-                                href={camp.submission_page_url.trim()}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                title="Open submission page"
-                                className="inline-flex shrink-0 items-center justify-center rounded-lg border border-border bg-muted p-2 text-slate-200 hover:border-primary/50"
-                              >
-                                <ExternalLink className="h-3.5 w-3.5" />
-                              </a>
-                            )}
+                            {(() => {
+                              const safeUrl = getSafeExternalUrl(camp.submission_page_url);
+                              return safeUrl ? (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Open submission page"
+                                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+                                >
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              ) : null;
+                            })()}
                           </div>
                         </div>
                       </div>
@@ -1010,17 +1046,17 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
         )}
       </StudioCard>
 
-      {/* 3. Submission Tracker (Manual Marketplace Handoff) */}
+      {/* Card 3: Submission Tracker */}
       <StudioCard
-        title="Submission Tracker (Manual 1-Click Handoff)"
-        description="Ready-to-submit live clip URLs exported to temp/campaign_submissions.json after Policy Judge approval. Copy your live URL and submit manually on Whop / Vyro."
-        badge={`${readyCount} ready • ${submissions.length} total`}
+        title="Submission Tracker"
+        description="Ready-to-submit live clip URLs exported to temp/campaign_submissions.json after Policy Judge approval."
+        badge={`${readyCount} ready · ${submissions.length} total`}
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => submissionsFileRef.current?.click()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-primary/50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
               <Upload className="h-3.5 w-3.5" />
               Import JSON
@@ -1029,7 +1065,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
               type="button"
               onClick={handleSyncSubmissionsApi}
               disabled={syncingTracker}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:border-primary/50 disabled:opacity-50"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingTracker ? 'animate-spin' : ''}`} />
               Sync Local API
@@ -1039,7 +1075,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       >
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 rounded-lg border border-border/70 bg-muted/40 p-1">
+            <div className="cf-recessed-surface inline-flex items-center gap-1 rounded-full p-1">
               {(
                 [
                   ['all', 'All'],
@@ -1051,10 +1087,10 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                   key={key}
                   type="button"
                   onClick={() => setStatusFilter(key)}
-                  className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                  className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
                     statusFilter === key
-                      ? 'bg-primary text-primary-foreground'
-                      : 'text-muted-foreground hover:text-foreground'
+                      ? 'bg-primary text-primary-foreground shadow-sm'
+                      : 'text-[var(--cf-text-secondary)] hover:text-foreground'
                   }`}
                 >
                   {label}
@@ -1072,9 +1108,9 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
           </div>
 
           {filteredSubmissions.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-background/40 p-6 text-center text-xs text-muted-foreground">
+            <div className="cf-recessed-surface rounded-2xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
               No submission records match this filter. Upload a campaign clip or import{' '}
-              <code>temp/campaign_submissions.json</code>.
+              <code className="font-mono text-foreground">temp/campaign_submissions.json</code>.
             </div>
           ) : (
             <div className="space-y-2.5">
@@ -1085,30 +1121,30 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                   <div
                     key={sub.submission_id}
                     data-testid={`submission-row-${sub.submission_id}`}
-                    className="flex flex-col gap-3 rounded-xl border border-border/80 bg-muted/35 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex flex-col gap-3 rounded-2xl border border-border bg-accent/65 p-4 sm:flex-row sm:items-center sm:justify-between"
                   >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-foreground">
-                        <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-200">
+                        <span className="rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[10px] uppercase">
                           {sub.marketplace}
                         </span>
                         <span className="truncate">{sub.campaign_name}</span>
-                        <span className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
+                        <span className="rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[10px] uppercase text-muted-foreground">
                           {sub.platform}
                         </span>
                         {sub.compliance_score != null && (
-                          <span className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-foreground">
                             <ShieldCheck className="h-3 w-3" />
                             {sub.compliance_score}/100
                           </span>
                         )}
                       </div>
-                      <div className="truncate font-mono text-[11px] text-sky-300">
+                      <div className="truncate font-mono text-[11px] text-[var(--cf-text-secondary)]">
                         {sub.published_url}
                       </div>
                       <div className="text-[11px] text-muted-foreground">
-                        Clip: <code>{sub.clip_id}</code>
-                        {sub.created_at ? ` • ${sub.created_at}` : ''}
+                        Clip: <code className="font-mono text-foreground">{sub.clip_id}</code>
+                        {sub.created_at ? ` · ${sub.created_at}` : ''}
                       </div>
                     </div>
 
@@ -1117,11 +1153,11 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         type="button"
                         data-testid={`copy-url-${sub.submission_id}`}
                         onClick={() => handleCopyUrl(sub.submission_id, sub.published_url)}
-                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-background/75 px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-primary/50"
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                       >
                         {isCopied ? (
                           <>
-                            <ClipboardCheck className="h-3.5 w-3.5 text-emerald-400" />
+                            <ClipboardCheck className="h-3.5 w-3.5" />
                             Copied!
                           </>
                         ) : (
@@ -1132,25 +1168,28 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         )}
                       </button>
 
-                      {sub.submission_page_url && (
-                        <a
-                          href={sub.submission_page_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
-                        >
-                          <ExternalLink className="h-3.5 w-3.5" />
-                          Submit Page
-                        </a>
-                      )}
+                      {(() => {
+                        const safeSubUrl = getSafeExternalUrl(sub.submission_page_url);
+                        return safeSubUrl ? (
+                          <a
+                            href={safeSubUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                            Submit Page
+                          </a>
+                        ) : null;
+                      })()}
 
                       <button
                         type="button"
                         onClick={() => handleToggleSubmissionStatus(sub)}
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
                           isReady
-                            ? 'border-amber-500/35 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
-                            : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                            ? 'border-border bg-background text-[var(--cf-text-secondary)] hover:text-foreground'
+                            : 'border-transparent bg-primary text-primary-foreground shadow-sm'
                         }`}
                       >
                         {isReady ? (

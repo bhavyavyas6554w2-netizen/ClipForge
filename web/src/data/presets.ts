@@ -274,10 +274,17 @@ export const FACECAM_POSITIONS: Array<{ id: FacecamPosition; label: string }> = 
   { id: 'bottom_right', label: 'Bottom Right' },
 ];
 
-export const SUBTITLE_POSITIONS: Array<{ id: SubtitlePosition; label: string; hint: string }> = [
-  { id: 'top', label: 'Top', hint: 'Y ~190px' },
-  { id: 'center', label: 'Center', hint: 'Mid frame' },
-  { id: 'bottom', label: 'Bottom Safe', hint: 'Above Shorts UI' },
+export const SUBTITLE_POSITIONS: Array<{
+  id: SubtitlePosition;
+  label: string;
+  hint: string;
+  xPercent: number;
+  yPercent: number;
+}> = [
+  { id: 'top', label: 'Top', hint: 'Y ~12%', xPercent: 50, yPercent: 12 },
+  { id: 'center', label: 'Center', hint: 'Mid frame', xPercent: 50, yPercent: 50 },
+  { id: 'bottom', label: 'Bottom', hint: 'Above Shorts UI', xPercent: 50, yPercent: 82 },
+  { id: 'custom', label: 'Custom', hint: 'Free X/Y', xPercent: 50, yPercent: 82 },
 ];
 
 export const SUBTITLE_WEIGHTS: Array<{ id: SubtitleWeight; label: string; numeric: number }> = [
@@ -454,12 +461,18 @@ export const SUBTITLE_FILTERS: Array<{
   },
 ];
 
-export const WATERMARK_POSITIONS: Array<{ id: WatermarkPosition; label: string }> = [
-  { id: 'top_left', label: 'Top Left' },
-  { id: 'top_right', label: 'Top Right' },
-  { id: 'bottom_left', label: 'Bottom Left' },
-  { id: 'bottom_right', label: 'Bottom Right' },
-  { id: 'none', label: 'Hidden (None)' },
+export const WATERMARK_POSITIONS: Array<{
+  id: WatermarkPosition;
+  label: string;
+  xPercent: number;
+  yPercent: number;
+}> = [
+  { id: 'top_left', label: 'Top Left', xPercent: 14, yPercent: 8 },
+  { id: 'top_right', label: 'Top Right', xPercent: 86, yPercent: 8 },
+  { id: 'bottom_left', label: 'Bottom Left', xPercent: 14, yPercent: 92 },
+  { id: 'bottom_right', label: 'Bottom Right', xPercent: 86, yPercent: 92 },
+  { id: 'custom', label: 'Custom', xPercent: 14, yPercent: 8 },
+  { id: 'none', label: 'Hidden', xPercent: 14, yPercent: 8 },
 ];
 
 export const SOURCE_PLATFORM_OPTIONS: Array<{

@@ -2,7 +2,13 @@ import { useState } from 'react';
 import { Globe, Plus, RotateCcw, Trash2, Video } from 'lucide-react';
 import { SOURCE_PLATFORM_OPTIONS, createDefaultConfig } from '../../data/presets';
 import type { ChannelConfig, ClipForgeConfig, SourcePlatform } from '../../types/config';
-import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+import {
+  FieldLabel,
+  PanelHeader,
+  SliderField,
+  StudioCard,
+  ToggleSwitch,
+} from '../ui/StudioControls';
 
 interface ChannelsPanelProps {
   config: ClipForgeConfig;
@@ -76,49 +82,55 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
 
   return (
     <div className="space-y-5">
-      <StudioCard
-        title="Monitored Video Source Channels"
-        description="YouTube (zero-quota Atom RSS + yt-dlp) plus Kick, Twitch, and any yt-dlp-supported channel or VOD URL."
-        badge={`${enabledCount}/${config.channels.length} enabled`}
+      <PanelHeader
+        title="Channels"
+        description="Zero-quota YouTube Atom RSS + yt-dlp alongside Kick, Twitch, and custom VOD URLs."
         rightSlot={
-          <button
-            type="button"
-            onClick={restoreDefaultChannels}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-muted px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-primary/50 hover:text-foreground"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Restore 8 Defaults
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
+              {enabledCount}/{config.channels.length} Enabled
+            </span>
+            <button
+              type="button"
+              onClick={restoreDefaultChannels}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Restore 8 Defaults
+            </button>
+          </div>
         }
-      >
+      />
+
+      {/* Card 1: Monitored Video Source Channels */}
+      <StudioCard title="Monitored Video Source Channels">
         <div className="space-y-3">
+          {/* Desktop Column Header Row */}
+          <div className="hidden grid-cols-12 gap-3 px-4 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase md:grid">
+            <span className="col-span-3">Creator / Channel</span>
+            <span className="col-span-2">Platform</span>
+            <span className="col-span-3">Channel ID / Source URL</span>
+            <span className="col-span-2">Handle</span>
+            <span className="col-span-2 text-right">Active</span>
+          </div>
+
           {config.channels.map((ch, idx) => {
             const plat = ch.platform ?? 'youtube';
             const isYouTube = plat === 'youtube';
-            const badgeColor =
-              plat === 'youtube'
-                ? 'bg-red-500/15 text-red-400'
-                : plat === 'kick'
-                  ? 'bg-emerald-500/15 text-emerald-400'
-                  : plat === 'twitch'
-                    ? 'bg-purple-500/15 text-purple-400'
-                    : 'bg-sky-500/15 text-sky-400';
 
             return (
               <div
                 key={`${ch.channel_id || ch.source_url || ch.name}-${idx}`}
                 data-testid={`channel-row-${idx}`}
-                className={`grid grid-cols-1 gap-3 rounded-xl border p-3.5 transition-colors md:grid-cols-12 md:items-center ${
+                className={`grid grid-cols-1 gap-3 rounded-2xl border p-3.5 transition-all md:grid-cols-12 md:items-center ${
                   ch.enabled
-                    ? 'border-border/90 bg-muted/55'
-                    : 'border-border/40 bg-background/40 opacity-65'
+                    ? 'border-border bg-accent/65'
+                    : 'border-border/50 bg-accent/25 opacity-55'
                 }`}
               >
                 <div className="flex items-center gap-2.5 md:col-span-3">
-                  <div
-                    className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${badgeColor}`}
-                  >
-                    {isYouTube ? <Video className="h-4 w-4" /> : <Globe className="h-4 w-4" />}
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-border bg-background text-foreground">
+                    {isYouTube ? <Video className="h-3.5 w-3.5" /> : <Globe className="h-3.5 w-3.5" />}
                   </div>
                   <div className="min-w-0 flex-1">
                     <input
@@ -127,7 +139,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                       value={ch.name}
                       onChange={(e) => updateChannel(idx, { name: e.target.value })}
                       placeholder="Creator Name"
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-foreground outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 text-xs font-medium text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   </div>
                 </div>
@@ -139,7 +151,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                     onChange={(e) =>
                       updateChannel(idx, { platform: e.target.value as SourcePlatform })
                     }
-                    className="w-full rounded-md border border-border/70 bg-background/80 px-2 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                    className="w-full cursor-pointer rounded-full border border-border bg-background/60 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                   >
                     {SOURCE_PLATFORM_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -157,7 +169,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                       value={ch.channel_id}
                       onChange={(e) => updateChannel(idx, { channel_id: e.target.value })}
                       placeholder="UC..."
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   ) : (
                     <input
@@ -173,7 +185,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                         SOURCE_PLATFORM_OPTIONS.find((p) => p.id === plat)?.urlPlaceholder ??
                         'Channel or VOD URL'
                       }
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-200 outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   )}
                 </div>
@@ -190,7 +202,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                         })
                       }
                       placeholder="@handle"
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 text-xs text-slate-300 outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 text-xs text-[var(--cf-text-secondary)] outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   ) : (
                     <input
@@ -198,15 +210,15 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                       aria-label={`Channel ${idx + 1} slug`}
                       value={ch.channel_id}
                       onChange={(e) => updateChannel(idx, { channel_id: e.target.value })}
-                      placeholder="slug (optional)"
-                      className="w-full rounded-md border border-border/70 bg-background/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-300 outline-none focus:border-primary"
+                      placeholder="slug / handle"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 font-mono text-xs text-[var(--cf-text-secondary)] outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   )}
                 </div>
 
-                <div className="flex items-center justify-end gap-3 md:col-span-2">
+                <div className="flex items-center justify-end gap-2 md:col-span-2">
                   <ToggleSwitch
-                    id={`ch-enabled-${idx}`}
+                    id={`channel-enabled-${idx}`}
                     checked={ch.enabled}
                     onChange={(enabled) => updateChannel(idx, { enabled })}
                     label=""
@@ -216,7 +228,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                     onClick={() => removeChannel(idx)}
                     title={`Remove ${ch.name}`}
                     aria-label={`Remove ${ch.name}`}
-                    className="cursor-pointer rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-red-500/15 hover:text-red-400"
+                    className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -225,9 +237,11 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
             );
           })}
 
-          {/* Add channel row */}
-          <div className="mt-4 rounded-xl border border-dashed border-border bg-background/40 p-4">
-            <div className="mb-3 text-xs font-semibold text-slate-200">Add Video Source Channel</div>
+          {/* Add Video Source Channel */}
+          <div className="cf-recessed-surface mt-4 rounded-2xl border border-dashed border-[var(--cf-outline-strong)]/60 p-4">
+            <div className="mb-3 text-xs font-semibold text-foreground">
+              Add Video Source Channel
+            </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
               <div className="md:col-span-2">
                 <FieldLabel htmlFor="add-channel-platform">Platform</FieldLabel>
@@ -235,7 +249,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                   id="add-channel-platform"
                   value={newPlatform}
                   onChange={(e) => setNewPlatform(e.target.value as SourcePlatform)}
-                  className="w-full rounded-lg border border-border bg-muted px-2.5 py-2 text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full cursor-pointer rounded-full border border-border bg-accent px-3 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 >
                   {SOURCE_PLATFORM_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -252,7 +266,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g. xQc"
-                  className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full rounded-full border border-border bg-accent px-3.5 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 />
               </div>
               <div className="md:col-span-3">
@@ -265,7 +279,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                   value={newChannelId}
                   onChange={(e) => setNewChannelId(e.target.value)}
                   placeholder={activeAddMeta.idPlaceholder}
-                  className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full rounded-full border border-border bg-accent px-3.5 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 />
               </div>
               <div className="md:col-span-2">
@@ -278,7 +292,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                       value={newHandle}
                       onChange={(e) => setNewHandle(e.target.value)}
                       placeholder="@handle"
-                      className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-accent px-3.5 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   </>
                 ) : (
@@ -290,7 +304,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                       value={newSourceUrl}
                       onChange={(e) => setNewSourceUrl(e.target.value)}
                       placeholder={activeAddMeta.urlPlaceholder}
-                      className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+                      className="w-full rounded-full border border-border bg-accent px-3.5 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   </>
                 )}
@@ -301,7 +315,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                   data-testid="add-channel-btn"
                   onClick={addChannel}
                   disabled={!canAdd}
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   Add
@@ -312,13 +326,14 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
         </div>
       </StudioCard>
 
+      {/* Card 2: 24h RSS Scanner Rules */}
       <StudioCard
         title="24h RSS Scanner Rules"
         description="Controls lookback window, RSS entries per feed, Shorts inclusion, and smart English audio filtering."
         badge={config.scanner.english_only ? 'English + AI Dubs' : 'All Languages'}
       >
         <div className="space-y-5">
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
             <SliderField
               id="scanner-lookback"
               label="Lookback Window"
@@ -354,7 +369,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                 }))
               }
             />
-            <div className="flex items-center rounded-xl border border-border/70 bg-muted/40 px-4 py-3">
+            <div className="cf-recessed-surface flex items-center rounded-2xl px-4 py-3">
               <ToggleSwitch
                 id="scanner-include-shorts"
                 checked={config.scanner.include_shorts}
@@ -367,7 +382,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
             </div>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-border/70 bg-muted/30 p-4">
+          <div className="cf-recessed-surface space-y-3 rounded-2xl p-4">
             <ToggleSwitch
               id="scanner-english-only"
               checked={config.scanner.english_only}
@@ -375,11 +390,11 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                 onChange((prev) => ({ ...prev, scanner: { ...prev.scanner, english_only } }))
               }
               label="English-Only Filter (Supports YouTube AI-Dubbed English)"
-              description="Non-English videos are skipped unless an English AI-dubbed audio track is available in yt-dlp formats."
+              description="Non-English videos are skipped unless an English AI-dubbed audio track is available."
             />
 
-            <div className="border-l-2 border-border/80 pl-4">
-              <div className="rounded-lg border border-border/60 bg-background/45 px-3.5 py-2.5">
+            <div className="border-l-2 border-border pl-4">
+              <div className="rounded-2xl border border-border bg-background/50 px-4 py-3">
                 <ToggleSwitch
                   id="scanner-allow-unknown-language"
                   checked={config.scanner.allow_unknown_language}
@@ -391,7 +406,7 @@ export function ChannelsPanel({ config, onChange }: ChannelsPanelProps) {
                     }))
                   }
                   label="Allow Unknown Language Videos"
-                  description="Keep videos if YouTube metadata has no language tags at all instead of false-skipping."
+                  description="Keep videos if YouTube metadata omits language tags instead of false-skipping."
                 />
               </div>
             </div>

@@ -2,9 +2,14 @@
 .env
 .env.*
 !.env.example
+web/.env*
+!web/.env.example
 credentials.json
+credentials*.json
 token.json
+token*.json
 youtube_token.json
+client_secret*.json
 cookies.txt
 *.pem
 *.key
@@ -52,6 +57,7 @@ landing/dist/
 
 # Local reference videos, screenshots & internal agent/dev docs
 video sorce/
+design_refs/
 GEMINI.md
 CLIPFORGE_PROJECT_SPEC.md
 PROGRESS.md

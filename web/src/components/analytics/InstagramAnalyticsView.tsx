@@ -60,15 +60,16 @@ export function InstagramAnalyticsView({
           {
             id: 'ig-reach',
             label: 'Accounts Reached',
-            color: '#ec4899',
+            color: 'var(--cf-primary)',
             values: instagram.daily_series.map((d) => d.reach),
             area: true,
           },
           {
             id: 'ig-visits',
             label: 'Profile Visits',
-            color: '#a855f7',
+            color: 'var(--cf-text-secondary)',
             values: instagram.daily_series.map((d) => d.profile_visits),
+            dashed: true,
           },
         ],
       };
@@ -80,7 +81,7 @@ export function InstagramAnalyticsView({
           {
             id: 'ig-eng',
             label: 'Accounts Engaged',
-            color: '#a855f7',
+            color: 'var(--cf-primary)',
             values: instagram.daily_series.map((d) => d.accounts_engaged),
             area: true,
           },
@@ -94,15 +95,16 @@ export function InstagramAnalyticsView({
           {
             id: 'ig-follows',
             label: 'New Follows',
-            color: '#22c55e',
+            color: 'var(--cf-primary)',
             values: instagram.daily_series.map((d) => d.follows),
             area: true,
           },
           {
             id: 'ig-unfollows',
             label: 'Unfollows',
-            color: '#f43f5e',
+            color: 'var(--cf-muted)',
             values: instagram.daily_series.map((d) => d.unfollows),
+            dashed: true,
           },
         ],
       };
@@ -113,14 +115,14 @@ export function InstagramAnalyticsView({
         {
           id: 'ig-views',
           label: 'Reels Views',
-          color: '#ec4899',
+          color: 'var(--cf-primary)',
           values: instagram.daily_series.map((d) => d.views),
           area: true,
         },
         {
           id: 'ig-reach',
           label: 'Accounts Reached',
-          color: '#a855f7',
+          color: 'var(--cf-text-secondary)',
           values: instagram.daily_series.map((d) => d.reach),
           dashed: true,
         },
@@ -133,9 +135,9 @@ export function InstagramAnalyticsView({
   return (
     <div className="cf-enter-up space-y-5" data-testid="analytics-view-instagram">
       {/* Instagram Insights Header */}
-      <div className="studio-surface flex flex-col justify-between gap-4 rounded-xl border border-pink-500/25 p-4 md:flex-row md:items-center">
-        <div className="flex items-center gap-3">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-pink-500/25 to-purple-500/25 text-pink-400">
+      <div className="cf-glass-panel flex flex-col justify-between gap-4 rounded-3xl p-4 sm:p-5 md:flex-row md:items-center">
+        <div className="flex items-center gap-3.5">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-border bg-accent text-foreground">
             <InstagramBrandIcon className="h-5 w-5" />
           </div>
           <div>
@@ -143,10 +145,10 @@ export function InstagramAnalyticsView({
               <h2 className="text-sm font-bold text-foreground">
                 Instagram Insights — {conn?.account_name || instagram.profile_summary.username}
               </h2>
-              <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[10px] text-slate-300">
+              <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
                 {formatCompactNumber(instagram.profile_summary.followers_count)} followers
               </span>
-              <span className="rounded-md bg-muted px-2 py-0.5 font-mono text-[10px] text-slate-300">
+              <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
                 {instagram.profile_summary.media_count} posts
               </span>
             </div>
@@ -181,8 +183,7 @@ export function InstagramAnalyticsView({
               subtitle="plays + replays"
               active={overviewMetric === 'views'}
               onClick={() => setOverviewMetric('views')}
-              accentColor="#ec4899"
-              icon={<Eye className="h-4 w-4 text-pink-400" />}
+              icon={<Eye className="h-4 w-4" />}
               sparkValues={instagram.daily_series.map((d) => d.views)}
             />
             <KpiStatCard
@@ -192,8 +193,7 @@ export function InstagramAnalyticsView({
               subtitle="unique accounts"
               active={overviewMetric === 'reach'}
               onClick={() => setOverviewMetric('reach')}
-              accentColor="#a855f7"
-              icon={<Users className="h-4 w-4 text-purple-400" />}
+              icon={<Users className="h-4 w-4" />}
               sparkValues={instagram.daily_series.map((d) => d.reach)}
             />
             <KpiStatCard
@@ -203,8 +203,7 @@ export function InstagramAnalyticsView({
               subtitle="unique interactions"
               active={overviewMetric === 'engaged'}
               onClick={() => setOverviewMetric('engaged')}
-              accentColor="#c084fc"
-              icon={<Heart className="h-4 w-4 text-rose-400" />}
+              icon={<Heart className="h-4 w-4" />}
               sparkValues={instagram.daily_series.map((d) => d.accounts_engaged)}
             />
             <KpiStatCard
@@ -212,8 +211,7 @@ export function InstagramAnalyticsView({
               valueText={formatCompactNumber(instagram.kpis.profile_activity.value)}
               deltaPct={instagram.kpis.profile_activity.delta_pct}
               subtitle={`${formatCompactNumber(instagram.kpis.profile_activity.external_link_taps)} link taps`}
-              accentColor="#f472b6"
-              icon={<Link2 className="h-4 w-4 text-pink-300" />}
+              icon={<Link2 className="h-4 w-4" />}
             />
             <KpiStatCard
               title="Net Followers"
@@ -222,8 +220,7 @@ export function InstagramAnalyticsView({
               subtitle={`+${instagram.kpis.followers_gained.follows} / -${instagram.kpis.followers_gained.unfollows}`}
               active={overviewMetric === 'followers'}
               onClick={() => setOverviewMetric('followers')}
-              accentColor="#22c55e"
-              icon={<UserPlus className="h-4 w-4 text-emerald-400" />}
+              icon={<UserPlus className="h-4 w-4" />}
               sparkValues={instagram.daily_series.map((d) => d.net_follows)}
             />
           </div>
@@ -255,17 +252,17 @@ export function InstagramAnalyticsView({
                       {
                         label: 'Non-followers (Discovery)',
                         value: instagram.reach_split.non_followers_pct,
-                        color: '#ec4899',
+                        color: 'var(--cf-primary)',
                       },
                       {
                         label: 'Followers',
                         value: instagram.reach_split.followers_pct,
-                        color: '#a855f7',
+                        color: 'var(--cf-text-secondary)',
                       },
                     ]}
                   />
                   <div className="border-t border-border/60 pt-3">
-                    <div className="mb-1.5 text-[11px] font-medium text-slate-300">
+                    <div className="mb-1.5 text-[11px] font-medium text-[var(--cf-text-secondary)]">
                       Views by Follower Status
                     </div>
                     <HorizontalRatioBar
@@ -273,12 +270,12 @@ export function InstagramAnalyticsView({
                         {
                           label: 'Non-followers',
                           pct: instagram.reach_split.views_non_followers_pct,
-                          color: '#ec4899',
+                          color: 'var(--cf-primary)',
                         },
                         {
                           label: 'Followers',
                           pct: instagram.reach_split.views_followers_pct,
-                          color: '#a855f7',
+                          color: 'var(--cf-text-secondary)',
                         },
                       ]}
                     />
@@ -288,27 +285,27 @@ export function InstagramAnalyticsView({
 
               <StudioCard title="Profile Activity Funnel" description="Reach → Profile → Action">
                 <div className="space-y-2.5 text-xs">
-                  <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
-                    <span className="text-slate-300">Accounts Reached</span>
-                    <span className="font-mono font-bold text-foreground">
+                  <div className="cf-recessed-surface flex items-center justify-between rounded-2xl px-3.5 py-2.5">
+                    <span className="text-[var(--cf-text-secondary)]">Accounts Reached</span>
+                    <span className="font-mono font-bold text-foreground tabular-nums">
                       {formatCompactNumber(instagram.profile_funnel.accounts_reached)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
-                    <span className="text-slate-300">Profile Visits</span>
-                    <span className="font-mono font-bold text-pink-300">
+                  <div className="cf-recessed-surface flex items-center justify-between rounded-2xl px-3.5 py-2.5">
+                    <span className="text-[var(--cf-text-secondary)]">Profile Visits</span>
+                    <span className="font-mono font-bold text-foreground tabular-nums">
                       {formatCompactNumber(instagram.profile_funnel.profile_visits)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg bg-muted/40 px-3 py-2">
-                    <span className="text-slate-300">External Link Taps</span>
-                    <span className="font-mono font-bold text-purple-300">
+                  <div className="cf-recessed-surface flex items-center justify-between rounded-2xl px-3.5 py-2.5">
+                    <span className="text-[var(--cf-text-secondary)]">External Link Taps</span>
+                    <span className="font-mono font-bold text-foreground tabular-nums">
                       {formatCompactNumber(instagram.profile_funnel.external_link_taps)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between rounded-lg bg-emerald-500/10 px-3 py-2">
-                    <span className="text-emerald-300">New Follows from Content</span>
-                    <span className="font-mono font-bold text-emerald-400">
+                  <div className="flex items-center justify-between rounded-2xl border border-[var(--cf-outline)] bg-accent px-3.5 py-2.5">
+                    <span className="font-medium text-foreground">New Follows from Content</span>
+                    <span className="font-mono font-bold text-foreground tabular-nums">
                       +{formatCompactNumber(instagram.profile_funnel.follows_from_content)}
                     </span>
                   </div>
@@ -327,38 +324,37 @@ export function InstagramAnalyticsView({
               title="Reels Skip Rate"
               valueText={`${instagram.reels_metrics.reels_skip_rate_pct}%`}
               subtitle="3s swipe-away rate"
-              accentColor="#22c55e"
-              icon={<Sparkles className="h-4 w-4 text-emerald-400" />}
+              icon={<Sparkles className="h-4 w-4" />}
             />
             <KpiStatCard
               title="Avg Watch Time"
               valueText={formatDurationSec(instagram.reels_metrics.avg_watch_time_sec)}
               subtitle={`${instagram.reels_metrics.total_watch_time_hours} hrs total`}
-              icon={<Clock className="h-4 w-4 text-pink-400" />}
+              icon={<Clock className="h-4 w-4" />}
             />
             <KpiStatCard
               title="Likes"
               valueText={formatCompactNumber(instagram.reels_metrics.likes)}
               subtitle="heart taps"
-              icon={<Heart className="h-4 w-4 text-rose-400" />}
+              icon={<Heart className="h-4 w-4" />}
             />
             <KpiStatCard
               title="Comments"
               valueText={formatCompactNumber(instagram.reels_metrics.comments)}
               subtitle="conversations"
-              icon={<MessageCircle className="h-4 w-4 text-sky-400" />}
+              icon={<MessageCircle className="h-4 w-4" />}
             />
             <KpiStatCard
               title="Sends / Shares"
               valueText={formatCompactNumber(instagram.reels_metrics.shares_sends)}
               subtitle={`${instagram.reels_metrics.sends_per_reach_pct}% per reach`}
-              icon={<Send className="h-4 w-4 text-emerald-400" />}
+              icon={<Send className="h-4 w-4" />}
             />
             <KpiStatCard
               title="Saves"
               valueText={formatCompactNumber(instagram.reels_metrics.saves)}
               subtitle={`${instagram.reels_metrics.saves_per_reach_pct}% per reach`}
-              icon={<Bookmark className="h-4 w-4 text-amber-400" />}
+              icon={<Bookmark className="h-4 w-4" />}
             />
           </div>
 
@@ -375,13 +371,13 @@ export function InstagramAnalyticsView({
                   {
                     label: 'Initial Plays',
                     value: instagram.reels_metrics.initial_plays,
-                    color: '#ec4899',
+                    color: 'var(--cf-primary)',
                     displayText: formatCompactNumber(instagram.reels_metrics.initial_plays),
                   },
                   {
                     label: 'Replays (Loops)',
                     value: instagram.reels_metrics.replays,
-                    color: '#a855f7',
+                    color: 'var(--cf-text-secondary)',
                     displayText: formatCompactNumber(instagram.reels_metrics.replays),
                   },
                 ]}
@@ -393,18 +389,18 @@ export function InstagramAnalyticsView({
               title="Where Views Come From (Placements)"
               description="Breakdown across Reels Tab, Explore, Main Feed, Stories Reshares, Profile & Audio."
             >
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 {instagram.placement_breakdown.map((pl) => (
-                  <div key={pl.placement} className="space-y-1">
+                  <div key={pl.placement} className="space-y-1.5">
                     <div className="flex justify-between text-xs">
-                      <span className="text-slate-200">{pl.placement}</span>
-                      <span className="font-mono text-slate-300">
+                      <span className="text-foreground">{pl.placement}</span>
+                      <span className="font-mono text-[var(--cf-text-secondary)] tabular-nums">
                         {formatCompactNumber(pl.views)} ({pl.share_pct}%)
                       </span>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[var(--cf-surface-elevated)]">
                       <div
-                        className="h-full rounded-full bg-gradient-to-r from-pink-500 to-purple-500"
+                        className="h-full rounded-full bg-primary transition-all"
                         style={{ width: `${pl.share_pct}%` }}
                       />
                     </div>
@@ -437,7 +433,7 @@ export function InstagramAnalyticsView({
                     <tr
                       key={clip.clip_id}
                       onClick={() => onSelectClip(clip)}
-                      className="cursor-pointer transition-colors hover:bg-pink-500/5"
+                      className="cursor-pointer transition-colors hover:bg-accent/50"
                     >
                       <td className="py-2.5 pr-3">
                         <div className="max-w-[260px] truncate font-semibold text-foreground">
@@ -447,22 +443,22 @@ export function InstagramAnalyticsView({
                           {clip.published_at} • +{clip.instagram.follows_from_reel} follows
                         </div>
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-emerald-400">
+                      <td className="py-2.5 pr-3 text-right font-mono font-semibold text-foreground tabular-nums">
                         {clip.instagram.skip_rate_pct}%
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-300">
+                      <td className="py-2.5 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
                         {formatDurationSec(clip.instagram.avg_watch_sec)}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-300">
+                      <td className="py-2.5 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
                         {formatCompactNumber(clip.instagram.reach)}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-slate-300">
+                      <td className="py-2.5 pr-3 text-right font-mono text-[var(--cf-text-secondary)] tabular-nums">
                         {formatCompactNumber(clip.instagram.likes)}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-pink-300">
+                      <td className="py-2.5 pr-3 text-right font-mono font-medium text-foreground tabular-nums">
                         {formatCompactNumber(clip.instagram.shares)}
                       </td>
-                      <td className="py-2.5 pr-3 text-right font-mono text-amber-300">
+                      <td className="py-2.5 pr-3 text-right font-mono font-medium text-foreground tabular-nums">
                         {formatCompactNumber(clip.instagram.saves)}
                       </td>
                       <td className="py-2.5 text-right font-mono font-bold text-foreground tabular-nums">
@@ -493,15 +489,16 @@ export function InstagramAnalyticsView({
                   {
                     id: 'follows',
                     label: 'Follows',
-                    color: '#22c55e',
+                    color: 'var(--cf-primary)',
                     values: instagram.daily_series.map((d) => d.follows),
                     area: true,
                   },
                   {
                     id: 'unfollows',
                     label: 'Unfollows',
-                    color: '#f43f5e',
+                    color: 'var(--cf-muted)',
                     values: instagram.daily_series.map((d) => d.unfollows),
+                    dashed: true,
                   },
                 ]}
                 height={220}
@@ -519,10 +516,10 @@ export function InstagramAnalyticsView({
                       key={d}
                       type="button"
                       onClick={() => setActiveDay(d)}
-                      className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                      className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
                         activeDay === d
-                          ? 'bg-pink-500 text-white'
-                          : 'bg-muted text-muted-foreground hover:text-foreground'
+                          ? 'border-[var(--cf-outline-strong)] bg-primary font-semibold text-primary-foreground'
+                          : 'border-border bg-accent text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       {d}
@@ -533,7 +530,7 @@ export function InstagramAnalyticsView({
             >
               <div className="space-y-2">
                 <MicroBarHistogram
-                  barColor="#ec4899"
+                  barColor="var(--cf-primary)"
                   height={136}
                   valueFormatter={(v) => `${v}% active`}
                   items={activeHoursForDay.map((val, idx) => ({
@@ -572,13 +569,16 @@ export function InstagramAnalyticsView({
                   ? instagram.audience.top_cities
                   : instagram.audience.top_countries
                 ).map((loc) => (
-                  <div key={loc.name} className="space-y-1">
+                  <div key={loc.name} className="space-y-1.5">
                     <div className="flex justify-between text-xs">
-                      <span className="text-slate-200">{loc.name}</span>
-                      <span className="font-mono text-foreground">{loc.pct}%</span>
+                      <span className="text-foreground">{loc.name}</span>
+                      <span className="font-mono font-medium text-foreground tabular-nums">{loc.pct}%</span>
                     </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                      <div className="h-full rounded-full bg-pink-500" style={{ width: `${loc.pct * 3}%` }} />
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--cf-surface-elevated)]">
+                      <div
+                        className="h-full rounded-full bg-primary transition-all"
+                        style={{ width: `${Math.min(100, loc.pct * 3)}%` }}
+                      />
                     </div>
                   </div>
                 ))}
@@ -611,13 +611,16 @@ export function InstagramAnalyticsView({
                         ? ag.women_pct
                         : ag.all_pct;
                   return (
-                    <div key={ag.bracket} className="space-y-1">
+                    <div key={ag.bracket} className="space-y-1.5">
                       <div className="flex justify-between text-xs">
-                        <span className="font-mono text-slate-300">{ag.bracket}</span>
-                        <span className="font-mono text-foreground">{val}%</span>
+                        <span className="font-mono text-[var(--cf-text-secondary)]">{ag.bracket}</span>
+                        <span className="font-mono font-medium text-foreground tabular-nums">{val}%</span>
                       </div>
-                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                        <div className="h-full rounded-full bg-purple-400" style={{ width: `${val}%` }} />
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--cf-surface-elevated)]">
+                        <div
+                          className="h-full rounded-full bg-primary transition-all"
+                          style={{ width: `${val}%` }}
+                        />
                       </div>
                     </div>
                   );
@@ -633,12 +636,12 @@ export function InstagramAnalyticsView({
                   {
                     label: instagram.audience.gender[0]?.label ?? 'Men',
                     value: instagram.audience.gender[0]?.pct ?? 71.5,
-                    color: '#a855f7',
+                    color: 'var(--cf-primary)',
                   },
                   {
                     label: instagram.audience.gender[1]?.label ?? 'Women',
                     value: instagram.audience.gender[1]?.pct ?? 28.5,
-                    color: '#ec4899',
+                    color: 'var(--cf-text-secondary)',
                   },
                 ]}
               />

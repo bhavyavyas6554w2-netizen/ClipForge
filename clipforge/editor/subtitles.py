@@ -294,9 +294,23 @@ def group_words_into_lines(
     return fixed
 
 
-def _resolve_position_layout(position: str, canvas_w: int, canvas_h: int) -> tuple[int, int, int, int]:
+def _resolve_position_layout(
+    position: str,
+    canvas_w: int,
+    canvas_h: int,
+    x_percent: float | None = None,
+    y_percent: float | None = None,
+) -> tuple[int, int, int, int]:
     """Return (alignment, margin_v, anchor_x, anchor_y) for ASS PlayRes 1080x1920."""
     pos = position.strip().lower().replace("-", "_")
+    if pos == "custom" or x_percent is not None or y_percent is not None:
+        fallback_y = 12.0 if pos == "top" else (50.0 if pos == "center" else 82.0)
+        xp = max(0.0, min(100.0, float(50.0 if x_percent is None else x_percent)))
+        yp = max(0.0, min(100.0, float(fallback_y if y_percent is None else y_percent)))
+        anchor_x = int(round((xp / 100.0) * canvas_w))
+        anchor_y = int(round((yp / 100.0) * canvas_h))
+        return 5, 0, anchor_x, anchor_y
+
     cx = canvas_w // 2
     if pos == "top":
         return 8, 170, cx, 190
@@ -475,10 +489,18 @@ def generate_ass_subtitles(
         style["back_color"] = "&H70000000"
         style["outline_color"] = "&H70000000"
 
+    pos_norm = subtitles_cfg.position.strip().lower().replace("-", "_")
+    is_custom_xy = (
+        pos_norm == "custom"
+        or subtitles_cfg.x_percent is not None
+        or subtitles_cfg.y_percent is not None
+    )
     alignment, margin_v, anchor_x, anchor_y = _resolve_position_layout(
         subtitles_cfg.position,
         canvas_w=canvas_w,
         canvas_h=canvas_h,
+        x_percent=subtitles_cfg.x_percent,
+        y_percent=subtitles_cfg.y_percent,
     )
 
     font_size = max(24, int(subtitles_cfg.size))
@@ -520,7 +542,18 @@ def generate_ass_subtitles(
             anchor_y=anchor_y,
             entry_blur=bool(style["entry_blur"]),
         )
-        base_extra = f"{style['extra_tag']}{entry_tag}"
+        # Keep \an5\pos(x,y) explicit when custom placement is active unless \move already places the line.
+        pos_prefix = ""
+        glow_pos_prefix = ""
+        if is_custom_xy:
+            if canonical_anim == "mask_slide_up":
+                pos_prefix = r"\an5"
+                glow_pos_prefix = rf"\an5\move({anchor_x},{anchor_y + 36},{anchor_x},{anchor_y},0,160)\fad(100,40)"
+            else:
+                pos_prefix = rf"\an5\pos({anchor_x},{anchor_y})"
+                glow_pos_prefix = pos_prefix
+
+        base_extra = f"{pos_prefix}{style['extra_tag']}{entry_tag}"
 
         def _emit_dialogue(layer: int, start_s: float, end_s: float, text_body: str) -> None:
             events.append(
@@ -563,7 +596,7 @@ def generate_ass_subtitles(
                         0,
                         slice_start,
                         slice_end,
-                        rf"{{\blur{style['glow_blur']}\bord{style['outline'] + 4}"
+                        rf"{{{glow_pos_prefix}\blur{style['glow_blur']}\bord{style['outline'] + 4}"
                         rf"\3c{style['glow_color']}&\alpha&H{style['glow_alpha']}&}}{glow_text}",
                     )
                 _emit_dialogue(1, slice_start, slice_end, f"{prefix}{line_body}")
@@ -573,17 +606,18 @@ def generate_ass_subtitles(
 
             if canonical_anim == "glitch_rgb_split" or style["rgb_split"]:
                 glitch_end = min(line.end, line.start + 0.16)
+                an_prefix = r"\an5" if is_custom_xy else ""
                 _emit_dialogue(
                     0,
                     line.start,
                     glitch_end,
-                    rf"{{\pos({anchor_x - 5},{anchor_y})\c&H00FFFF00&\bord2\shad0}}{esc_line}",
+                    rf"{{{an_prefix}\pos({anchor_x - 5},{anchor_y})\c&H00FFFF00&\bord2\shad0}}{esc_line}",
                 )
                 _emit_dialogue(
                     0,
                     line.start,
                     glitch_end,
-                    rf"{{\pos({anchor_x + 5},{anchor_y})\c&H00FF00FF&\bord2\shad0}}{esc_line}",
+                    rf"{{{an_prefix}\pos({anchor_x + 5},{anchor_y})\c&H00FF00FF&\bord2\shad0}}{esc_line}",
                 )
 
             if style["glow_layer"]:
@@ -591,7 +625,7 @@ def generate_ass_subtitles(
                     0,
                     line.start,
                     line.end,
-                    rf"{{\blur{style['glow_blur']}\bord{style['outline'] + 4}"
+                    rf"{{{glow_pos_prefix}\blur{style['glow_blur']}\bord{style['outline'] + 4}"
                     rf"\3c{style['glow_color']}&\alpha&H{style['glow_alpha']}&}}{esc_line}",
                 )
 

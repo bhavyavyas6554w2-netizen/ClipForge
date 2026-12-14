@@ -1,6 +1,7 @@
 /* Adapted from 21st.dev Segmented Control (https://21st.dev/flohoeller_5a53e102/segmented-control) */
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -9,6 +10,8 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { motion } from 'framer-motion';
+import { LIQUID_PILL_SPRING, TACTILE_TAP } from '../../utils/motion';
 
 export interface SegmentOption<T extends string = string> {
   value: T;
@@ -46,23 +49,23 @@ const css = `
 @property --ui-seg-fade-r { syntax: "<length>"; inherits: false; initial-value: 0px; }
 
 .ui-seg {
-  --ui-seg-tray: #111116;
-  --ui-seg-pill: #1f1f28;
-  --ui-seg-line: rgba(255, 255, 255, 0.09);
-  --ui-seg-ink: #fafafa;
-  --ui-seg-text: #d4d4dc;
-  --ui-seg-soft: #8a8a98;
-  --ui-seg-count: rgba(255, 255, 255, 0.08);
-  --ui-seg-accent: #fafafa;
-  --ui-seg-accent-soft: rgba(255, 255, 255, 0.09);
-  --ui-seg-pill-shadow: 0 0 0 1px rgba(255, 255, 255, 0.16), 0 4px 12px -2px rgba(0, 0, 0, 0.65);
-  --ui-seg-focus: color-mix(in oklab, var(--color-ring, #f5b932) 45%, transparent);
-  --ui-seg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --ui-seg-tray: var(--cf-surface-recessed, #0A0A0A);
+  --ui-seg-pill: var(--cf-primary, #FAFAFA);
+  --ui-seg-line: var(--cf-glass-border, rgba(255, 255, 255, 0.1));
+  --ui-seg-ink: var(--cf-on-primary, #0A0A0A);
+  --ui-seg-text: var(--cf-on-surface, #FAFAFA);
+  --ui-seg-soft: var(--cf-text-secondary, #A3A3A3);
+  --ui-seg-count: var(--cf-surface-elevated, #262626);
+  --ui-seg-accent: var(--cf-on-surface, #FAFAFA);
+  --ui-seg-accent-soft: var(--cf-surface-elevated, #262626);
+  --ui-seg-pill-shadow: var(--cf-active-glow, 0 0 18px rgba(255, 255, 255, 0.15));
+  --ui-seg-focus: color-mix(in oklab, var(--cf-primary, #FAFAFA) 45%, transparent);
+  --ui-seg-ease: cubic-bezier(0.2, 0, 0, 1);
   --ui-seg-h: 32px;
-  --ui-seg-px: 12px;
-  --ui-seg-fs: 13px;
-  --ui-seg-r: 10px;
-  --ui-seg-pad: 3px;
+  --ui-seg-px: 14px;
+  --ui-seg-fs: 12.5px;
+  --ui-seg-r: 9999px;
+  --ui-seg-pad: 4px;
   --ui-seg-icon: 15px;
   --ui-seg-gap: 20px;
   box-sizing: border-box;
@@ -79,8 +82,8 @@ const css = `
   color: var(--ui-seg-soft);
   -webkit-font-smoothing: antialiased;
 }
-.ui-seg[data-size="sm"] { --ui-seg-h: 28px; --ui-seg-px: 10px; --ui-seg-fs: 12px; --ui-seg-r: 8px; --ui-seg-pad: 2px; --ui-seg-icon: 14px; --ui-seg-gap: 16px; }
-.ui-seg[data-size="lg"] { --ui-seg-h: 36px; --ui-seg-px: 16px; --ui-seg-fs: 13.5px; --ui-seg-r: 12px; --ui-seg-pad: 4px; --ui-seg-icon: 16px; --ui-seg-gap: 24px; }
+.ui-seg[data-size="sm"] { --ui-seg-h: 28px; --ui-seg-px: 11px; --ui-seg-fs: 12px; --ui-seg-r: 9999px; --ui-seg-pad: 3px; --ui-seg-icon: 14px; --ui-seg-gap: 16px; }
+.ui-seg[data-size="lg"] { --ui-seg-h: 36px; --ui-seg-px: 18px; --ui-seg-fs: 13px; --ui-seg-r: 9999px; --ui-seg-pad: 4px; --ui-seg-icon: 16px; --ui-seg-gap: 24px; }
 .ui-seg[data-full] { display: flex; width: 100%; }
 .ui-seg[data-disabled] { opacity: 0.5; pointer-events: none; }
 .ui-seg *, .ui-seg *::before, .ui-seg *::after { box-sizing: border-box; }
@@ -139,7 +142,7 @@ const css = `
   .ui-seg__opt:not([data-active]):not(:disabled):hover { color: var(--ui-seg-text); }
 }
 
-.ui-seg__content { display: inline-flex; flex: none; align-items: center; gap: 6px; }
+.ui-seg__content { position: relative; z-index: 1; display: inline-flex; flex: none; align-items: center; gap: 6px; }
 .ui-seg__icon { display: grid; place-items: center; width: var(--ui-seg-icon); height: var(--ui-seg-icon); overflow: hidden; }
 .ui-seg__icon svg { width: 100%; height: 100%; }
 
@@ -162,42 +165,36 @@ const css = `
   font-variant-numeric: tabular-nums;
   color: var(--ui-seg-text);
 }
+.ui-seg__opt[data-active] .ui-seg__count { background: color-mix(in oklab, var(--ui-seg-ink) 14%, transparent); color: var(--ui-seg-ink); }
+.ui-seg__opt[data-active] .ui-seg__badge { background: color-mix(in oklab, var(--ui-seg-ink) 14%, transparent); color: var(--ui-seg-ink); }
 .ui-seg__badge {
   display: inline-flex;
   align-items: center;
   height: 18px;
   padding: 0 6px;
-  border-radius: 6px;
+  border-radius: 9999px;
   background: var(--ui-seg-accent-soft);
   font-size: 11px;
   font-weight: 500;
   color: var(--ui-seg-accent);
 }
 
-.ui-seg__pill {
+.ui-seg__motion-pill {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  right: 100%;
+  inset: 0;
   z-index: 0;
   border-radius: calc(var(--ui-seg-r) - var(--ui-seg-pad));
   background: var(--ui-seg-pill);
   box-shadow: var(--ui-seg-pill-shadow);
-  opacity: 0;
   pointer-events: none;
-  transition: left 340ms var(--ui-seg-ease), right 340ms var(--ui-seg-ease), scale 200ms var(--ui-seg-ease), opacity 160ms ease;
 }
-.ui-seg__pill[data-dir="right"] { transition-duration: 380ms, 250ms, 200ms, 160ms; }
-.ui-seg__pill[data-dir="left"] { transition-duration: 250ms, 380ms, 200ms, 160ms; }
-.ui-seg[data-pressed]:not([data-variant="underline"]) .ui-seg__pill { scale: 0.97; }
 
-.ui-seg[data-variant="underline"] { --ui-seg-px: 2px; border: 0; border-radius: 0; background: none; box-shadow: inset 0 -1px 0 var(--ui-seg-line); }
+.ui-seg[data-variant="underline"] { --ui-seg-px: 2px; --ui-seg-ink: var(--cf-on-surface, #FAFAFA); border: 0; border-radius: 0; background: none; box-shadow: inset 0 -1px 0 var(--ui-seg-line); }
 .ui-seg[data-variant="underline"] .ui-seg__scroller { padding: 0; }
 .ui-seg[data-variant="underline"]:not([data-full]) .ui-seg__track { gap: var(--ui-seg-gap); }
 .ui-seg[data-variant="underline"][data-full] { --ui-seg-px: 10px; }
 .ui-seg[data-variant="underline"] .ui-seg__opt { height: calc(var(--ui-seg-h) + 6px); border-radius: 6px; }
-.ui-seg[data-variant="underline"] .ui-seg__pill { top: auto; height: 2px; border-radius: 2px 2px 0 0; background: var(--ui-seg-accent); box-shadow: none; }
+.ui-seg[data-variant="underline"] .ui-seg__motion-pill { top: auto; bottom: 0; left: 0; right: 0; height: 2px; border-radius: 2px 2px 0 0; background: var(--ui-seg-accent); box-shadow: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .ui-seg *, .ui-seg *::before, .ui-seg *::after { animation: none !important; transition: none !important; }
@@ -234,13 +231,11 @@ export function SegmentedControl<T extends string = string>({
   );
   const current = value !== undefined ? value : inner;
 
+  const pillLayoutId = useId();
   const root = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
-  const pill = useRef<HTMLSpanElement>(null);
   const latest = useRef(current);
-  const gliding = useRef(false);
-  const glideTimer = useRef(0);
   const placed = useRef<T | undefined>(undefined);
   const press = useRef<{
     id: number;
@@ -272,42 +267,15 @@ export function SegmentedControl<T extends string = string>({
     if (!els.length || !track.current) return;
     const cs = getComputedStyle(els[0]);
     const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
-    const widths = els.map((b) => (b.firstElementChild as HTMLElement).offsetWidth + pad);
+    const widths = els.map((b) => {
+      const contentEl = b.querySelector<HTMLElement>('.ui-seg__content');
+      return (contentEl ? contentEl.offsetWidth : b.offsetWidth) + pad;
+    });
     if (fullWidth) {
       track.current.style.setProperty('--ui-seg-min', `${Math.max(...widths)}px`);
       els.forEach((b) => (b.style.width = ''));
     } else {
       els.forEach((b, i) => (b.style.width = `${widths[i]}px`));
-    }
-  };
-
-  const place = (animate: boolean) => {
-    const t = track.current;
-    const p = pill.current;
-    if (!t || !p) return;
-    const btn = t.querySelector<HTMLElement>(':scope > .ui-seg__opt[data-active]');
-    if (!btn || !btn.offsetWidth) {
-      p.style.opacity = '0';
-      return;
-    }
-    let x = btn.offsetLeft;
-    let w = btn.offsetWidth;
-    if (variant === 'underline') {
-      const content = btn.firstElementChild as HTMLElement;
-      x += content.offsetLeft;
-      w = content.offsetWidth;
-    }
-    const instant = !p.dataset.ready || (!animate && !gliding.current);
-    const prev = parseFloat(p.style.left) || 0;
-    if (!instant && x !== prev) p.dataset.dir = x > prev ? 'right' : 'left';
-    if (instant) p.style.transition = 'none';
-    p.style.opacity = '1';
-    p.style.left = `${x}px`;
-    p.style.right = `${t.clientWidth - x - w}px`;
-    if (instant) {
-      p.dataset.ready = '1';
-      void p.offsetWidth;
-      p.style.transition = '';
     }
   };
 
@@ -335,7 +303,6 @@ export function SegmentedControl<T extends string = string>({
     if (!t || !s) return;
     const sync = () => {
       measure();
-      place(false);
       fades();
     };
     sync();
@@ -360,12 +327,6 @@ export function SegmentedControl<T extends string = string>({
     if (placed.current === current) return;
     const first = placed.current === undefined;
     placed.current = current;
-    if (!first) {
-      gliding.current = true;
-      clearTimeout(glideTimer.current);
-      glideTimer.current = window.setTimeout(() => (gliding.current = false), 420);
-    }
-    place(!first);
     reveal(!first);
     const t = track.current;
     if (!first && t && t.contains(document.activeElement)) {
@@ -373,8 +334,6 @@ export function SegmentedControl<T extends string = string>({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
-
-  useEffect(() => () => clearTimeout(glideTimer.current), []);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const enabled = options.filter((o) => !o.disabled);
@@ -465,7 +424,7 @@ export function SegmentedControl<T extends string = string>({
         {css}
       </style>
 
-      <div ref={scroller} className="ui-seg__scroller" onScroll={fades}>
+      <motion.div layoutScroll ref={scroller} className="ui-seg__scroller" onScroll={fades}>
         <div
           ref={track}
           className="ui-seg__track"
@@ -481,13 +440,12 @@ export function SegmentedControl<T extends string = string>({
           onPointerCancel={endPress}
           onLostPointerCapture={endPress}
         >
-          <span ref={pill} className="ui-seg__pill" aria-hidden="true" />
           {options.map((o, i) => {
             const active = i === activeIndex;
             const label = o.label ?? (o.icon ? null : String(o.value));
             const count = countText(o.count);
             return (
-              <button
+              <motion.button
                 key={String(o.value)}
                 type="button"
                 className="ui-seg__opt"
@@ -500,8 +458,18 @@ export function SegmentedControl<T extends string = string>({
                 data-active={active || undefined}
                 disabled={o.disabled || disabled}
                 tabIndex={i === tabbable ? 0 : -1}
+                whileTap={!o.disabled && !disabled ? TACTILE_TAP : undefined}
+                transition={LIQUID_PILL_SPRING}
                 onClick={() => select(o.value)}
               >
+                {active && (
+                  <motion.span
+                    layoutId={pillLayoutId}
+                    transition={LIQUID_PILL_SPRING}
+                    aria-hidden="true"
+                    className="ui-seg__motion-pill"
+                  />
+                )}
                 <span className="ui-seg__content">
                   {o.icon && <span className="ui-seg__icon">{o.icon}</span>}
                   {label != null && (
@@ -519,11 +487,11 @@ export function SegmentedControl<T extends string = string>({
                   )}
                   {o.badge != null && <span className="ui-seg__badge">{o.badge}</span>}
                 </span>
-              </button>
+              </motion.button>
             );
           })}
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

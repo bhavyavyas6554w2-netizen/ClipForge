@@ -325,9 +325,10 @@ def edit_clip(
                 opacity=editor_cfg.branding.watermark_opacity,
                 font_path=resolved_font.font_path if resolved_font else None,
             )
+            wm_pos_norm = editor_cfg.branding.watermark_position.strip().lower().replace("-", "_")
             avoid_corner = (
                 editor_cfg.facecam.position.strip().lower().replace("-", "_")
-                if applied_layout in {"round", "square"}
+                if applied_layout in {"round", "square"} and wm_pos_norm != "custom"
                 else None
             )
             wm_xy = resolve_watermark_xy(
@@ -337,6 +338,8 @@ def edit_clip(
                 badge_h=wm_h,
                 position=editor_cfg.branding.watermark_position,
                 avoid_corner=avoid_corner,
+                x_percent=editor_cfg.branding.watermark_x_percent,
+                y_percent=editor_cfg.branding.watermark_y_percent,
             )
             if wm_xy is not None:
                 wm_idx = len(ffmpeg_inputs)

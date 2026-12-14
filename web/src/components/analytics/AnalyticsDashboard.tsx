@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { AnimatePresence, motion } from 'framer-motion';
 import {
   Calendar,
   CheckCircle2,
@@ -25,6 +26,7 @@ import type {
   CrossPlatformClipMetric,
 } from '../../types/analytics';
 import type { ClipForgeConfig } from '../../types/config';
+import { PANEL_SWITCH_TRANSITION, SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../utils/motion';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { ClipDetailModal } from './ClipDetailModal';
 import { CustomPlatformAnalyticsView } from './CustomPlatformAnalyticsView';
@@ -157,7 +159,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       />
 
       {/* Top Analytics Control Toolbar */}
-      <div className="studio-surface flex flex-col gap-3 rounded-xl p-4">
+      <div className="cf-glass-panel flex flex-col gap-3.5 rounded-3xl p-4 sm:p-5">
         <div className="flex flex-col justify-between gap-3 2xl:flex-row 2xl:items-center">
           {/* 4 Platform Sub-Tabs: Total, YouTube, Instagram, Facebook */}
           <div className="min-w-0">
@@ -172,40 +174,35 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                   value: 'total',
                   label: 'Total',
                   testId: 'analytics-tab-total',
-                  icon: <Layers className="h-3.5 w-3.5 text-white" />,
+                  icon: <Layers className="h-3.5 w-3.5 text-current" />,
                   badge: formatCompactNumber(activeSnapshot.total.kpis.views.value),
                 },
                 {
                   value: 'youtube',
                   label: 'YouTube',
                   testId: 'analytics-tab-youtube',
-                  icon: <YouTubeBrandIcon className="h-3.5 w-3.5 text-red-500" />,
+                  icon: <YouTubeBrandIcon className="h-3.5 w-3.5 text-current" />,
                   badge: formatCompactNumber(activeSnapshot.youtube.kpis.views.value),
                 },
                 {
                   value: 'instagram',
                   label: 'Instagram',
                   testId: 'analytics-tab-instagram',
-                  icon: <InstagramBrandIcon className="h-3.5 w-3.5 text-pink-400" />,
+                  icon: <InstagramBrandIcon className="h-3.5 w-3.5 text-current" />,
                   badge: formatCompactNumber(activeSnapshot.instagram.kpis.views.value),
                 },
                 {
                   value: 'facebook',
                   label: 'Facebook',
                   testId: 'analytics-tab-facebook',
-                  icon: <FacebookBrandIcon className="h-3.5 w-3.5 text-blue-400" />,
+                  icon: <FacebookBrandIcon className="h-3.5 w-3.5 text-current" />,
                   badge: formatCompactNumber(activeSnapshot.facebook.kpis.views.value),
                 },
                 ...(activeSnapshot.custom_platforms ?? []).map((cp) => ({
                   value: cp.id,
                   label: cp.name,
                   testId: `analytics-tab-${cp.id}`,
-                  icon: (
-                    <Plug
-                      className="h-3.5 w-3.5"
-                      style={{ color: cp.accent_color || '#38bdf8' }}
-                    />
-                  ),
+                  icon: <Plug className="h-3.5 w-3.5 text-current" />,
                   badge: formatCompactNumber(cp.kpis.views.value),
                 })),
               ]}
@@ -214,7 +211,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
 
           {/* Date Range + Quick Chips + Sync Actions */}
           <div className="flex flex-wrap items-center gap-2">
-            <div className="hidden items-center gap-1 rounded-lg border border-white/[0.08] bg-black/45 p-1 sm:inline-flex">
+            <div className="cf-recessed-surface hidden items-center gap-1 rounded-full p-1 sm:inline-flex">
               {(
                 [
                   { id: '7d', label: '7d' },
@@ -226,10 +223,10 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                   key={chip.id}
                   type="button"
                   onClick={() => setDateRange(chip.id)}
-                  className={`cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${
+                  className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${
                     dateRange === chip.id
-                      ? 'bg-white text-zinc-950 font-semibold'
-                      : 'text-zinc-400 hover:text-zinc-100'
+                      ? 'bg-primary font-semibold text-primary-foreground shadow-sm'
+                      : 'text-muted-foreground hover:text-foreground'
                   }`}
                 >
                   {chip.label}
@@ -237,72 +234,81 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5">
-              <Calendar className="h-3.5 w-3.5 text-zinc-300" />
+            <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 transition-colors hover:border-[var(--cf-outline-strong)]">
+              <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
               <select
                 value={dateRange}
                 onChange={(e) => setDateRange(e.target.value as AnalyticsDateRange)}
                 aria-label="Analytics Date Range"
                 data-testid="analytics-date-range"
-                className="bg-transparent text-xs font-medium text-foreground outline-none"
+                className="cursor-pointer bg-transparent text-xs font-medium text-foreground outline-none"
               >
                 {DATE_RANGE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value} className="bg-[#0d0d11] text-foreground">
+                  <option key={opt.value} value={opt.value} className="bg-card text-foreground">
                     {opt.label}
                   </option>
                 ))}
               </select>
             </div>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={TACTILE_TAP}
               onClick={() => fileRef.current?.click()}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-all hover:border-white/25 hover:bg-white/[0.08]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:bg-[var(--cf-surface-elevated)] sm:px-3.5"
             >
-              <Upload className="h-3.5 w-3.5 text-zinc-300" />
+              <Upload className="h-3.5 w-3.5 text-muted-foreground" />
               Import JSON
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={TACTILE_TAP}
               onClick={handleExportAnalytics}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-all hover:border-white/25 hover:bg-white/[0.08]"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:bg-[var(--cf-surface-elevated)] sm:px-3.5"
             >
-              <Download className="h-3.5 w-3.5" />
+              <Download className="h-3.5 w-3.5 text-muted-foreground" />
               Export
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={TACTILE_TAP}
               onClick={handleLiveSync}
               disabled={syncing}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-zinc-950 shadow-sm transition-all hover:bg-zinc-200 disabled:opacity-60"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-60 sm:px-4"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
               {syncing ? 'Syncing...' : 'Sync Live API'}
-            </button>
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
+              whileTap={TACTILE_TAP}
               onClick={() => setShowCliHelp((v) => !v)}
               aria-label="Toggle live API bridge instructions"
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.1] bg-white/[0.04] px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground"
+              className={`inline-flex cursor-pointer items-center justify-center rounded-full border p-2 text-xs transition-colors ${
+                showCliHelp
+                  ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground'
+                  : 'border-border bg-accent text-muted-foreground hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+              }`}
             >
               <Terminal className="h-3.5 w-3.5" />
-            </button>
+            </motion.button>
 
             {isCustomSnapshot && (
-              <button
+              <motion.button
                 type="button"
+                whileTap={TACTILE_TAP}
                 onClick={() => {
                   setImportedSnapshot(null);
                   onNotify?.('success', 'Switched back to Demo Telemetry generated from config.');
                 }}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-xs font-medium text-amber-200"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--cf-outline-strong)] bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--cf-surface-elevated)]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Reset Demo
-              </button>
+              </motion.button>
             )}
           </div>
         </div>
@@ -310,16 +316,16 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         {/* Status Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
           <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
-              <Database className="h-3.5 w-3.5 text-primary" />
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--cf-text-secondary)]">
+              <Database className="h-3.5 w-3.5 text-foreground" />
               Data Mode:{' '}
               <span
-                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${
+                className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
                   activeSnapshot.data_mode === 'live_api'
-                    ? 'bg-emerald-500/15 text-emerald-400'
+                    ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground'
                     : activeSnapshot.data_mode === 'hybrid'
-                      ? 'bg-sky-500/15 text-sky-300'
-                      : 'bg-amber-500/15 text-amber-300'
+                      ? 'border-[var(--cf-outline)] bg-accent text-foreground'
+                      : 'border-border bg-[var(--cf-surface-elevated)] text-[var(--cf-text-secondary)]'
                 }`}
               >
                 {activeSnapshot.data_mode}
@@ -331,10 +337,10 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               return (
                 <span key={plat} className="inline-flex items-center gap-1 text-muted-foreground">
                   <CheckCircle2
-                    className={`h-3 w-3 ${st?.connected ? 'text-emerald-400' : 'text-slate-500'}`}
+                    className={`h-3 w-3 ${st?.connected ? 'text-foreground' : 'text-muted-foreground/55'}`}
                   />
                   <span className="capitalize">{plat}:</span>
-                  <span className="font-mono text-slate-300">
+                  <span className="font-mono font-medium text-foreground">
                     {st?.connected ? 'Live' : 'Demo'}
                   </span>
                 </span>
@@ -343,10 +349,10 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
             {(activeSnapshot.custom_platforms ?? []).map((cp) => (
               <span key={cp.id} className="inline-flex items-center gap-1 text-muted-foreground">
                 <CheckCircle2
-                  className={`h-3 w-3 ${cp.connected ? 'text-emerald-400' : 'text-slate-500'}`}
+                  className={`h-3 w-3 ${cp.connected ? 'text-foreground' : 'text-muted-foreground/55'}`}
                 />
                 <span>{cp.name}:</span>
-                <span className="font-mono text-slate-300">
+                <span className="font-mono font-medium text-foreground">
                   {cp.connected ? 'Live' : 'Demo'}
                 </span>
               </span>
@@ -360,65 +366,86 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         </div>
 
         {/* Collapsible Live Sync CLI Guide */}
-        {showCliHelp && (
-          <div className="space-y-2 rounded-xl border border-border bg-background/70 p-3.5 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-semibold text-foreground">
-                Connect Real YouTube Studio, Instagram &amp; Facebook Insights
-              </span>
-              <div className="flex items-center gap-2">
-                <label htmlFor="analytics-api-url" className="text-[11px] text-muted-foreground">
-                  Bridge URL:
-                </label>
-                <input
-                  id="analytics-api-url"
-                  type="text"
-                  value={apiUrl}
-                  onChange={(e) => setApiUrl(e.target.value)}
-                  className="w-44 rounded-md border border-border bg-muted px-2 py-1 font-mono text-[11px] text-foreground outline-none focus:border-primary"
-                />
+        <AnimatePresence initial={false}>
+          {showCliHelp && (
+            <motion.div
+              key="cli-help"
+              initial={{ opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={{ opacity: 0, height: 0 }}
+              transition={SOFT_LAYOUT_SPRING}
+              className="overflow-hidden"
+            >
+              <div className="cf-recessed-surface space-y-2.5 rounded-2xl p-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-semibold text-foreground">
+                    Connect Real YouTube Studio, Instagram &amp; Facebook Insights
+                  </span>
+                  <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                    <label htmlFor="analytics-api-url" className="text-[11px] text-muted-foreground">
+                      Bridge URL:
+                    </label>
+                    <input
+                      id="analytics-api-url"
+                      type="text"
+                      value={apiUrl}
+                      onChange={(e) => setApiUrl(e.target.value)}
+                      className="cf-glass-panel w-full rounded-lg px-2.5 py-1 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)] sm:w-44"
+                    />
+                  </div>
+                </div>
+                <p className="text-muted-foreground">
+                  Run either command from your ClipForge Python `.venv` using your `.env` credentials:
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 font-mono text-[11px] md:grid-cols-2">
+                  <div className="cf-glass-panel overflow-x-auto rounded-xl px-3.5 py-2.5 text-foreground">
+                    <div className="mb-0.5 text-[10px] text-muted-foreground"># Live local HTTP bridge for Sync Live API:</div>
+                    python -m clipforge.cli analytics-serve --port 8765
+                  </div>
+                  <div className="cf-glass-panel overflow-x-auto rounded-xl px-3.5 py-2.5 text-foreground">
+                    <div className="mb-0.5 text-[10px] text-muted-foreground"># Export snapshot file for Import JSON:</div>
+                    python -m clipforge.cli analytics-sync --range {dateRange} --output temp/analytics.json
+                  </div>
+                </div>
               </div>
-            </div>
-            <p className="text-muted-foreground">
-              Run either command from your ClipForge Python `.venv` using your `.env` credentials:
-            </p>
-            <div className="grid grid-cols-1 gap-2 font-mono text-[11px] md:grid-cols-2">
-              <div className="rounded-lg border border-border/70 bg-card px-3 py-2 text-slate-200">
-                <div className="text-[10px] text-muted-foreground"># Live local HTTP bridge for Sync Live API:</div>
-                python -m clipforge.cli analytics-serve --port 8765
-              </div>
-              <div className="rounded-lg border border-border/70 bg-card px-3 py-2 text-slate-200">
-                <div className="text-[10px] text-muted-foreground"># Export snapshot file for Import JSON:</div>
-                python -m clipforge.cli analytics-sync --range {dateRange} --output temp/analytics.json
-              </div>
-            </div>
-          </div>
-        )}
+            </motion.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* Render Selected Platform Analytics Dashboard */}
-      {platformTab === 'total' && (
-        <TotalAnalyticsView
-          snapshot={activeSnapshot}
-          onNavigatePlatform={setPlatformTab}
-          onSelectClip={setSelectedClip}
-        />
-      )}
-      {platformTab === 'youtube' && (
-        <YouTubeAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
-      )}
-      {platformTab === 'instagram' && (
-        <InstagramAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
-      )}
-      {platformTab === 'facebook' && (
-        <FacebookAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
-      )}
-      {(() => {
-        const activeCustom = (activeSnapshot.custom_platforms ?? []).find(
-          (cp) => cp.id === platformTab,
-        );
-        return activeCustom ? <CustomPlatformAnalyticsView platform={activeCustom} /> : null;
-      })()}
+      <AnimatePresence mode="wait" initial={false}>
+        <motion.div
+          key={platformTab}
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: -6 }}
+          transition={PANEL_SWITCH_TRANSITION}
+        >
+          {platformTab === 'total' && (
+            <TotalAnalyticsView
+              snapshot={activeSnapshot}
+              onNavigatePlatform={setPlatformTab}
+              onSelectClip={setSelectedClip}
+            />
+          )}
+          {platformTab === 'youtube' && (
+            <YouTubeAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
+          )}
+          {platformTab === 'instagram' && (
+            <InstagramAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
+          )}
+          {platformTab === 'facebook' && (
+            <FacebookAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
+          )}
+          {(() => {
+            const activeCustom = (activeSnapshot.custom_platforms ?? []).find(
+              (cp) => cp.id === platformTab,
+            );
+            return activeCustom ? <CustomPlatformAnalyticsView platform={activeCustom} /> : null;
+          })()}
+        </motion.div>
+      </AnimatePresence>
 
       {/* Cross-Platform Clip Detail Inspector Modal */}
       <ClipDetailModal clip={selectedClip} onClose={() => setSelectedClip(null)} />

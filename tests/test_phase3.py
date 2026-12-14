@@ -26,6 +26,7 @@ from clipforge.config import (
     SubtitlesConfig,
     load_config,
 )
+from clipforge.editor.branding import resolve_watermark_xy
 from clipforge.editor.facecam import (
     SUPPORTED_LAYOUTS,
     DetectedFaceBox,
@@ -896,3 +897,206 @@ def test_edit_clip_with_music_manual_auto_missing_and_cli(tmp_path: Path) -> Non
     cli_meta = json.loads((tmp_path / "cli_cclips" / "music_clip_01_edited.json").read_text(encoding="utf-8"))
     assert cli_meta["music_track"]["id"] == "m2"
     assert cli_meta["music_volume_mode"] == "manual"
+
+
+def test_config_custom_subtitle_and_watermark_coordinates(tmp_path: Path) -> None:
+    default_cfg_path = tmp_path / "default_cfg.json"
+    default_cfg_path.write_text(json.dumps({"brand_name": "ClipForge", "channels": []}), encoding="utf-8")
+    default_cfg = load_config(config_path=default_cfg_path)
+    assert default_cfg.editor.subtitles.x_percent is None
+    assert default_cfg.editor.subtitles.y_percent is None
+    assert default_cfg.editor.branding.watermark_x_percent is None
+    assert default_cfg.editor.branding.watermark_y_percent is None
+
+    custom_cfg_path = tmp_path / "custom_xy_cfg.json"
+    custom_cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "editor": {
+                    "subtitles": {
+                        "position": "custom",
+                        "x_percent": 140.5,
+                        "y_percent": -12.0,
+                    },
+                    "branding": {
+                        "watermark_position": "custom",
+                        "watermark_x_percent": 88.25,
+                        "watermark_y_percent": 14.5,
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    custom_cfg = load_config(config_path=custom_cfg_path)
+    assert custom_cfg.editor.subtitles.position == "custom"
+    assert custom_cfg.editor.subtitles.x_percent == 100.0
+    assert custom_cfg.editor.subtitles.y_percent == 0.0
+    assert custom_cfg.editor.branding.watermark_position == "custom"
+    assert custom_cfg.editor.branding.watermark_x_percent == 88.25
+    assert custom_cfg.editor.branding.watermark_y_percent == 14.5
+
+
+def test_subtitles_custom_xy_generates_ass_pos_and_an5(tmp_path: Path) -> None:
+    from clipforge.editor.fonts import ResolvedFont
+
+    font_stub = ResolvedFont(
+        preset_name="Montserrat Captions",
+        ass_font_name="Montserrat",
+        font_path=None,
+        fonts_dir=tmp_path / "fonts",
+        weight="bold",
+        source="system_fallback",
+    )
+    lines = group_words_into_lines(
+        [
+            SubtitleWord("Custom", 0.1, 0.4),
+            SubtitleWord("Coords", 0.45, 0.9),
+        ],
+        max_words_per_line=4,
+    )
+
+    ass_karaoke, _ = generate_ass_subtitles(
+        lines=lines,
+        out_ass_path=tmp_path / "custom_karaoke.ass",
+        subtitles_cfg=SubtitlesConfig(
+            position="custom",
+            x_percent=25.0,
+            y_percent=40.0,
+            animation="karaoke_color_fill",
+            filter="soft_white_glow",
+            fonts_dir=tmp_path / "fonts",
+        ),
+        resolved_font=font_stub,
+        canvas_w=1080,
+        canvas_h=1920,
+    )
+    text_k = ass_karaoke.read_text(encoding="utf-8")
+    assert ",5,60,60,0,1" in text_k
+    assert text_k.count(r"\an5\pos(270,768)") >= 2
+
+    ass_spring, _ = generate_ass_subtitles(
+        lines=lines,
+        out_ass_path=tmp_path / "custom_spring.ass",
+        subtitles_cfg=SubtitlesConfig(
+            position="custom",
+            x_percent=50.0,
+            y_percent=82.0,
+            animation="spring_elastic_pop_in",
+            filter="thick_outer_stroke",
+            fonts_dir=tmp_path / "fonts",
+        ),
+        resolved_font=font_stub,
+        canvas_w=1080,
+        canvas_h=1920,
+    )
+    text_s = ass_spring.read_text(encoding="utf-8")
+    assert r"\an5\pos(540,1574)" in text_s
+    assert r"\fscx62\fscy62" in text_s
+
+    ass_slide, _ = generate_ass_subtitles(
+        lines=lines,
+        out_ass_path=tmp_path / "custom_slide.ass",
+        subtitles_cfg=SubtitlesConfig(
+            position="custom",
+            x_percent=60.0,
+            y_percent=20.0,
+            animation="mask_slide_up",
+            filter="soft_drop_shadow",
+            fonts_dir=tmp_path / "fonts",
+        ),
+        resolved_font=font_stub,
+        canvas_w=1080,
+        canvas_h=1920,
+    )
+    text_m = ass_slide.read_text(encoding="utf-8")
+    assert r"\an5" in text_m
+    assert r"\move(648,420,648,384,0,160)" in text_m
+
+    ass_xy_override, _ = generate_ass_subtitles(
+        lines=lines,
+        out_ass_path=tmp_path / "xy_override.ass",
+        subtitles_cfg=SubtitlesConfig(
+            position="bottom",
+            x_percent=75.0,
+            y_percent=65.0,
+            animation="drop_shadow",
+            filter="thick_outer_stroke",
+            fonts_dir=tmp_path / "fonts",
+        ),
+        resolved_font=font_stub,
+        canvas_w=1080,
+        canvas_h=1920,
+    )
+    assert r"\an5\pos(810,1248)" in ass_xy_override.read_text(encoding="utf-8")
+
+
+def test_watermark_custom_xy_skips_auto_flip_and_clamps(tmp_path: Path) -> None:
+    # Center placement matches web canvas translate(-50%, -50%)
+    assert resolve_watermark_xy(
+        1080, 1920, 220, 56, "custom", avoid_corner="top_right", x_percent=50.0, y_percent=50.0
+    ) == (430, 932)
+
+    # Skips auto-flip even when placed in the facecam corner
+    custom_tr = resolve_watermark_xy(
+        1080, 1920, 200, 50, "custom", avoid_corner="top_right", x_percent=85.0, y_percent=6.0
+    )
+    assert custom_tr is not None and custom_tr[0] > 700 and custom_tr[1] < 150
+
+    # Clamps cleanly inside canvas edges
+    assert resolve_watermark_xy(1080, 1920, 220, 56, "custom", x_percent=0.0, y_percent=0.0) == (0, 0)
+    assert resolve_watermark_xy(1080, 1920, 220, 56, "custom", x_percent=100.0, y_percent=100.0) == (860, 1864)
+
+    # Non-custom corner preset still auto-flips away from facecam corner
+    assert resolve_watermark_xy(
+        1080, 1920, 220, 56, "top_right", avoid_corner="top_right"
+    ) == (36, 72)
+
+    # End-to-end FFmpeg edit_clip smoke with custom X/Y subtitles & watermark
+    raw_mp4 = _make_landscape_test_mp4(tmp_path / "custom_xy_raw.mp4", duration_s=1.2)
+    raw_meta = tmp_path / "custom_xy_raw.json"
+    raw_meta.write_text(
+        json.dumps(
+            {
+                "clip_id": "custom_xy_clip",
+                "channel_name": "ClipForgeTester",
+                "words": [
+                    {"word": "Hello", "start": 0.1, "end": 0.45},
+                    {"word": "World", "start": 0.5, "end": 0.9},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    res = edit_clip(
+        clip_path=raw_mp4,
+        editor_cfg=EditorConfig(
+            output_dir=tmp_path / "custom_cclips",
+            target_width=540,
+            target_height=960,
+            fps=24,
+            video_preset="ultrafast",
+            facecam=FacecamConfig(enabled=True, layout="round", position="top_right", sample_frames=4),
+            subtitles=SubtitlesConfig(
+                enabled=True,
+                position="custom",
+                x_percent=30.0,
+                y_percent=70.0,
+                fonts_dir=tmp_path / "fonts",
+            ),
+            branding=BrandingConfig(
+                enabled=True,
+                watermark_position="custom",
+                watermark_x_percent=80.0,
+                watermark_y_percent=12.0,
+                end_card_enabled=False,
+            ),
+        ),
+        metadata_path=raw_meta,
+        face_detector=_StaticTopRightFaceDetector(),
+        allow_font_download=False,
+    )
+    assert res.output_path.is_file()
+    assert probe_video_info(res.output_path)[:2] == (540, 960)

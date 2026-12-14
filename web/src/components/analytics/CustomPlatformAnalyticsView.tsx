@@ -20,7 +20,6 @@ interface CustomPlatformAnalyticsViewProps {
 
 export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalyticsViewProps) {
   const [chartMetric, setChartMetric] = useState<'views' | 'interactions'>('views');
-  const accent = platform.accent_color || '#38bdf8';
 
   const seriesValues = platform.daily_series.map((d) =>
     chartMetric === 'views' ? d.views : d.interactions,
@@ -38,27 +37,28 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
         badge={platform.id}
         rightSlot={
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[11px] font-semibold ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${
               platform.connected
-                ? 'bg-emerald-500/15 text-emerald-400'
-                : 'bg-amber-500/15 text-amber-300'
+                ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground'
+                : 'border-border bg-accent text-foreground'
             }`}
           >
             <span
-              className="h-2 w-2 rounded-full"
-              style={{ backgroundColor: accent }}
+              className={`h-2 w-2 rounded-full ${
+                platform.connected ? 'bg-primary-foreground' : 'bg-foreground'
+              }`}
             />
             {platform.connected ? 'Live Custom API' : 'Demo Telemetry'}
           </span>
         }
       >
-        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2.5 py-1 font-mono text-[11px] text-slate-300">
-            <Plug className="h-3.5 w-3.5" style={{ color: accent }} />
+        <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
+          <span className="cf-recessed-surface inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-mono text-[11px] text-foreground">
+            <Plug className="h-3.5 w-3.5 text-foreground" />
             <span>Custom Connector</span>
           </span>
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-border/60 bg-background/60 px-2.5 py-1 font-mono text-[11px] text-slate-300">
-            <Link2 className="h-3.5 w-3.5 text-sky-400" />
+          <span className="cf-recessed-surface inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 font-mono text-[11px] text-[var(--cf-text-secondary)]">
+            <Link2 className="h-3.5 w-3.5 text-foreground" />
             {platform.endpoint_url || 'No analytics endpoint URL configured'}
           </span>
         </div>
@@ -73,8 +73,7 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
           subtitle="vs prev period"
           active={chartMetric === 'views'}
           onClick={() => setChartMetric('views')}
-          accentColor={accent}
-          icon={<Eye className="h-4 w-4 text-sky-400" />}
+          icon={<Eye className="h-4 w-4" />}
           sparkValues={platform.daily_series.map((d) => d.views)}
         />
         <KpiStatCard
@@ -84,8 +83,7 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
           subtitle="likes + comments + shares"
           active={chartMetric === 'interactions'}
           onClick={() => setChartMetric('interactions')}
-          accentColor="#ec4899"
-          icon={<TrendingUp className="h-4 w-4 text-pink-400" />}
+          icon={<TrendingUp className="h-4 w-4" />}
           sparkValues={platform.daily_series.map((d) => d.interactions)}
         />
         <KpiStatCard
@@ -93,32 +91,28 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
           valueText={formatCompactNumber(platform.kpis.likes.value)}
           deltaPct={platform.kpis.likes.delta_pct}
           subtitle="mapped via likes_path"
-          accentColor="#f43f5e"
-          icon={<Heart className="h-4 w-4 text-rose-400" />}
+          icon={<Heart className="h-4 w-4" />}
         />
         <KpiStatCard
           title="Comments"
           valueText={formatCompactNumber(platform.kpis.comments.value)}
           deltaPct={platform.kpis.comments.delta_pct}
           subtitle="mapped via comments_path"
-          accentColor="#a855f7"
-          icon={<MessageCircle className="h-4 w-4 text-purple-400" />}
+          icon={<MessageCircle className="h-4 w-4" />}
         />
         <KpiStatCard
           title="Shares"
           valueText={formatCompactNumber(platform.kpis.shares.value)}
           deltaPct={platform.kpis.shares.delta_pct}
           subtitle="mapped via shares_path"
-          accentColor="#10b981"
-          icon={<Share2 className="h-4 w-4 text-emerald-400" />}
+          icon={<Share2 className="h-4 w-4" />}
         />
         <KpiStatCard
           title="Followers"
           valueText={formatCompactNumber(platform.kpis.followers.value)}
           deltaPct={platform.kpis.followers.delta_pct}
           subtitle="mapped via followers_path"
-          accentColor="#f59e0b"
-          icon={<Users className="h-4 w-4 text-amber-400" />}
+          icon={<Users className="h-4 w-4" />}
         />
       </div>
 
@@ -135,7 +129,7 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
               {
                 id: `custom-${platform.id}-${chartMetric}`,
                 label: chartMetric === 'views' ? `${platform.name} Views` : 'Interactions',
-                color: chartMetric === 'views' ? accent : '#ec4899',
+                color: chartMetric === 'views' ? 'var(--cf-primary)' : 'var(--cf-text-secondary)',
                 values: seriesValues,
                 area: true,
               },
@@ -159,10 +153,10 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
             ).map(([label, pathVal]) => (
               <div
                 key={label}
-                className="flex items-center justify-between gap-2 rounded-lg border border-border/60 bg-background/50 px-3 py-2"
+                className="cf-recessed-surface flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5"
               >
                 <span className="text-muted-foreground">{label}</span>
-                <code className="font-mono text-[11px] text-sky-300">
+                <code className="font-mono text-[11px] font-medium text-foreground">
                   {pathVal || '—'}
                 </code>
               </div>

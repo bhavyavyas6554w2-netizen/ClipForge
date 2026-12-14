@@ -1,6 +1,8 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { animate, motion, useMotionValue, useReducedMotion } from 'framer-motion';
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import { formatCompactNumber } from '../../../data/analyticsMock';
+import { SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../../utils/motion';
 
 export interface ChartSeries {
   id: string;
@@ -11,6 +13,69 @@ export interface ChartSeries {
   dashed?: boolean;
 }
 
+function formatNumericMatch(
+  num: number,
+  decimals: number,
+  hasCommas: boolean,
+): string {
+  if (decimals > 0) {
+    if (hasCommas) {
+      return num.toLocaleString('en-US', {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals,
+      });
+    }
+    return num.toFixed(decimals);
+  }
+  const rounded = Math.round(num);
+  return hasCommas ? rounded.toLocaleString('en-US') : String(rounded);
+}
+
+function AnimatedValueTicker({ valueText }: { valueText: string }) {
+  const prefersReduced = useReducedMotion();
+  const parsed = /^([^0-9-]*)(-?[0-9,]+(?:\.[0-9]+)?)(.*)$/.exec(valueText.trim());
+  const target = parsed ? Number(parsed[2].replace(/,/g, '')) : NaN;
+  const isAnimatable = !prefersReduced && parsed !== null && Number.isFinite(target);
+
+  const initialNum = isAnimatable ? target * 0.85 : 0;
+  const mv = useMotionValue(initialNum);
+  const prevTargetRef = useRef<number | null>(null);
+  const [rendered, setRendered] = useState(valueText);
+
+  useEffect(() => {
+    if (!isAnimatable || !parsed) {
+      return;
+    }
+
+    const prefix = parsed[1];
+    const numToken = parsed[2];
+    const suffix = parsed[3];
+    const hasCommas = numToken.includes(',');
+    const decimals = numToken.includes('.') ? numToken.split('.')[1].length : 0;
+
+    if (prevTargetRef.current === null) {
+      mv.set(target * 0.82);
+    }
+    prevTargetRef.current = target;
+
+    const controls = animate(mv, target, {
+      duration: 0.45,
+      ease: [0.22, 1, 0.36, 1],
+      onUpdate: (latest) => {
+        setRendered(`${prefix}${formatNumericMatch(latest, decimals, hasCommas)}${suffix}`);
+      },
+      onComplete: () => {
+        setRendered(valueText);
+      },
+    });
+
+    return () => controls.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valueText, isAnimatable, target]);
+
+  return <>{isAnimatable ? rendered : valueText}</>;
+}
+
 export function KpiStatCard({
   title,
   valueText,
@@ -18,7 +83,7 @@ export function KpiStatCard({
   subtitle,
   active = false,
   onClick,
-  accentColor = '#f5b932',
+  accentColor = 'var(--cf-primary)',
   icon,
   sparkValues,
   testId,
@@ -53,39 +118,39 @@ export function KpiStatCard({
       .join(' ');
   })();
 
-  const Tag = onClick ? 'button' : 'div';
-  return (
-    <Tag
-      type={onClick ? 'button' : undefined}
-      data-testid={testId}
-      onClick={onClick}
-      className={`studio-interactive-card group flex min-w-0 flex-col justify-between rounded-xl p-4 text-left ${
-        onClick ? 'cursor-pointer' : ''
-      } ${
-        active
-          ? 'border-white/30 bg-white/[0.07] ring-1 ring-white/25'
-          : ''
-      }`}
-    >
+  const cardClassName = `cf-glass-panel group flex min-w-0 flex-col justify-between rounded-3xl p-4 sm:p-5 text-left transition-colors duration-150 ${
+    onClick ? 'cursor-pointer hover:border-[var(--cf-outline-strong)]' : ''
+  } ${
+    active
+      ? 'border-[var(--cf-outline-strong)] bg-accent/80 ring-1 ring-primary/45'
+      : ''
+  }`;
+
+  const body = (
+    <>
       <div className="flex items-start justify-between gap-2">
-        <span className="truncate text-[11px] font-medium text-muted-foreground">{title}</span>
-        {icon && <span className="shrink-0 text-muted-foreground">{icon}</span>}
+        <span className="truncate text-[11px] font-medium tracking-wide text-muted-foreground">{title}</span>
+        {icon && (
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl border border-border bg-accent text-foreground">
+            {icon}
+          </span>
+        )}
       </div>
 
-      <div className="mt-2 flex items-end justify-between gap-2">
+      <div className="mt-2.5 flex items-end justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate text-xl font-bold tracking-tight text-foreground tabular-nums">
-            {valueText}
+            <AnimatedValueTicker valueText={valueText} />
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
             {deltaPct !== undefined && (
               <span
-                className={`inline-flex items-center gap-0.5 rounded-md px-1.5 py-0.5 font-semibold tabular-nums ${
+                className={`inline-flex items-center gap-0.5 rounded-full border px-2 py-0.5 font-semibold tabular-nums ${
                   isPositive
-                    ? 'bg-emerald-500/15 text-emerald-400'
+                    ? 'border-[var(--cf-outline)] bg-accent text-foreground'
                     : isNegative
-                      ? 'bg-rose-500/15 text-rose-400'
-                      : 'bg-muted text-slate-300'
+                      ? 'border-border/70 bg-[var(--cf-surface-elevated)] text-[var(--cf-text-secondary)]'
+                      : 'border-border/70 bg-[var(--cf-surface-recessed)] text-muted-foreground'
                 }`}
               >
                 {isPositive ? (
@@ -115,7 +180,29 @@ export function KpiStatCard({
           </svg>
         )}
       </div>
-    </Tag>
+    </>
+  );
+
+  if (onClick) {
+    return (
+      <motion.button
+        type="button"
+        data-testid={testId}
+        onClick={onClick}
+        whileHover={{ y: -2 }}
+        whileTap={TACTILE_TAP}
+        transition={SOFT_LAYOUT_SPRING}
+        className={cardClassName}
+      >
+        {body}
+      </motion.button>
+    );
+  }
+
+  return (
+    <div data-testid={testId} className={cardClassName}>
+      {body}
+    </div>
   );
 }
 
@@ -142,7 +229,7 @@ export function TimeSeriesAreaChart({
   const count = labels.length;
   if (count === 0 || series.length === 0) {
     return (
-      <div className="flex h-44 items-center justify-center rounded-xl border border-border/60 bg-background/40 text-xs text-muted-foreground">
+      <div className="cf-recessed-surface flex h-44 items-center justify-center rounded-2xl text-xs text-muted-foreground">
         No time-series data for this period.
       </div>
     );
@@ -203,7 +290,7 @@ export function TimeSeriesAreaChart({
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-[11px]">
         <div className="flex flex-wrap items-center gap-4">
           {series.map((s) => (
-            <div key={s.id} className="flex items-center gap-1.5 text-slate-300">
+            <div key={s.id} className="flex items-center gap-1.5 text-[var(--cf-text-secondary)]">
               <span
                 className="inline-block h-2 w-3.5 rounded-xs"
                 style={{
@@ -216,13 +303,13 @@ export function TimeSeriesAreaChart({
           ))}
           {bandPath && (
             <div className="flex items-center gap-1.5 text-muted-foreground">
-              <span className="inline-block h-2.5 w-3.5 rounded-xs border border-slate-500/40 bg-slate-400/20" />
+              <span className="inline-block h-2.5 w-3.5 rounded-xs border border-[var(--cf-outline)] bg-[var(--cf-surface-elevated)]" />
               <span>{typicalLabel}</span>
             </div>
           )}
         </div>
         {activeIdx !== null && (
-          <span className="font-mono text-[11px] text-primary">{labels[activeIdx]}</span>
+          <span className="font-mono text-[11px] font-medium text-foreground">{labels[activeIdx]}</span>
         )}
       </div>
 
@@ -257,7 +344,8 @@ export function TimeSeriesAreaChart({
                   y1={y}
                   x2={width - padRight}
                   y2={y}
-                  stroke="rgba(255,255,255,0.06)"
+                  stroke="var(--cf-outline)"
+                  strokeOpacity={idx === 0 ? 0.55 : 0.35}
                   strokeDasharray={idx === 0 ? undefined : '3 3'}
                   strokeWidth="1"
                 />
@@ -265,7 +353,7 @@ export function TimeSeriesAreaChart({
                   x={padLeft - 8}
                   y={y + 3.5}
                   textAnchor="end"
-                  className="fill-zinc-500 font-mono text-[10px]"
+                  className="fill-[var(--cf-muted)] font-mono text-[10px]"
                 >
                   {valueFormatter(tv)}
                 </text>
@@ -275,7 +363,14 @@ export function TimeSeriesAreaChart({
 
           {/* Typical Range Shaded Band */}
           {bandPath && (
-            <path d={bandPath} fill="rgba(148, 163, 184, 0.14)" stroke="rgba(148, 163, 184, 0.22)" strokeWidth="1" />
+            <path
+              d={bandPath}
+              fill="var(--cf-text-secondary)"
+              fillOpacity="0.11"
+              stroke="var(--cf-outline-strong)"
+              strokeOpacity="0.28"
+              strokeWidth="1"
+            />
           )}
 
           {/* Area Fills + Lines */}
@@ -310,7 +405,8 @@ export function TimeSeriesAreaChart({
                   cx={xAt(idx)}
                   cy={padTop + plotH}
                   r={2.4}
-                  fill="#64748b"
+                  fill="var(--cf-text-secondary)"
+                  fillOpacity="0.75"
                 />
               ) : null,
             )}
@@ -326,7 +422,7 @@ export function TimeSeriesAreaChart({
                 x={xAt(idx)}
                 y={height - 6}
                 textAnchor={idx === 0 ? 'start' : idx === count - 1 ? 'end' : 'middle'}
-                className="fill-slate-400 font-mono text-[10px]"
+                className="fill-[var(--cf-muted)] font-mono text-[10px]"
               >
                 {lbl}
               </text>
@@ -341,8 +437,8 @@ export function TimeSeriesAreaChart({
                 y1={padTop}
                 x2={xAt(activeIdx)}
                 y2={padTop + plotH}
-                stroke="#f5b932"
-                strokeOpacity="0.65"
+                stroke="var(--cf-outline-strong)"
+                strokeOpacity="0.8"
                 strokeWidth="1"
                 strokeDasharray="3 3"
               />
@@ -353,7 +449,7 @@ export function TimeSeriesAreaChart({
                   cy={yAt(s.values[activeIdx] ?? 0)}
                   r="4"
                   fill={s.color}
-                  stroke="#0b0d12"
+                  stroke="var(--cf-surface)"
                   strokeWidth="1.5"
                 />
               ))}
@@ -364,7 +460,7 @@ export function TimeSeriesAreaChart({
         {/* Floating Tooltip */}
         {activeIdx !== null && (
           <div
-            className="pointer-events-none absolute top-2 z-20 min-w-[168px] rounded-xl border border-white/15 bg-[#0a0a0f]/95 p-2.5 text-[11px] shadow-2xl backdrop-blur-xl"
+            className="cf-glass-panel pointer-events-none absolute top-2 z-20 min-w-[172px] rounded-2xl border border-[var(--cf-outline)] p-3 text-[11px] shadow-2xl backdrop-blur-xl"
             style={{
               left: activeIdx > count * 0.62 ? undefined : `${Math.min(72, (activeIdx / Math.max(1, count - 1)) * 85 + 6)}%`,
               right: activeIdx > count * 0.62 ? `${Math.min(72, ((count - 1 - activeIdx) / Math.max(1, count - 1)) * 85 + 6)}%` : undefined,
@@ -376,7 +472,7 @@ export function TimeSeriesAreaChart({
             <div className="space-y-1">
               {series.map((s) => (
                 <div key={`tt-${s.id}`} className="flex items-center justify-between gap-3">
-                  <span className="flex items-center gap-1.5 text-slate-300">
+                  <span className="flex items-center gap-1.5 text-[var(--cf-text-secondary)]">
                     <span className="h-2 w-2 rounded-full" style={{ backgroundColor: s.color }} />
                     {s.label}
                   </span>
@@ -395,7 +491,7 @@ export function TimeSeriesAreaChart({
 
 export function MicroBarHistogram({
   items,
-  barColor = '#3ea6ff',
+  barColor = 'var(--cf-primary)',
   height = 84,
   valueFormatter = formatCompactNumber,
 }: {
@@ -422,7 +518,7 @@ export function MicroBarHistogram({
         )}
       </div>
       <div
-        className="flex items-end gap-[2px] rounded-lg border border-white/[0.07] bg-black/40 px-1.5 pt-2 pb-1"
+        className="cf-recessed-surface flex items-end gap-[2px] rounded-xl px-1.5 pt-2 pb-1"
         style={{ height }}
         onMouseLeave={() => setHovered(null)}
       >
@@ -440,7 +536,7 @@ export function MicroBarHistogram({
                 style={{
                   height: `${pct}%`,
                   backgroundColor: barColor,
-                  opacity: hovered === null || isHov ? 0.95 : 0.35,
+                  opacity: hovered === null ? 0.85 : isHov ? 1 : 0.28,
                   animationDelay: `${Math.min(360, idx * 10)}ms`,
                 }}
               />
@@ -454,7 +550,7 @@ export function MicroBarHistogram({
 
 export function RetentionCurveChart({
   points,
-  accentColor = '#3ea6ff',
+  accentColor = 'var(--cf-primary)',
 }: {
   points: Array<{ pct_progress: number; retention_pct: number; typical_low: number; typical_high: number }>;
   accentColor?: string;
@@ -494,7 +590,7 @@ export function RetentionCurveChart({
       <div className="flex items-center justify-between text-[11px]">
         <span className="text-muted-foreground">Audience retention vs. typical Shorts range</span>
         {active ? (
-          <span className="font-mono font-semibold text-primary">
+          <span className="font-mono font-semibold text-foreground">
             {active.pct_progress}% timeline → {active.retention_pct}% retained
           </span>
         ) : (
@@ -519,16 +615,17 @@ export function RetentionCurveChart({
               y1={yAt(v)}
               x2={width - padR}
               y2={yAt(v)}
-              stroke={v === 100 ? '#475569' : '#252c3d'}
+              stroke={v === 100 ? 'var(--cf-outline-strong)' : 'var(--cf-outline)'}
+              strokeOpacity={v === 100 ? 0.7 : 0.4}
               strokeDasharray={v === 100 ? '4 4' : '2 3'}
             />
-            <text x={padL - 6} y={yAt(v) + 3.5} textAnchor="end" className="fill-slate-400 font-mono text-[10px]">
+            <text x={padL - 6} y={yAt(v) + 3.5} textAnchor="end" className="fill-[var(--cf-muted)] font-mono text-[10px]">
               {v}%
             </text>
           </g>
         ))}
 
-        <path d={bandPath} fill="rgba(148,163,184,0.16)" />
+        <path d={bandPath} fill="var(--cf-text-secondary)" fillOpacity="0.13" />
         <path
           d={linePath}
           fill="none"
@@ -545,7 +642,7 @@ export function RetentionCurveChart({
             x={xAt(pct)}
             y={height - 6}
             textAnchor="middle"
-            className="fill-slate-400 font-mono text-[10px]"
+            className="fill-[var(--cf-muted)] font-mono text-[10px]"
           >
             {pct}%
           </text>
@@ -558,7 +655,7 @@ export function RetentionCurveChart({
               y1={padT}
               x2={xAt(active.pct_progress)}
               y2={padT + plotH}
-              stroke="#f5b932"
+              stroke="var(--cf-outline-strong)"
               strokeDasharray="3 3"
             />
             <circle
@@ -566,7 +663,7 @@ export function RetentionCurveChart({
               cy={yAt(active.retention_pct)}
               r="4.5"
               fill={accentColor}
-              stroke="#0b0d12"
+              stroke="var(--cf-surface)"
               strokeWidth="1.5"
             />
           </g>
@@ -578,19 +675,16 @@ export function RetentionCurveChart({
 
 export function ActivityHeatmapGrid({
   matrix,
-  color = 'purple',
 }: {
   matrix: number[][];
-  color?: 'purple' | 'blue' | 'amber';
+  color?: 'purple' | 'blue' | 'amber' | 'monochrome';
 }) {
   const [cell, setCell] = useState<{ day: string; hour: number; value: number } | null>(null);
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   const cellBg = (val: number) => {
-    const alpha = Math.max(0.1, Math.min(0.95, val / 100));
-    if (color === 'blue') return `rgba(59, 130, 246, ${alpha.toFixed(2)})`;
-    if (color === 'amber') return `rgba(245, 185, 50, ${alpha.toFixed(2)})`;
-    return `rgba(168, 85, 247, ${alpha.toFixed(2)})`;
+    const pct = Math.max(8, Math.min(96, Math.round(val * 0.94)));
+    return `color-mix(in srgb, var(--cf-primary) ${pct}%, var(--cf-surface-elevated))`;
   };
 
   return (
@@ -628,7 +722,7 @@ export function ActivityHeatmapGrid({
                     key={hr}
                     onMouseEnter={() => setCell({ day: dName, hour: hr, value: val })}
                     onMouseLeave={() => setCell(null)}
-                    className="h-4 cursor-pointer rounded-[3px] transition-transform hover:scale-110 hover:ring-1 hover:ring-white/60"
+                    className="h-4 cursor-pointer rounded-[3px] transition-transform hover:scale-110 hover:ring-1 hover:ring-[var(--cf-primary)]"
                     style={{ backgroundColor: cellBg(val) }}
                     title={`${dName} ${String(hr).padStart(2, '0')}:00 — ${val}%`}
                   />
@@ -694,7 +788,7 @@ export function DonutBreakdownChart({
             cy={size / 2}
             r={radius}
             fill="none"
-            stroke="#1e2536"
+            stroke="var(--cf-surface-elevated)"
             strokeWidth={strokeW}
           />
           {arcItems.map((seg) => (
@@ -723,7 +817,7 @@ export function DonutBreakdownChart({
           const pct = ((Math.max(0, seg.value) / total) * 100).toFixed(1);
           return (
             <div key={seg.label} className="flex items-center justify-between gap-2 text-xs">
-              <span className="flex min-w-0 items-center gap-2 text-slate-300">
+              <span className="flex min-w-0 items-center gap-2 text-[var(--cf-text-secondary)]">
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: seg.color }} />
                 <span className="truncate">{seg.label}</span>
               </span>
@@ -747,7 +841,7 @@ export function HorizontalRatioBar({
 }) {
   return (
     <div className="space-y-2.5">
-      <div className={`flex w-full overflow-hidden rounded-full bg-muted ${heightClass}`}>
+      <div className={`flex w-full overflow-hidden rounded-full border border-border/50 bg-[var(--cf-surface-elevated)] ${heightClass}`}>
         {items.map((item) => (
           <div
             key={item.label}
@@ -760,7 +854,7 @@ export function HorizontalRatioBar({
         {items.map((item) => (
           <div key={item.label} className="flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-            <span className="text-slate-300">{item.label}</span>
+            <span className="text-[var(--cf-text-secondary)]">{item.label}</span>
             <span className="font-mono font-semibold text-foreground tabular-nums">{item.pct}%</span>
           </div>
         ))}

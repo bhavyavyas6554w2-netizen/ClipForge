@@ -26,7 +26,13 @@ import type {
 } from '../../types/config';
 import { computeDailyUploadSlotsPreview, looksLikeRawSecret } from '../../utils/configSchema';
 import { SegmentedControl } from '../ui/SegmentedControl';
-import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+import {
+  FieldLabel,
+  PanelHeader,
+  SliderField,
+  StudioCard,
+  ToggleSwitch,
+} from '../ui/StudioControls';
 
 interface SchedulePanelProps {
   config: ClipForgeConfig;
@@ -107,25 +113,32 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
 
   return (
     <div className="space-y-5">
-      <StudioCard
-        title="Daily Edit & Upload Schedule"
-        description="50/50 split pulls half from today's fresh Cclips/ and half from oldest Pclips/ backlog when available."
-        badge={`${schedule.daily_upload_cap}/day • every ${schedule.upload_interval_minutes}m`}
-      >
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+      <PanelHeader
+        title="Schedule"
+        description="Automated 5 AM edit + 7 AM upload cadence pulling a 50/50 split from fresh Cclips/ and oldest Pclips/ backlog."
+        rightSlot={
+          <span className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
+            {schedule.daily_upload_cap}/day · every {schedule.upload_interval_minutes}m
+          </span>
+        }
+      />
+
+      {/* Card 1: Daily Edit & Upload Schedule */}
+      <StudioCard title="Daily Edit & Upload Schedule">
+        <div className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <FieldLabel htmlFor="schedule-edit-start" hint="24h HH:MM">
                 Edit Window Start
               </FieldLabel>
               <div className="relative">
-                <Clock className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-muted-foreground" />
+                <Clock className="pointer-events-none absolute top-2.5 left-3.5 h-3.5 w-3.5 text-muted-foreground" />
                 <input
                   id="schedule-edit-start"
                   type="time"
                   value={schedule.edit_start_time}
                   onChange={(e) => updateSchedule({ edit_start_time: e.target.value })}
-                  className="w-full rounded-lg border border-border bg-muted py-2 pr-3 pl-9 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full rounded-full border border-border bg-accent py-2 pr-3.5 pl-9 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 />
               </div>
             </div>
@@ -135,13 +148,13 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                 Upload Window Start
               </FieldLabel>
               <div className="relative">
-                <CalendarClock className="pointer-events-none absolute top-2.5 left-3 h-3.5 w-3.5 text-muted-foreground" />
+                <CalendarClock className="pointer-events-none absolute top-2.5 left-3.5 h-3.5 w-3.5 text-muted-foreground" />
                 <input
                   id="schedule-upload-start"
                   type="time"
                   value={schedule.upload_start_time}
                   onChange={(e) => updateSchedule({ upload_start_time: e.target.value })}
-                  className="w-full rounded-lg border border-border bg-muted py-2 pr-3 pl-9 font-mono text-xs text-foreground outline-none focus:border-primary"
+                  className="w-full rounded-full border border-border bg-accent py-2 pr-3.5 pl-9 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                 />
               </div>
             </div>
@@ -158,7 +171,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                     updateSchedule({ timezone: e.target.value });
                   }
                 }}
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               >
                 {COMMON_TIMEZONES.map((tz) => (
                   <option key={tz} value={tz}>
@@ -172,7 +185,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 gap-5 rounded-xl border border-border/70 bg-muted/25 p-4 md:grid-cols-3">
+          <div className="cf-recessed-surface grid grid-cols-1 gap-5 rounded-2xl p-4 md:grid-cols-3">
             <SliderField
               id="schedule-interval"
               label="Upload Cadence (Gap)"
@@ -196,20 +209,20 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
             />
             <SliderField
               id="schedule-backlog-days"
-              label="7-Day Backlog Alert Threshold"
+              label="7-Day Backlog Alert"
               value={schedule.backlog_alert_days}
               min={1}
               max={30}
               step={1}
               unit=" days"
-              hint="Telegram Bot alert after N days in Pclips/."
+              hint="Telegram Bot alert after N days."
               onChange={(backlog_alert_days) => updateSchedule({ backlog_alert_days })}
             />
           </div>
 
-          {/* Target Platforms */}
+          {/* Target Upload Platforms */}
           <div className="space-y-2.5">
-            <FieldLabel hint="Checked sequentially per slot">Target Upload Platforms</FieldLabel>
+            <FieldLabel hint="Dispatched sequentially per slot">Target Upload Platforms</FieldLabel>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
               {PLATFORM_OPTIONS.map((plat) => {
                 const active = schedule.platforms.includes(plat.id);
@@ -219,29 +232,29 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                     type="button"
                     data-testid={`platform-toggle-${plat.id}`}
                     onClick={() => togglePlatform(plat.id)}
-                    className={`flex cursor-pointer items-center justify-between rounded-xl border p-3.5 text-left transition-all ${
+                    className={`flex cursor-pointer items-center justify-between rounded-2xl border p-4 text-left transition-all ${
                       active
-                        ? 'border-primary bg-primary/12 ring-1 ring-primary/35'
-                        : 'border-border bg-muted/35 opacity-70 hover:border-slate-500'
+                        ? 'border-[var(--cf-outline-strong)] bg-accent shadow-sm'
+                        : 'border-border bg-accent/35 opacity-60 hover:opacity-85'
                     }`}
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 pr-2">
                       <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-                        <Share2 className="h-3.5 w-3.5 text-primary" />
-                        {plat.label}
+                        <Share2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>{plat.label}</span>
                       </div>
-                      <div className="mt-1 text-[11px] text-muted-foreground">
+                      <div className="mt-1 truncate text-[11px] text-muted-foreground">
                         {plat.destination}
                       </div>
                     </div>
                     <span
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border ${
+                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors ${
                         active
-                          ? 'border-primary bg-primary text-primary-foreground'
+                          ? 'border-transparent bg-primary text-primary-foreground'
                           : 'border-border bg-background'
                       }`}
                     >
-                      {active && <Check className="h-3.5 w-3.5" />}
+                      {active && <Check className="h-3 w-3" />}
                     </span>
                   </button>
                 );
@@ -249,11 +262,11 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
             </div>
           </div>
 
-          {/* Live Daily Cadence Timeline Preview */}
-          <div className="rounded-xl border border-border/70 bg-background/60 p-4">
+          {/* Monochrome Computed Daily Timeline */}
+          <div className="cf-recessed-surface rounded-2xl p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
-                <Bell className="h-3.5 w-3.5 text-primary" />
+                <Bell className="h-3.5 w-3.5" />
                 Computed Daily Timeline ({schedule.timezone})
               </div>
               <span className="font-mono text-[11px] text-muted-foreground">
@@ -261,17 +274,17 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               </span>
             </div>
             <div className="flex flex-wrap gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 px-2.5 py-1.5 font-mono text-[11px] text-sky-300">
-                {schedule.edit_start_time} • Edit Window
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--cf-outline-strong)] bg-primary px-3 py-1 font-mono text-[11px] font-medium text-primary-foreground">
+                {schedule.edit_start_time} · Edit Window
               </span>
               {dailySlots.map((slot, idx) => (
                 <span
                   key={`${slot}-${idx}`}
                   data-testid={`schedule-slot-${idx}`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted px-2.5 py-1.5 font-mono text-[11px] text-slate-200"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] text-foreground"
                 >
-                  <span className="h-1.5 w-1.5 rounded-full bg-primary" />
-                  {slot} • Slot #{idx + 1}
+                  <span className="h-1.5 w-1.5 rounded-full bg-foreground" />
+                  {slot} · #{idx + 1}
                 </span>
               ))}
             </div>
@@ -284,13 +297,13 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               type="text"
               value={schedule.state_file}
               onChange={(e) => updateSchedule({ state_file: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
         </div>
       </StudioCard>
 
-      {/* Uploader API Settings */}
+      {/* Card 2: Platform Uploader Defaults */}
       <StudioCard
         title="Platform Uploader Defaults"
         description="Non-secret metadata settings for YouTube Shorts & Meta Graph API (tokens stay strictly in .env / GitHub Secrets)."
@@ -301,6 +314,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
             <SegmentedControl<YouTubePrivacyStatus>
               aria-label="YouTube Privacy Status"
               fullWidth
+              size="sm"
               value={uploader.youtube_privacy_status}
               onChange={(youtube_privacy_status) => updateUploader({ youtube_privacy_status })}
               options={[
@@ -317,7 +331,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               id="uploader-yt-cat"
               value={uploader.youtube_category_id}
               onChange={(e) => updateUploader({ youtube_category_id: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary"
+              className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             >
               <option value="20">20 — Gaming (Default)</option>
               <option value="24">24 — Entertainment</option>
@@ -334,7 +348,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               type="text"
               value={uploader.graph_api_version}
               onChange={(e) => updateUploader({ graph_api_version: e.target.value })}
-              className="w-full rounded-lg border border-border bg-muted px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-primary"
+              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
 
@@ -351,7 +365,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
         </div>
       </StudioCard>
 
-      {/* Extensible Custom API Platforms */}
+      {/* Card 3: Custom Platform Connectors (API) */}
       <StudioCard
         title="Custom Platform Connectors (API)"
         description="Plug-and-play REST API destinations for automated uploads and analytics alongside YouTube, Instagram & Facebook."
@@ -361,7 +375,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
             type="button"
             data-testid="add-custom-platform-btn"
             onClick={addCustomPlatform}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-primary-foreground transition-opacity hover:opacity-90"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Custom Platform (API)
@@ -369,17 +383,19 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
         }
       >
         <div className="space-y-4">
-          <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
+          <div className="cf-recessed-surface flex items-start gap-2.5 rounded-2xl px-4 py-3 text-xs text-[var(--cf-text-secondary)]">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-foreground" />
             <span>
-              <strong>Secret Hygiene:</strong> Enter only the <code>.env</code> / GitHub Secret
-              environment variable <strong>NAME</strong> (e.g. <code>TIKTOK_ACCESS_TOKEN</code>),
-              never the raw token value.
+              <strong className="text-foreground">Secret Hygiene:</strong> Enter only the{' '}
+              <code className="font-mono text-foreground">.env</code> / GitHub Secret environment
+              variable <strong className="text-foreground">NAME</strong> (e.g.{' '}
+              <code className="font-mono text-foreground">TIKTOK_ACCESS_TOKEN</code>), never raw
+              token values.
             </span>
           </div>
 
           {customPlatforms.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border bg-background/40 p-5 text-center text-xs text-muted-foreground">
+            <div className="cf-recessed-surface rounded-2xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">
               No custom API platforms configured yet. Click{' '}
               <strong className="text-foreground">+ Add Custom Platform (API)</strong> to connect
               TikTok, X, Rumble, LinkedIn, or any REST webhook.
@@ -395,29 +411,27 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                   <div
                     key={`${cp.id}-${idx}`}
                     data-testid={`custom-platform-card-${idx}`}
-                    className="rounded-xl border border-border/80 bg-muted/35 p-4"
+                    className={`rounded-2xl border p-4 transition-all ${
+                      cp.enabled
+                        ? 'border-border bg-accent/65'
+                        : 'border-border/50 bg-accent/25 opacity-60'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10"
-                          style={{ backgroundColor: `${cp.accent_color || '#38BDF8'}22` }}
-                        >
-                          <Plug
-                            className="h-4 w-4"
-                            style={{ color: cp.accent_color || '#38BDF8' }}
-                          />
+                      <div className="flex items-center gap-3">
+                        <span className="flex h-8 w-8 items-center justify-center rounded-full border border-border bg-background text-foreground">
+                          <Plug className="h-3.5 w-3.5" />
                         </span>
                         <div>
                           <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
                             <span>{cp.name || cp.id}</span>
-                            <span className="rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            <span className="rounded-full border border-border bg-background px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
                               {cp.id}
                             </span>
                           </div>
-                          <div className="text-[11px] text-muted-foreground">
-                            Upload: {cp.upload.enabled ? cp.upload.payload_mode : 'off'} •
-                            Analytics: {cp.analytics.enabled ? 'enabled' : 'off'}
+                          <div className="mt-0.5 text-[11px] text-muted-foreground">
+                            Upload: {cp.upload.enabled ? cp.upload.payload_mode : 'off'} · Analytics:{' '}
+                            {cp.analytics.enabled ? 'enabled' : 'off'}
                           </div>
                         </div>
                       </div>
@@ -432,7 +446,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                         <button
                           type="button"
                           onClick={() => setExpandedCustomIdx(isExpanded ? null : idx)}
-                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-border bg-background/70 px-2.5 py-1.5 text-xs text-slate-200 hover:border-primary/50"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                         >
                           {isExpanded ? (
                             <>
@@ -448,7 +462,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                           type="button"
                           aria-label={`Remove ${cp.name}`}
                           onClick={() => removeCustomPlatform(idx)}
-                          className="cursor-pointer rounded-md p-1.5 text-muted-foreground hover:bg-red-500/15 hover:text-red-400"
+                          className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                         >
                           <Trash2 className="h-4 w-4" />
                         </button>
@@ -456,7 +470,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                     </div>
 
                     {isExpanded && (
-                      <div className="mt-4 space-y-4 border-t border-border/60 pt-4">
+                      <div className="mt-4 space-y-4 border-t border-border pt-4">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                           <div>
                             <FieldLabel htmlFor={`cp-name-${idx}`}>Display Name</FieldLabel>
@@ -465,7 +479,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                               type="text"
                               value={cp.name}
                               onChange={(e) => updateCustomPlatform(idx, { name: e.target.value })}
-                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                              className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                             />
                           </div>
                           <div>
@@ -475,7 +489,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                               type="text"
                               value={cp.id}
                               onChange={(e) => updateCustomPlatform(idx, { id: e.target.value })}
-                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                             />
                           </div>
                           <div>
@@ -483,17 +497,17 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                             <input
                               id={`cp-color-${idx}`}
                               type="text"
-                              value={cp.accent_color ?? '#38BDF8'}
+                              value={cp.accent_color ?? '#FAFAFA'}
                               onChange={(e) =>
                                 updateCustomPlatform(idx, { accent_color: e.target.value })
                               }
-                              className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                              className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                             />
                           </div>
                         </div>
 
                         {/* Upload API Config */}
-                        <div className="space-y-3 rounded-lg border border-border/70 bg-background/45 p-3.5">
+                        <div className="cf-recessed-surface space-y-3 rounded-2xl p-4">
                           <ToggleSwitch
                             id={`cp-up-enabled-${idx}`}
                             checked={cp.upload.enabled}
@@ -505,7 +519,9 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                           />
                           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                             <div className="sm:col-span-2">
-                              <FieldLabel htmlFor={`cp-up-url-${idx}`}>Upload Endpoint URL</FieldLabel>
+                              <FieldLabel htmlFor={`cp-up-url-${idx}`}>
+                                Upload Endpoint URL
+                              </FieldLabel>
                               <input
                                 id={`cp-up-url-${idx}`}
                                 type="text"
@@ -516,7 +532,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     upload: { ...cp.upload, endpoint_url: e.target.value },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               />
                             </div>
                             <div>
@@ -532,7 +548,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               >
                                 <option value="POST">POST</option>
                                 <option value="PUT">PUT</option>
@@ -551,7 +567,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               >
                                 <option value="bearer">Bearer Token</option>
                                 <option value="header">Header Key</option>
@@ -569,7 +585,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     upload: { ...cp.upload, auth_header_name: e.target.value },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               />
                             </div>
                             <div>
@@ -586,12 +602,12 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     upload: { ...cp.upload, api_key_env_var: e.target.value },
                                   })
                                 }
-                                className={`w-full rounded-lg border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary ${
-                                  badUploadEnv ? 'border-red-500' : 'border-border'
+                                className={`w-full rounded-full border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)] ${
+                                  badUploadEnv ? 'border-foreground' : 'border-border'
                                 }`}
                               />
                               {badUploadEnv && (
-                                <p className="mt-1 flex items-center gap-1 text-[11px] text-red-400">
+                                <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-foreground">
                                   <AlertTriangle className="h-3 w-3" />
                                   Use env var NAME only, not a raw secret.
                                 </p>
@@ -612,7 +628,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               >
                                 <option value="multipart_file">multipart_file (MP4 upload)</option>
                                 <option value="json_video_url">json_video_url (JSON payload)</option>
@@ -629,14 +645,14 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     upload: { ...cp.upload, file_field_name: e.target.value },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               />
                             </div>
                           </div>
                         </div>
 
                         {/* Analytics API Config */}
-                        <div className="space-y-3 rounded-lg border border-border/70 bg-background/45 p-3.5">
+                        <div className="cf-recessed-surface space-y-3 rounded-2xl p-4">
                           <ToggleSwitch
                             id={`cp-an-enabled-${idx}`}
                             checked={cp.analytics.enabled}
@@ -663,7 +679,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     analytics: { ...cp.analytics, endpoint_url: e.target.value },
                                   })
                                 }
-                                className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                               />
                             </div>
                             <div>
@@ -683,12 +699,12 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                     },
                                   })
                                 }
-                                className={`w-full rounded-lg border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary ${
-                                  badAnalyticsEnv ? 'border-red-500' : 'border-border'
+                                className={`w-full rounded-full border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)] ${
+                                  badAnalyticsEnv ? 'border-foreground' : 'border-border'
                                 }`}
                               />
                               {badAnalyticsEnv && (
-                                <p className="mt-1 flex items-center gap-1 text-[11px] text-red-400">
+                                <p className="mt-1 flex items-center gap-1 text-[11px] font-medium text-foreground">
                                   <AlertTriangle className="h-3 w-3" />
                                   Use env var NAME only, not a raw secret.
                                 </p>
@@ -720,7 +736,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                                       },
                                     })
                                   }
-                                  className="w-full rounded-lg border border-border bg-muted px-3 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                                  className="w-full rounded-full border border-border bg-background/70 px-3.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
                                 />
                               </div>
                             ))}

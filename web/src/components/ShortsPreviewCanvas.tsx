@@ -1,7 +1,17 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import { Eye, EyeOff, Film, Music, Pause, Play, Sparkles } from 'lucide-react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { motion } from 'framer-motion';
+import { Eye, EyeOff, Film, Grid3X3, Music, Pause, Play } from 'lucide-react';
 import { FONT_PRESETS } from '../data/presets';
 import type { ClipForgeConfig, SubtitleFilter } from '../types/config';
+import { LIQUID_PILL_SPRING, TACTILE_TAP } from '../utils/motion';
 
 const SAMPLE_WORDS = [
   'WAIT',
@@ -17,13 +27,35 @@ const SAMPLE_WORDS = [
 
 interface ShortsPreviewCanvasProps {
   config: ClipForgeConfig;
+  onChange?: (updater: (prev: ClipForgeConfig) => ClipForgeConfig) => void;
 }
 
-export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
+type DragTarget = 'facecam' | 'subtitles' | 'watermark';
+
+interface ActiveDrag {
+  target: DragTarget;
+  pointerId: number;
+  startClientX: number;
+  startClientY: number;
+  origX: number;
+  origY: number;
+  camSize: number;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, val));
+}
+
+export function ShortsPreviewCanvas({ config, onChange }: ShortsPreviewCanvasProps) {
   const [isPlaying, setIsPlaying] = useState(true);
   const [previewMode, setPreviewMode] = useState<'clip' | 'endcard'>('clip');
   const [showSafeZones, setShowSafeZones] = useState(true);
   const [wordTick, setWordTick] = useState(0);
+  const [dragState, setDragState] = useState<ActiveDrag | null>(null);
+  const [isCenterSnapped, setIsCenterSnapped] = useState(false);
+
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const modePillId = useId();
 
   const { editor } = config;
   const { facecam, subtitles, branding, music } = editor;
@@ -41,7 +73,7 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
       music.volume_mode === 'auto'
         ? 'Auto Duck'
         : `Manual ${Math.round(music.manual_volume * 100)}%`;
-    return `${sourceLabel} • ${volumeLabel}`;
+    return `${sourceLabel} · ${volumeLabel}`;
   }, [music]);
 
   const activeChannel =
@@ -64,7 +96,6 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
     return () => window.clearInterval(id);
   }, [isPlaying, previewMode]);
 
-  // Determine which line & local word index is active
   let activeLineWords = lines[0] ?? SAMPLE_WORDS;
   let activeWordIndex = 0;
   let lineKey = 0;
@@ -87,11 +118,10 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
     [subtitles.font],
   );
 
-  // Canvas reference width = 300px CSS for crisp scaled 9:16 preview (scale factor vs 1080px)
-  const PREVIEW_W = 288;
+  // Inner canvas visual width (~273px inside p-1.5 bezel on 285px frame) scaled proportionally from 1080px
+  const PREVIEW_W = 273;
   const scale = PREVIEW_W / Math.max(360, editor.target_width || 1080);
 
-  // PiP facecam geometry matching clipforge/editor/facecam.py
   const isSplit =
     facecam.enabled &&
     (facecam.layout === 'top_half' ||
@@ -105,78 +135,84 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
     facecam.layout === 'round' ? 9999 : Math.max(0, Math.round(facecam.radius * scale));
   const splitPct = Math.min(75, Math.max(25, facecam.split_ratio * 100));
 
-  const pipStyle = useMemo<CSSProperties>(() => {
-    const targetW = editor.target_width || 1080;
-    const targetH = editor.target_height || 1920;
-    const camSize = targetW * Math.min(0.55, Math.max(0.14, facecam.size_ratio));
+  const targetW = editor.target_width || 1080;
+  const targetH = editor.target_height || 1920;
+  const camSize = targetW * Math.min(0.55, Math.max(0.14, facecam.size_ratio));
 
-    let x = targetW - camSize - facecam.margin_x;
-    let y = facecam.margin_y;
-
+  const pipOriginPx = useMemo(() => {
     if (facecam.x_offset != null && facecam.y_offset != null) {
-      x = Math.max(0, Math.min(targetW - camSize, facecam.x_offset));
-      y = Math.max(0, Math.min(targetH - camSize, facecam.y_offset));
-    } else {
-      const mx = Math.max(0, facecam.margin_x);
-      const my = Math.max(0, facecam.margin_y);
-      switch (facecam.position) {
-        case 'top_left':
-          x = mx;
-          y = my;
-          break;
-        case 'top_center':
-          x = (targetW - camSize) / 2;
-          y = my;
-          break;
-        case 'bottom_left':
-          x = mx;
-          y = targetH - camSize - my;
-          break;
-        case 'bottom_right':
-          x = targetW - camSize - mx;
-          y = targetH - camSize - my;
-          break;
-        case 'bottom_center':
-          x = (targetW - camSize) / 2;
-          y = targetH - camSize - my;
-          break;
-        case 'center':
-          x = (targetW - camSize) / 2;
-          y = (targetH - camSize) / 2;
-          break;
-        default:
-          x = targetW - camSize - mx;
-          y = my;
-      }
-      x = Math.max(0, Math.min(targetW - camSize, x));
-      y = Math.max(0, Math.min(targetH - camSize, y));
+      return {
+        x: clamp(facecam.x_offset, 0, Math.max(0, targetW - camSize)),
+        y: clamp(facecam.y_offset, 0, Math.max(0, targetH - camSize)),
+      };
+    }
+
+    const mx = Math.max(0, facecam.margin_x);
+    const my = Math.max(0, facecam.margin_y);
+    let x = targetW - camSize - mx;
+    let y = my;
+
+    switch (facecam.position) {
+      case 'top_left':
+        x = mx;
+        y = my;
+        break;
+      case 'top_center':
+        x = (targetW - camSize) / 2;
+        y = my;
+        break;
+      case 'bottom_left':
+        x = mx;
+        y = targetH - camSize - my;
+        break;
+      case 'bottom_right':
+        x = targetW - camSize - mx;
+        y = targetH - camSize - my;
+        break;
+      case 'bottom_center':
+        x = (targetW - camSize) / 2;
+        y = targetH - camSize - my;
+        break;
+      case 'center':
+        x = (targetW - camSize) / 2;
+        y = (targetH - camSize) / 2;
+        break;
+      default:
+        x = targetW - camSize - mx;
+        y = my;
     }
 
     return {
-      width: `${pipSizePct}%`,
-      aspectRatio: '1 / 1',
-      left: `${(x / targetW) * 100}%`,
-      top: `${(y / targetH) * 100}%`,
-      borderRadius: `${pipRadiusPx}px`,
+      x: clamp(x, 0, Math.max(0, targetW - camSize)),
+      y: clamp(y, 0, Math.max(0, targetH - camSize)),
     };
   }, [
-    editor.target_width,
-    editor.target_height,
-    facecam.size_ratio,
+    camSize,
     facecam.margin_x,
     facecam.margin_y,
     facecam.position,
     facecam.x_offset,
     facecam.y_offset,
-    pipSizePct,
-    pipRadiusPx,
+    targetH,
+    targetW,
   ]);
 
-  // Watermark placement matching clipforge/editor/branding.py resolve_watermark_xy
+  const pipStyle = useMemo<CSSProperties>(
+    () => ({
+      width: `${pipSizePct}%`,
+      aspectRatio: '1 / 1',
+      left: `${(pipOriginPx.x / targetW) * 100}%`,
+      top: `${(pipOriginPx.y / targetH) * 100}%`,
+      borderRadius: `${pipRadiusPx}px`,
+    }),
+    [pipOriginPx.x, pipOriginPx.y, pipRadiusPx, pipSizePct, targetH, targetW],
+  );
+
+  // Watermark placement matching clipforge/editor/branding.py resolve_watermark_xy + custom X/Y
   const { effectiveWmPos, wmFlipped } = useMemo(() => {
     let pos = branding.watermark_position;
     let flipped = false;
-    if (isPip && pos !== 'none' && pos === facecam.position) {
+    if (isPip && pos !== 'none' && pos !== 'custom' && pos === facecam.position) {
       const flipMap: Record<string, typeof pos> = {
         top_right: 'top_left',
         top_left: 'top_right',
@@ -192,9 +228,20 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
   }, [branding.watermark_position, facecam.position, isPip]);
 
   const watermarkStyle = useMemo<CSSProperties>(() => {
+    const base: CSSProperties = { opacity: branding.watermark_opacity };
+    if (effectiveWmPos === 'custom') {
+      const xPct = clamp(branding.watermark_x_percent ?? 14, 0, 100);
+      const yPct = clamp(branding.watermark_y_percent ?? 8, 0, 100);
+      return {
+        ...base,
+        left: `${xPct}%`,
+        top: `${yPct}%`,
+        transform: 'translate(-50%, -50%)',
+      };
+    }
+
     const mxPct = (36 / 1080) * 100;
     const myPct = (72 / 1920) * 100;
-    const base: CSSProperties = { opacity: branding.watermark_opacity };
     switch (effectiveWmPos) {
       case 'top_right':
         return { ...base, top: `${myPct}%`, right: `${mxPct}%` };
@@ -205,9 +252,30 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
       default:
         return { ...base, top: `${myPct}%`, left: `${mxPct}%` };
     }
-  }, [branding.watermark_opacity, effectiveWmPos]);
+  }, [
+    branding.watermark_opacity,
+    branding.watermark_x_percent,
+    branding.watermark_y_percent,
+    effectiveWmPos,
+  ]);
 
-  // Subtitle styling matching clipforge/editor/subtitles.py
+  // Subtitle coordinates (presets + custom X/Y)
+  const { subXPct, subYPct } = useMemo(() => {
+    if (subtitles.position === 'custom') {
+      return {
+        subXPct: clamp(subtitles.x_percent ?? 50, 0, 100),
+        subYPct: clamp(subtitles.y_percent ?? 82, 5, 95),
+      };
+    }
+    if (subtitles.position === 'top') {
+      return { subXPct: 50, subYPct: 12 };
+    }
+    if (subtitles.position === 'center') {
+      return { subXPct: 50, subYPct: 50 };
+    }
+    return { subXPct: 50, subYPct: 82 };
+  }, [subtitles.position, subtitles.x_percent, subtitles.y_percent]);
+
   const fontSizePx = Math.max(11, Math.round(subtitles.size * scale));
   const numericWeight =
     subtitles.weight === 'bold' ? 700 : subtitles.weight === 'medium' ? 500 : 400;
@@ -215,13 +283,6 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
   const needsVignette =
     subtitles.enabled &&
     (subtitles.filter === 'dark_bottom_vignette' || subtitles.filter === 'gradient_overlay');
-
-  const subtitlePositionClass =
-    subtitles.position === 'top'
-      ? 'top-[9%]'
-      : subtitles.position === 'center'
-        ? 'top-1/2 -translate-y-1/2'
-        : 'bottom-[13%]';
 
   const filterVisual = useMemo(
     () => getSubtitleFilterStyles(subtitles.filter, subtitles.highlight_color),
@@ -250,338 +311,565 @@ export function ShortsPreviewCanvas({ config }: ShortsPreviewCanvasProps) {
     subtitles.filter === 'glassmorphism' ||
     subtitles.animation === 'moving_background_box';
 
+  const handleFacecamPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!onChange || !isPip) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      target: 'facecam',
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: pipOriginPx.x,
+      origY: pipOriginPx.y,
+      camSize,
+    });
+  };
+
+  const handleSubtitlesPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!onChange) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      target: 'subtitles',
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: subXPct,
+      origY: subYPct,
+      camSize: 0,
+    });
+  };
+
+  const handleWatermarkPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!onChange || !canvasRef.current) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const canvasRect = canvasRef.current.getBoundingClientRect();
+    const wmRect = e.currentTarget.getBoundingClientRect();
+    const centerXPct = clamp(
+      ((wmRect.left + wmRect.width / 2 - canvasRect.left) / Math.max(1, canvasRect.width)) * 100,
+      5,
+      95,
+    );
+    const centerYPct = clamp(
+      ((wmRect.top + wmRect.height / 2 - canvasRect.top) / Math.max(1, canvasRect.height)) * 100,
+      4,
+      96,
+    );
+    setDragState({
+      target: 'watermark',
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX:
+        branding.watermark_position === 'custom'
+          ? clamp(branding.watermark_x_percent ?? centerXPct, 0, 100)
+          : centerXPct,
+      origY:
+        branding.watermark_position === 'custom'
+          ? clamp(branding.watermark_y_percent ?? centerYPct, 0, 100)
+          : centerYPct,
+      camSize: 0,
+    });
+  };
+
+  const handleCanvasPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!dragState || !onChange || !canvasRef.current || e.pointerId !== dragState.pointerId) {
+      return;
+    }
+    const rect = canvasRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const dxClient = e.clientX - dragState.startClientX;
+    const dyClient = e.clientY - dragState.startClientY;
+
+    if (dragState.target === 'facecam') {
+      const nextX = Math.round(
+        clamp(
+          dragState.origX + (dxClient / rect.width) * targetW,
+          0,
+          Math.max(0, targetW - dragState.camSize),
+        ),
+      );
+      const nextY = Math.round(
+        clamp(
+          dragState.origY + (dyClient / rect.height) * targetH,
+          0,
+          Math.max(0, targetH - dragState.camSize),
+        ),
+      );
+      onChange((prev) => ({
+        ...prev,
+        editor: {
+          ...prev.editor,
+          facecam: {
+            ...prev.editor.facecam,
+            x_offset: nextX,
+            y_offset: nextY,
+          },
+        },
+      }));
+      return;
+    }
+
+    if (dragState.target === 'subtitles') {
+      const rawX = clamp(dragState.origX + (dxClient / rect.width) * 100, 4, 96);
+      const rawY = clamp(dragState.origY + (dyClient / rect.height) * 100, 5, 95);
+      const snapped = Math.abs(rawX - 50) <= 2.5;
+      setIsCenterSnapped(snapped);
+      const nextX = snapped ? 50 : Math.round(rawX * 10) / 10;
+      const nextY = Math.round(rawY * 10) / 10;
+      onChange((prev) => ({
+        ...prev,
+        editor: {
+          ...prev.editor,
+          subtitles: {
+            ...prev.editor.subtitles,
+            position: 'custom',
+            x_percent: nextX,
+            y_percent: nextY,
+          },
+        },
+      }));
+      return;
+    }
+
+    if (dragState.target === 'watermark') {
+      const nextX = Math.round(clamp(dragState.origX + (dxClient / rect.width) * 100, 6, 94) * 10) / 10;
+      const nextY = Math.round(clamp(dragState.origY + (dyClient / rect.height) * 100, 4, 96) * 10) / 10;
+      onChange((prev) => ({
+        ...prev,
+        editor: {
+          ...prev.editor,
+          branding: {
+            ...prev.editor.branding,
+            watermark_position: 'custom',
+            watermark_x_percent: nextX,
+            watermark_y_percent: nextY,
+          },
+        },
+      }));
+    }
+  };
+
+  const endDrag = () => {
+    if (dragState) {
+      setDragState(null);
+      setIsCenterSnapped(false);
+    }
+  };
+
+  const scrubProgressPct = ((wordTick + 1) / SAMPLE_WORDS.length) * 100;
+  const simulatedSecond = Math.max(1, Math.round(((wordTick + 1) / SAMPLE_WORDS.length) * 15));
+  const facecamModeLabel = !facecam.enabled
+    ? 'No Facecam'
+    : facecam.layout === 'round'
+      ? 'Round PiP'
+      : facecam.layout === 'square'
+        ? 'Square PiP'
+        : facecam.layout.replace(/_/g, ' ');
+
   return (
-    <aside className="flex flex-col items-center gap-3">
-      {/* Top Preview Controls */}
-      <div className="flex w-full max-w-[310px] items-center justify-between gap-2 rounded-xl border border-border/80 bg-card px-3 py-2">
-        <div className="flex items-center gap-1 rounded-lg bg-muted p-0.5">
+    <aside
+      aria-label="9:16 Live Video Preview"
+      className="relative flex h-full w-full max-w-[320px] flex-col items-center justify-center gap-3 py-1 select-none"
+    >
+      {/* Subtle Radial Monochrome Ambient Backlight */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 flex items-center justify-center"
+      >
+        <div className="h-[520px] w-80 rounded-full bg-primary/5 blur-3xl dark:bg-primary/[0.07]" />
+      </div>
+
+      {/* Top Bar Above Player: [ 9:16 Clip | End Card ] + Safe Zones Toggle */}
+      <div className="relative z-10 flex w-[min(285px,calc(100vw-44px))] items-center justify-between gap-2">
+        <div className="cf-glass-panel inline-flex items-center rounded-full p-1">
           <button
             type="button"
             onClick={() => setPreviewMode('clip')}
-            className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
               previewMode === 'clip'
-                ? 'bg-accent text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'text-primary-foreground'
+                : 'text-[var(--cf-text-secondary)] hover:text-foreground'
             }`}
           >
-            9:16 Clip
+            {previewMode === 'clip' && (
+              <motion.span
+                layoutId={modePillId}
+                transition={LIQUID_PILL_SPRING}
+                className="absolute inset-0 rounded-full bg-primary shadow-sm"
+              />
+            )}
+            <span className="relative z-10">9:16 Clip</span>
           </button>
           <button
             type="button"
             onClick={() => setPreviewMode('endcard')}
-            className={`cursor-pointer rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
               previewMode === 'endcard'
-                ? 'bg-accent text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'text-primary-foreground'
+                : 'text-[var(--cf-text-secondary)] hover:text-foreground'
             }`}
           >
-            End Card
-          </button>
-        </div>
-
-        <div className="flex items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setShowSafeZones((v) => !v)}
-            title="Toggle Shorts UI safe-zone guides"
-            aria-label="Toggle Shorts UI safe-zone guides"
-            className={`cursor-pointer rounded-md border px-2 py-1 text-[11px] transition-colors ${
-              showSafeZones
-                ? 'border-primary/40 bg-primary/15 text-primary'
-                : 'border-border bg-muted text-muted-foreground hover:text-foreground'
-            }`}
-          >
-            {showSafeZones ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setIsPlaying((p) => !p)}
-            title={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
-            aria-label={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
-            className="cursor-pointer rounded-md border border-border bg-muted px-2 py-1 text-[11px] text-foreground transition-colors hover:border-primary/50"
-          >
-            {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
-          </button>
-        </div>
-      </div>
-
-      {/* 9:16 Phone Canvas */}
-      <div
-        data-testid="shorts-preview-canvas"
-        className="relative aspect-[9/16] w-[288px] overflow-hidden rounded-[28px] border-2 border-slate-700/80 bg-[#0d111a] shadow-2xl shadow-black/70 ring-1 ring-white/10 select-none"
-      >
-        {previewMode === 'endcard' ? (
-          /* End Card Preview matching clipforge/editor/branding.py create_end_card_png */
-          <div className="relative flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#0a0e18] via-[#12192b] to-[#1a2238] px-5 text-center">
-            {branding.enabled && branding.end_card_enabled ? (
-              <div className="flex w-full flex-col items-center rounded-2xl border border-amber-400/70 bg-[#121828]/95 px-4 py-6 shadow-xl">
-                <div className="mb-3 h-4 w-4 rotate-45 bg-amber-400 shadow-[0_0_16px_rgba(245,185,50,0.7)]" />
-                <div className="text-2xl font-bold tracking-tight text-white">
-                  {branding.brand_text || config.brand_name || 'ClipForge'}
-                </div>
-                <div className="my-2.5 h-1 w-14 rounded-full bg-amber-400" />
-                <div className="text-xs font-medium text-slate-200">
-                  {branding.end_card_subtitle || 'Subscribe & Follow'}
-                </div>
-                <div className="mt-3 text-[10px] text-slate-400">
-                  Featured Creator: {activeChannel}
-                </div>
-                <div className="mt-4 rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-0.5 font-mono text-[10px] text-amber-300">
-                  {branding.end_card_seconds.toFixed(1)}s outro card
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2 rounded-xl border border-dashed border-slate-700 px-4 py-6 text-xs text-slate-400">
-                <Film className="mx-auto h-5 w-5 text-slate-500" />
-                <p>End card disabled in Branding settings.</p>
-              </div>
-            )}
-          </div>
-        ) : (
-          /* Active 9:16 Video Composition */
-          <div className="relative h-full w-full overflow-hidden">
-            {/* Base Layout: Split vs Full/PiP */}
-            {isSplit ? (
-              <div
-                className={`flex h-full w-full ${
-                  facecam.layout === 'top_half' || facecam.layout === 'bottom_half'
-                    ? 'flex-col'
-                    : 'flex-row'
-                }`}
-              >
-                {(facecam.layout === 'top_half' || facecam.layout === 'left_split') && (
-                  <>
-                    <div
-                      data-testid="preview-facecam-pane"
-                      style={{
-                        [facecam.layout === 'top_half' ? 'height' : 'width']: `${splitPct}%`,
-                      }}
-                      className="relative overflow-hidden border-amber-400/30 bg-[#1a2033]"
-                    >
-                      <SimulatedFacecam label={activeChannel} />
-                    </div>
-                    <div
-                      data-testid="preview-gameplay-pane"
-                      style={{
-                        [facecam.layout === 'top_half' ? 'height' : 'width']: `${100 - splitPct}%`,
-                      }}
-                      className="relative overflow-hidden"
-                    >
-                      <SimulatedGameplay />
-                    </div>
-                  </>
-                )}
-
-                {(facecam.layout === 'bottom_half' || facecam.layout === 'right_split') && (
-                  <>
-                    <div
-                      data-testid="preview-gameplay-pane"
-                      style={{
-                        [facecam.layout === 'bottom_half' ? 'height' : 'width']: `${
-                          100 - splitPct
-                        }%`,
-                      }}
-                      className="relative overflow-hidden"
-                    >
-                      <SimulatedGameplay />
-                    </div>
-                    <div
-                      data-testid="preview-facecam-pane"
-                      style={{
-                        [facecam.layout === 'bottom_half' ? 'height' : 'width']: `${splitPct}%`,
-                      }}
-                      className="relative overflow-hidden border-amber-400/30 bg-[#1a2033]"
-                    >
-                      <SimulatedFacecam label={activeChannel} />
-                    </div>
-                  </>
-                )}
-              </div>
-            ) : (
-              /* Blurred 9:16 backdrop + 16:9 centered gameplay (round, square, or no-facecam) */
-              <div className="relative flex h-full w-full items-center justify-center bg-[#0c111e]">
-                <div className="absolute inset-0 scale-110 bg-gradient-to-br from-indigo-950/90 via-slate-900 to-amber-950/50 blur-xl" />
-                <div className="relative z-10 aspect-video w-full overflow-hidden border-y border-white/10 shadow-2xl">
-                  <SimulatedGameplay />
-                </div>
-
-                {isPip && (
-                  <div
-                    data-testid="preview-facecam-pip"
-                    style={pipStyle}
-                    className="absolute z-20 overflow-hidden border-2 border-white/90 bg-[#1a2033] shadow-xl shadow-black/60 transition-all duration-150"
-                  >
-                    <SimulatedFacecam label={activeChannel} compact />
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Dark Bottom Vignette / Gradient Overlay when selected */}
-            {needsVignette && (
-              <div
-                data-testid="preview-vignette"
-                className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[42%] bg-gradient-to-t from-black/85 via-black/45 to-transparent"
+            {previewMode === 'endcard' && (
+              <motion.span
+                layoutId={modePillId}
+                transition={LIQUID_PILL_SPRING}
+                className="absolute inset-0 rounded-full bg-primary shadow-sm"
               />
             )}
+            <span className="relative z-10">End Card</span>
+          </button>
+        </div>
 
-            {/* ClipForge Branding Watermark Pill */}
-            {branding.enabled && effectiveWmPos !== 'none' && (
-              <div
-                data-testid="preview-watermark"
-                style={watermarkStyle}
-                className="pointer-events-none absolute z-30 flex items-center gap-1.5 rounded-full border border-amber-400/80 bg-[#0e121c]/80 px-2.5 py-1 shadow-md backdrop-blur-xs transition-all duration-150"
-              >
-                <span className="h-2 w-2 rotate-45 bg-amber-400" />
-                <span className="text-[10px] font-bold tracking-tight text-white">
-                  {branding.brand_text || config.brand_name || 'ClipForge'}
-                </span>
-              </div>
-            )}
+        <motion.button
+          type="button"
+          whileTap={TACTILE_TAP}
+          onClick={() => setShowSafeZones((s) => !s)}
+          aria-label="Toggle Safe Zones"
+          title="Toggle YouTube Shorts / Reels safe zone guides"
+          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium backdrop-blur-xl transition-all ${
+            showSafeZones
+              ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground shadow-sm'
+              : 'border-border bg-card/80 text-[var(--cf-text-secondary)] hover:text-foreground'
+          }`}
+        >
+          <Grid3X3 className="h-3.5 w-3.5" />
+          <span>Safe Zones</span>
+          {showSafeZones ? <Eye className="h-3 w-3 opacity-75" /> : <EyeOff className="h-3 w-3 opacity-75" />}
+        </motion.button>
+      </div>
 
-            {/* Live Subtitles Overlay */}
-            {subtitles.enabled && (
-              <div
-                data-testid="preview-subtitles"
-                className={`pointer-events-none absolute inset-x-3 z-30 flex justify-center text-center ${subtitlePositionClass}`}
-              >
+      {/* Centered Floating 9:16 Vertical Video Frame */}
+      <div className="cf-glass-panel relative z-10 aspect-[9/16] w-[min(285px,calc(100vw-44px))] rounded-[28px] border-[var(--cf-outline-strong)]/40 p-1.5 shadow-[0_32px_80px_rgba(0,0,0,0.22)] dark:shadow-[0_36px_90px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.2)]">
+        <div
+          ref={canvasRef}
+          data-testid="shorts-preview-canvas"
+          onPointerMove={handleCanvasPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          className="relative h-full w-full overflow-hidden rounded-[22px] bg-[#0A0A0A]"
+        >
+          {previewMode === 'endcard' ? (
+            /* Monochrome Outro End Card Preview */
+            <div className="relative flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#0A0A0A] via-[#121212] to-[#1A1A1A] px-5 text-center">
+              {branding.enabled && branding.end_card_enabled ? (
+                <div className="flex w-full flex-col items-center rounded-2xl border border-white/15 bg-[#161616]/90 px-4 py-6 shadow-2xl backdrop-blur-xl">
+                  <div className="mb-3 h-4 w-4 rotate-45 bg-[#FAFAFA] shadow-[0_0_16px_rgba(255,255,255,0.45)]" />
+                  <div className="text-xl font-bold tracking-tight text-[#FAFAFA]">
+                    {branding.brand_text || config.brand_name || 'ClipForge'}
+                  </div>
+                  <div className="my-2.5 h-0.5 w-12 rounded-full bg-white/70" />
+                  <div className="text-xs font-medium text-[#D4D4D8]">
+                    {branding.end_card_subtitle || 'Subscribe & Follow'}
+                  </div>
+                  <div className="mt-3 font-mono text-[10px] text-[#8E8E98]">
+                    @{activeChannel.replace(/\s+/g, '').toLowerCase()}
+                  </div>
+                  <div className="mt-4 rounded-full border border-white/15 bg-white/5 px-2.5 py-0.5 font-mono text-[10px] text-[#D4D4D8]">
+                    {branding.end_card_seconds.toFixed(1)}s outro card
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2 rounded-xl border border-dashed border-white/15 px-4 py-6 text-xs text-[#8E8E98]">
+                  <Film className="mx-auto h-5 w-5 text-[#8E8E98]" />
+                  <p>End card disabled in Branding settings.</p>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* Active 9:16 Video Composition */
+            <div id="preview-clip-view" className="relative h-full w-full overflow-hidden">
+              {/* Base Layout: Split vs Full/PiP */}
+              {isSplit ? (
                 <div
-                  key={`${lineKey}-${subtitles.animation}`}
-                  className={`relative inline-flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 leading-tight ${animClass} ${
-                    hasBoxWrapper
-                      ? subtitles.filter === 'glassmorphism'
-                        ? 'rounded-xl border border-white/20 bg-slate-900/55 px-3 py-1.5 backdrop-blur-md'
-                        : 'rounded-lg bg-black/65 px-3 py-1.5'
-                      : ''
+                  className={`flex h-full w-full ${
+                    facecam.layout === 'top_half' || facecam.layout === 'bottom_half'
+                      ? 'flex-col'
+                      : 'flex-row'
                   }`}
-                  style={{
-                    fontFamily: fontMeta.cssFamily,
-                    fontSize: `${fontSizePx}px`,
-                    fontWeight: numericWeight,
-                    textTransform:
-                      subtitles.font === 'Bebas Neue' ||
-                      subtitles.font === 'Anton' ||
-                      subtitles.font === 'Cinzel'
-                        ? 'uppercase'
-                        : 'none',
-                  }}
                 >
-                  {/* Glitch RGB split ghost layers */}
-                  {(subtitles.animation === 'glitch_rgb_split' ||
-                    subtitles.filter === 'chromatic_aberration') && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute inset-0 flex flex-wrap items-center justify-center gap-x-1.5 opacity-60"
-                      style={{
-                        transform: 'translate(-2px, 0)',
-                        color: '#00FFFF',
-                      }}
-                    >
-                      {activeLineWords.map((w, i) => (
-                        <span key={`c-${i}`}>{w}</span>
-                      ))}
-                    </span>
+                  {(facecam.layout === 'top_half' || facecam.layout === 'left_split') && (
+                    <>
+                      <div
+                        data-testid="preview-facecam-pane"
+                        style={{
+                          [facecam.layout === 'top_half' ? 'height' : 'width']: `${splitPct}%`,
+                        }}
+                        className="relative overflow-hidden bg-[#1a2033]"
+                      >
+                        <SimulatedFacecam label={activeChannel} />
+                      </div>
+                      <div
+                        data-testid="preview-gameplay-pane"
+                        style={{
+                          [facecam.layout === 'top_half' ? 'height' : 'width']: `${100 - splitPct}%`,
+                        }}
+                        className="relative overflow-hidden"
+                      >
+                        <SimulatedGameplay />
+                      </div>
+                    </>
                   )}
 
-                  {activeLineWords.map((word, idx) => {
-                    const isWordLevel =
-                      subtitles.animation === 'karaoke_color_fill' ||
-                      subtitles.animation === 'active_word_pop' ||
-                      subtitles.animation === 'moving_background_box';
-                    const isActive = idx === activeWordIndex && isWordLevel;
-                    const color = isActive
-                      ? subtitles.highlight_color
-                      : subtitles.filter === 'metallic_chrome'
-                        ? '#EAEAEA'
-                        : subtitles.primary_color;
-                    const popScale =
-                      isActive && subtitles.animation === 'active_word_pop'
-                        ? 'scale(1.18)'
-                        : 'scale(1)';
-
-                    return (
-                      <span
-                        key={`${lineKey}-${idx}`}
-                        className="relative inline-block transition-transform duration-150"
+                  {(facecam.layout === 'bottom_half' || facecam.layout === 'right_split') && (
+                    <>
+                      <div
+                        data-testid="preview-gameplay-pane"
                         style={{
-                          color,
-                          transform: popScale,
-                          ...filterVisual,
+                          [facecam.layout === 'bottom_half' ? 'height' : 'width']: `${
+                            100 - splitPct
+                          }%`,
+                        }}
+                        className="relative overflow-hidden"
+                      >
+                        <SimulatedGameplay />
+                      </div>
+                      <div
+                        data-testid="preview-facecam-pane"
+                        style={{
+                          [facecam.layout === 'bottom_half' ? 'height' : 'width']: `${splitPct}%`,
+                        }}
+                        className="relative overflow-hidden bg-[#1a2033]"
+                      >
+                        <SimulatedFacecam label={activeChannel} />
+                      </div>
+                    </>
+                  )}
+                </div>
+              ) : (
+                /* Blurred 9:16 backdrop + 16:9 centered gameplay (round, square, or no-facecam) */
+                <div className="relative flex h-full w-full items-center justify-center bg-[#0c111e]">
+                  <div className="absolute inset-0 scale-110 bg-gradient-to-br from-indigo-950/90 via-slate-900 to-amber-950/50 blur-xl" />
+                  <div className="relative z-10 aspect-video w-full overflow-hidden border-y border-white/10 shadow-2xl">
+                    <SimulatedGameplay />
+                  </div>
+
+                  {isPip && (
+                    <div
+                      data-testid="preview-facecam-pip"
+                      onPointerDown={handleFacecamPointerDown}
+                      style={{ ...pipStyle, touchAction: 'none' }}
+                      title="Drag to move PiP facecam anywhere in 9:16 frame"
+                      className={`absolute z-20 overflow-hidden border-2 border-white/90 bg-[#1a2033] shadow-xl shadow-black/60 touch-none select-none ${
+                        onChange ? 'cursor-grab active:cursor-grabbing' : ''
+                      } ${dragState?.target === 'facecam' ? 'transition-none ring-2 ring-white/80' : 'transition-all duration-150'}`}
+                    >
+                      <SimulatedFacecam label={activeChannel} compact />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Subtle Top & Bottom Scrim inside Video for Legible Overlays */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-10 bg-gradient-to-b from-black/30 via-transparent to-black/45"
+              />
+
+              {/* Dark Bottom Vignette / Gradient Overlay */}
+              {needsVignette && (
+                <div
+                  data-testid="preview-vignette"
+                  className="pointer-events-none absolute inset-x-0 bottom-0 z-20 h-[42%] bg-gradient-to-t from-black/85 via-black/45 to-transparent"
+                />
+              )}
+
+              {/* ClipForge Branding Watermark Pill (Draggable -> Custom Position) */}
+              {branding.enabled && effectiveWmPos !== 'none' && (
+                <div
+                  data-testid="preview-watermark"
+                  onPointerDown={handleWatermarkPointerDown}
+                  style={{ ...watermarkStyle, touchAction: 'none' }}
+                  title="Drag to reposition watermark pill"
+                  className={`absolute z-30 flex items-center gap-1.5 rounded-full border border-white/25 bg-black/60 px-2.5 py-1 shadow-md backdrop-blur-md touch-none select-none ${
+                    onChange ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none'
+                  } ${dragState?.target === 'watermark' ? 'transition-none ring-1 ring-white/80' : 'transition-all duration-150'}`}
+                >
+                  <span className="h-2 w-2 rotate-45 bg-white" />
+                  <span className="text-[10px] font-bold tracking-tight whitespace-nowrap text-white">
+                    {branding.brand_text || config.brand_name || 'ClipForge'}
+                  </span>
+                </div>
+              )}
+
+              {/* Vertical Center-Snap Magnetic Guide Line during Subtitles Drag */}
+              {dragState?.target === 'subtitles' && isCenterSnapped && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-y-0 left-1/2 z-25 w-px -translate-x-1/2 bg-white/55 shadow-[0_0_8px_rgba(255,255,255,0.45)]"
+                />
+              )}
+
+              {/* Live Subtitles Overlay (Draggable -> Custom X/Y with Center Snap) */}
+              {subtitles.enabled && (
+                <div
+                  data-testid="preview-subtitles"
+                  onPointerDown={handleSubtitlesPointerDown}
+                  style={{
+                    left: `${subXPct}%`,
+                    top: `${subYPct}%`,
+                    transform: 'translate(-50%, -50%)',
+                    width: 'max-content',
+                    maxWidth: '92%',
+                    touchAction: 'none',
+                  }}
+                  title="Drag captions anywhere inside the 9:16 frame"
+                  className={`absolute z-30 flex justify-center text-center touch-none select-none ${
+                    onChange
+                      ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
+                      : 'pointer-events-none'
+                  }`}
+                >
+                  <div
+                    key={`${lineKey}-${subtitles.animation}`}
+                    className={`cf-caption-crisp relative inline-flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 leading-tight ${animClass} ${
+                      hasBoxWrapper
+                        ? subtitles.filter === 'glassmorphism'
+                          ? 'rounded-xl border border-white/20 bg-slate-900/55 px-3 py-1.5 backdrop-blur-md'
+                          : 'rounded-lg bg-black/65 px-3 py-1.5'
+                        : ''
+                    }`}
+                    style={{
+                      fontFamily: fontMeta.cssFamily,
+                      fontSize: `${fontSizePx}px`,
+                      fontWeight: numericWeight,
+                      textTransform:
+                        subtitles.font === 'Bebas Neue' ||
+                        subtitles.font === 'Anton' ||
+                        subtitles.font === 'Cinzel'
+                          ? 'uppercase'
+                          : 'none',
+                    }}
+                  >
+                    {/* Glitch RGB split ghost layers */}
+                    {(subtitles.animation === 'glitch_rgb_split' ||
+                      subtitles.filter === 'chromatic_aberration') && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 flex flex-wrap items-center justify-center gap-x-1.5 opacity-60"
+                        style={{
+                          transform: 'translate(-2px, 0)',
+                          color: '#00FFFF',
                         }}
                       >
-                        {word}
+                        {activeLineWords.map((w, i) => (
+                          <span key={`c-${i}`}>{w}</span>
+                        ))}
                       </span>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+                    )}
 
-            {/* Shorts Safe-Zone HUD Guides */}
-            {showSafeZones && (
-              <div className="pointer-events-none absolute inset-0 z-25">
-                <div className="absolute right-2 bottom-20 flex flex-col items-center gap-2.5 opacity-45">
-                  <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
-                  <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
-                  <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
-                </div>
-                <div className="absolute right-10 bottom-3 left-3 space-y-1 opacity-55">
-                  <div className="text-[9px] font-semibold text-white/90">
-                    @{activeChannel.replace(/\s+/g, '')} • #{config.brand_name || 'ClipForge'}
+                    {activeLineWords.map((word, idx) => {
+                      const isWordLevel =
+                        subtitles.animation === 'karaoke_color_fill' ||
+                        subtitles.animation === 'active_word_pop' ||
+                        subtitles.animation === 'moving_background_box';
+                      const isActive = idx === activeWordIndex && isWordLevel;
+                      const color = isActive
+                        ? subtitles.highlight_color
+                        : subtitles.filter === 'metallic_chrome'
+                          ? '#EAEAEA'
+                          : subtitles.primary_color;
+                      const popScale =
+                        isActive && subtitles.animation === 'active_word_pop'
+                          ? 'scale(1.18)'
+                          : 'scale(1)';
+
+                      return (
+                        <span
+                          key={`${lineKey}-${idx}`}
+                          className="relative inline-block transition-transform duration-150"
+                          style={{
+                            color,
+                            transform: popScale,
+                            ...filterVisual,
+                          }}
+                        >
+                          {word}
+                        </span>
+                      );
+                    })}
                   </div>
-                  <div className="h-1.5 w-32 rounded-full bg-white/30" />
                 </div>
-              </div>
-            )}
+              )}
 
-            {/* Active Background Music Pill Badge */}
-            {musicBadgeText && (
-              <div
-                data-testid="preview-music-badge"
-                className="pointer-events-none absolute bottom-9 left-3 z-30 inline-flex max-w-[218px] items-center gap-1.5 rounded-full border border-amber-400/45 bg-[#090d16]/85 px-2.5 py-1 text-[10px] font-medium text-amber-200 shadow-md backdrop-blur-xs"
-              >
-                <Music className="h-3 w-3 shrink-0 text-amber-400" />
-                <span className="truncate">{musicBadgeText}</span>
-              </div>
-            )}
-          </div>
-        )}
+              {/* Shorts Safe-Zone HUD Guides */}
+              {showSafeZones && (
+                <div className="pointer-events-none absolute inset-0 z-25">
+                  <div className="absolute inset-0 border-x-[14px] border-t-[50px] border-b-[88px] border-white/10">
+                    <div className="h-full w-full border border-dashed border-white/35" />
+                  </div>
+                  <div className="absolute right-2 bottom-20 flex flex-col items-center gap-2.5 opacity-45">
+                    <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
+                    <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
+                    <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
+                  </div>
+                  <div className="absolute right-10 bottom-3 left-3 space-y-1 opacity-55">
+                    <div className="text-[9px] font-semibold text-white/90">
+                      @{activeChannel.replace(/\s+/g, '')} • #{config.brand_name || 'ClipForge'}
+                    </div>
+                    <div className="h-1.5 w-32 rounded-full bg-white/30" />
+                  </div>
+                </div>
+              )}
+
+              {/* Active Background Music Pill Badge */}
+              {musicBadgeText && (
+                <div
+                  data-testid="preview-music-badge"
+                  className="pointer-events-none absolute bottom-9 left-3 z-30 inline-flex max-w-[218px] items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[10px] font-medium text-white shadow-md backdrop-blur-md"
+                >
+                  <Music className="h-3 w-3 shrink-0 text-white" />
+                  <span className="truncate">{musicBadgeText}</span>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Live Preview Telemetry Strip */}
-      <div className="w-full max-w-[310px] space-y-1.5 rounded-xl border border-border/70 bg-card/80 px-3.5 py-2.5 text-[11px]">
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <Sparkles className="h-3.5 w-3.5 text-primary" />
-            Canvas Output
-          </span>
-          <span className="font-mono text-foreground">
-            {editor.target_width}×{editor.target_height} @ {editor.fps}fps
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span>Active Font</span>
-          <span className="font-medium text-foreground">{subtitles.font}</span>
-        </div>
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span>Facecam Mode</span>
-          <span className="font-mono text-primary">
-            {facecam.enabled ? facecam.layout : 'disabled'}
-          </span>
-        </div>
-        <div className="flex items-center justify-between text-muted-foreground">
-          <span>Background Music</span>
-          <span className="truncate pl-2 font-mono text-amber-300">
-            {musicBadgeText ?? 'disabled'}
-          </span>
-        </div>
-        {wmFlipped && branding.enabled && (
-          <div className="rounded-md border border-amber-400/30 bg-amber-400/10 px-2 py-1 text-[10px] text-amber-300">
-            Watermark auto-flipped to <code>{effectiveWmPos}</code> to avoid colliding with PiP
-            facecam.
+      {/* Compact macOS-style Frosted Glass Playback Pill */}
+      <div className="cf-glass-panel relative z-10 flex w-[min(285px,calc(100vw-44px))] items-center gap-3 rounded-full px-3 py-2">
+        <motion.button
+          type="button"
+          whileTap={TACTILE_TAP}
+          onClick={() => setIsPlaying((p) => !p)}
+          title={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
+          aria-label={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
+          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90"
+        >
+          {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
+        </motion.button>
+
+        <div className="flex flex-1 items-center gap-2.5">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-accent">
+            <div
+              style={{ width: `${scrubProgressPct}%` }}
+              className="h-full rounded-full bg-primary transition-all duration-300"
+            />
           </div>
-        )}
+          <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
+            0:{String(simulatedSecond).padStart(2, '0')}
+          </span>
+        </div>
       </div>
+
+      {/* Slim Monochrome Telemetry Line */}
+      <p className="relative z-10 max-w-[290px] text-center font-mono text-[11px] tabular-nums text-muted-foreground">
+        {editor.target_width}×{editor.target_height} @ {editor.fps}fps · {subtitles.font} ·{' '}
+        {facecamModeLabel}
+      </p>
+
+      {wmFlipped && branding.enabled && (
+        <div className="cf-recessed-surface relative z-10 max-w-[285px] rounded-full px-3 py-1 text-center text-[10px] text-[var(--cf-text-secondary)]">
+          Watermark auto-flipped to <code>{effectiveWmPos}</code> to clear PiP facecam
+        </div>
+      )}
     </aside>
   );
 }
@@ -626,8 +914,7 @@ function SimulatedGameplay() {
         <circle cx="164" cy="84" r="9" fill="#f5b932" />
         {/* Scoreboard pill */}
         <rect x="14" y="14" width="78" height="18" rx="5" fill="#090d16" opacity="0.72" />
-        <circle cx="24" cy="23" r="3.5" fill="#ef4444" />
-        <text x="33" y="26.5" fill="#e2e8f0" fontSize="8.5" fontFamily="monospace" fontWeight="700">
+        <text x="22" y="26" fill="#f8fafc" fontSize="8" fontFamily="monospace" fontWeight="700">
           CLUTCH 1v4
         </text>
       </svg>
@@ -642,13 +929,11 @@ function SimulatedFacecam({ label, compact = false }: { label: string; compact?:
       <div className="absolute -top-4 -left-4 h-20 w-20 rounded-full bg-purple-500/35 blur-xl" />
       <div className="absolute -right-4 -bottom-4 h-20 w-20 rounded-full bg-amber-400/30 blur-xl" />
       <svg viewBox="0 0 120 120" className="relative z-10 h-[82%] w-[82%]">
-        {/* Headset + creator silhouette */}
         <path
           d="M24 114 C24 85 40 74 60 74 C80 74 96 85 96 114 Z"
           fill="#334155"
         />
         <circle cx="60" cy="48" r="21" fill="#eab38f" />
-        {/* Hair / headphones */}
         <path
           d="M37 46 C37 28 83 28 83 46 C81 36 72 32 60 32 C48 32 39 36 37 46 Z"
           fill="#1e293b"
@@ -662,7 +947,6 @@ function SimulatedFacecam({ label, compact = false }: { label: string; compact?:
         />
         <rect x="32" y="42" width="7" height="16" rx="3.5" fill="#f5b932" />
         <rect x="81" y="42" width="7" height="16" rx="3.5" fill="#f5b932" />
-        {/* Expressive eyes & reaction mouth */}
         <circle cx="52" cy="49" r="2.2" fill="#0f172a" />
         <circle cx="68" cy="49" r="2.2" fill="#0f172a" />
         <ellipse cx="60" cy="59" rx="4.5" ry="3.5" fill="#7f1d1d" />

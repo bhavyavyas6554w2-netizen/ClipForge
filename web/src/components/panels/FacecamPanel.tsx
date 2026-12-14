@@ -1,20 +1,42 @@
+import { AnimatePresence, motion } from 'framer-motion';
 import { FACECAM_LAYOUTS, FACECAM_POSITIONS } from '../../data/presets';
 import type { ClipForgeConfig, FacecamLayout } from '../../types/config';
-import { FieldLabel, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
+import { LIQUID_PILL_SPRING, SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../utils/motion';
+import {
+  FieldLabel,
+  PanelHeader,
+  SliderField,
+  StudioCard,
+  ToggleSwitch,
+} from '../ui/StudioControls';
 
 interface FacecamPanelProps {
   config: ClipForgeConfig;
   onChange: (updater: (prev: ClipForgeConfig) => ClipForgeConfig) => void;
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
 export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
-  const { facecam } = config.editor;
+  const { editor } = config;
+  const { facecam } = editor;
+
   const isSplit =
     facecam.layout === 'top_half' ||
     facecam.layout === 'bottom_half' ||
     facecam.layout === 'left_split' ||
     facecam.layout === 'right_split';
+  const isRound = facecam.layout === 'round';
   const hasCustomOffset = facecam.x_offset != null && facecam.y_offset != null;
+
+  const targetW = editor.target_width || 1080;
+  const targetH = editor.target_height || 1920;
+  const camSize = Math.round(targetW * clamp(facecam.size_ratio, 0.14, 0.55));
+  const maxX = Math.max(0, targetW - camSize);
+  const maxY = Math.max(0, targetH - camSize);
+  const splitPct = Math.round(clamp(facecam.split_ratio, 0.25, 0.75) * 100);
 
   const updateFacecam = (patch: Partial<typeof facecam>) => {
     onChange((prev) => ({
@@ -30,8 +52,12 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
     onChange((prev) => {
       const nextFacecam = { ...prev.editor.facecam };
       if (enabled) {
-        nextFacecam.x_offset = nextFacecam.x_offset ?? 720;
-        nextFacecam.y_offset = nextFacecam.y_offset ?? 96;
+        nextFacecam.x_offset = clamp(
+          nextFacecam.x_offset ?? Math.max(0, maxX - facecam.margin_x),
+          0,
+          maxX,
+        );
+        nextFacecam.y_offset = clamp(nextFacecam.y_offset ?? facecam.margin_y, 0, maxY);
       } else {
         delete nextFacecam.x_offset;
         delete nextFacecam.y_offset;
@@ -45,10 +71,9 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
 
   return (
     <div className="space-y-5">
-      <StudioCard
-        title="Facecam Auto-Detection & Layout"
-        description="MediaPipe BlazeFace + OpenCV detector. If no static webcam is found in the source clip, no fake cam is injected."
-        badge={facecam.enabled ? facecam.layout : 'disabled'}
+      <PanelHeader
+        title="Facecam"
+        description="Auto-detect creator camera with MediaPipe & compose 9:16 layout."
         rightSlot={
           <ToggleSwitch
             id="facecam-enabled"
@@ -57,241 +82,483 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
             label="Enable Facecam"
           />
         }
-      >
-        <div className={!facecam.enabled ? 'opacity-45 pointer-events-none space-y-6' : 'space-y-6'}>
-          {/* All 6 Layout Modes */}
-          <div>
-            <FieldLabel hint="6 canonical layouts in facecam.py">Layout Mode</FieldLabel>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {FACECAM_LAYOUTS.map((mode) => {
-                const selected = facecam.layout === mode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    data-testid={`facecam-layout-${mode.id}`}
-                    onClick={() => updateFacecam({ layout: mode.id })}
-                    className={`flex cursor-pointer items-start gap-3 rounded-xl border p-3 text-left transition-all ${
+      />
+
+      <div className={!facecam.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}>
+        {/* Card 1: 6 Canonical Layout Modes */}
+        <StudioCard
+          title="Webcam Layout"
+          rightSlot={
+            <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+              {isSplit ? 'Split Canvas' : 'PiP Overlay'}
+            </span>
+          }
+        >
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {FACECAM_LAYOUTS.map((mode) => {
+              const selected = facecam.layout === mode.id;
+              const modeSplit =
+                mode.id === 'top_half' ||
+                mode.id === 'bottom_half' ||
+                mode.id === 'left_split' ||
+                mode.id === 'right_split';
+              return (
+                <motion.button
+                  key={mode.id}
+                  type="button"
+                  data-testid={`facecam-layout-${mode.id}`}
+                  whileTap={TACTILE_TAP}
+                  transition={LIQUID_PILL_SPRING}
+                  onClick={() => updateFacecam({ layout: mode.id })}
+                  className={`flex cursor-pointer flex-col items-center gap-2 rounded-2xl border p-4 text-center transition-colors ${
+                    selected
+                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                      : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
+                  }`}
+                >
+                  <LayoutDiagram layout={mode.id} />
+                  <span className="text-xs font-semibold">{mode.label}</span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
                       selected
-                        ? 'border-primary bg-primary/10 ring-1 ring-primary/40'
-                        : 'border-border bg-muted/40 hover:border-slate-500'
+                        ? 'bg-primary-foreground/15 text-primary-foreground'
+                        : 'border border-border bg-background text-muted-foreground'
                     }`}
                   >
-                    <LayoutDiagram layout={mode.id} active={selected} />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-foreground">{mode.label}</div>
-                      <div className="mt-0.5 font-mono text-[10px] text-primary">{mode.id}</div>
-                      <p className="mt-1 text-[11px] leading-snug text-muted-foreground">
-                        {mode.description}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
+                    {modeSplit ? 'Split' : 'PiP'}
+                  </span>
+                </motion.button>
+              );
+            })}
           </div>
+        </StudioCard>
 
-          {/* Geometry Sliders */}
-          <div className="grid grid-cols-1 gap-5 rounded-xl border border-border/70 bg-muted/30 p-4 md:grid-cols-2">
-            <SliderField
-              id="facecam-size-ratio"
-              label="PiP Size Ratio (Width %)"
-              value={facecam.size_ratio}
-              min={0.14}
-              max={0.55}
-              step={0.01}
-              displayValue={`${Math.round(facecam.size_ratio * 100)}% (${facecam.size_ratio.toFixed(2)})`}
-              hint="Used by Round & Square PiP (clamped 0.14–0.55)."
-              disabled={isSplit}
-              onChange={(size_ratio) => updateFacecam({ size_ratio })}
-            />
-
-            <SliderField
-              id="facecam-split-ratio"
-              label="Split Pane Ratio"
-              value={facecam.split_ratio}
-              min={0.25}
-              max={0.75}
-              step={0.01}
-              displayValue={`${Math.round(facecam.split_ratio * 100)}% / ${Math.round(
-                (1 - facecam.split_ratio) * 100,
-              )}%`}
-              hint="Used by Top/Bottom Half & Left/Right Split (0.25–0.75)."
-              disabled={!isSplit}
-              onChange={(split_ratio) => updateFacecam({ split_ratio })}
-            />
-
-            <SliderField
-              id="facecam-radius"
-              label="Corner Radius"
-              value={facecam.radius}
-              min={0}
-              max={120}
-              step={2}
-              unit="px"
-              hint="Controls rounded corners for Square PiP layout."
-              disabled={isSplit || facecam.layout === 'round'}
-              onChange={(radius) => updateFacecam({ radius })}
-            />
-
-            <div>
-              <FieldLabel htmlFor="facecam-position" hint="PiP anchor">
-                PiP Screen Position
-              </FieldLabel>
-              <select
-                id="facecam-position"
-                disabled={isSplit || hasCustomOffset}
-                value={facecam.position}
-                onChange={(e) =>
-                  updateFacecam({ position: e.target.value as typeof facecam.position })
-                }
-                className="w-full rounded-lg border border-border bg-muted px-3 py-2 text-xs text-foreground outline-none focus:border-primary disabled:opacity-45"
+        {/* Card 2: Context-Aware Geometry & Placement */}
+        <StudioCard
+          title="Geometry & Placement"
+          rightSlot={
+            <span className="text-xs font-medium text-muted-foreground">
+              {isSplit ? 'Split Mode' : isRound ? 'Round PiP Mode' : 'Square PiP Mode'}
+            </span>
+          }
+        >
+          <AnimatePresence initial={false} mode="wait">
+            {!isSplit ? (
+              <motion.div
+                key="pip-controls"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={SOFT_LAYOUT_SPRING}
+                className="overflow-hidden"
               >
-                {FACECAM_POSITIONS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.label} ({p.id})
-                  </option>
-                ))}
-              </select>
-            </div>
+                <div className="space-y-5">
+                  {/* Anchor Position Presets (all 7) */}
+                  <div className="space-y-2">
+                    <FieldLabel>Anchor Position</FieldLabel>
+                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Anchor Position">
+                      {FACECAM_POSITIONS.map((pos) => {
+                        const selected = !hasCustomOffset && facecam.position === pos.id;
+                        return (
+                          <motion.button
+                            key={pos.id}
+                            type="button"
+                            whileTap={TACTILE_TAP}
+                            transition={LIQUID_PILL_SPRING}
+                            onClick={() => {
+                              onChange((prev) => {
+                                const nextFacecam = {
+                                  ...prev.editor.facecam,
+                                  position: pos.id,
+                                };
+                                delete nextFacecam.x_offset;
+                                delete nextFacecam.y_offset;
+                                return {
+                                  ...prev,
+                                  editor: { ...prev.editor, facecam: nextFacecam },
+                                };
+                              });
+                            }}
+                            className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                              selected
+                                ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                                : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                            }`}
+                          >
+                            {pos.label}
+                          </motion.button>
+                        );
+                      })}
+                    </div>
+                  </div>
 
-            <SliderField
-              id="facecam-margin-x"
-              label="Horizontal Margin (margin_x)"
-              value={facecam.margin_x}
-              min={0}
-              max={200}
-              step={2}
-              unit="px"
-              disabled={isSplit || hasCustomOffset}
-              onChange={(margin_x) => updateFacecam({ margin_x })}
-            />
+                  {/* PiP Size Ratio & Conditional Corner Radius (hidden when Round) */}
+                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                    <SliderField
+                      id="facecam-size-ratio"
+                      label="PiP Size Ratio"
+                      value={Math.round(facecam.size_ratio * 100)}
+                      min={14}
+                      max={55}
+                      step={1}
+                      displayValue={`${Math.round(facecam.size_ratio * 100)}%`}
+                      onChange={(pct) => updateFacecam({ size_ratio: Number((pct / 100).toFixed(2)) })}
+                    />
 
-            <SliderField
-              id="facecam-margin-y"
-              label="Vertical Margin (margin_y)"
-              value={facecam.margin_y}
-              min={0}
-              max={300}
-              step={4}
-              unit="px"
-              disabled={isSplit || hasCustomOffset}
-              onChange={(margin_y) => updateFacecam({ margin_y })}
-            />
-          </div>
+                    <AnimatePresence initial={false}>
+                      {!isRound && (
+                        <motion.div
+                          key="corner-radius"
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={SOFT_LAYOUT_SPRING}
+                          className="overflow-hidden"
+                        >
+                          <SliderField
+                            id="facecam-radius"
+                            label="Corner Radius"
+                            value={facecam.radius}
+                            min={0}
+                            max={80}
+                            step={2}
+                            displayValue={`${facecam.radius} px`}
+                            onChange={(radius) => updateFacecam({ radius })}
+                          />
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+                  </div>
 
-          {/* Custom XY Override + Detector Tuning */}
-          <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
-            <div className="space-y-4 rounded-xl border border-border/70 bg-muted/25 p-4">
-              <ToggleSwitch
-                id="facecam-custom-xy"
-                checked={hasCustomOffset}
-                onChange={toggleCustomOffsets}
-                label="Custom Pixel Offset (x_offset / y_offset)"
-                description="Overrides corner preset and margins on 1080×1920 canvas."
-              />
-              {hasCustomOffset && (
-                <div className="grid grid-cols-2 gap-3 pt-1">
-                  <div>
-                    <FieldLabel htmlFor="facecam-x-offset">X Offset (px)</FieldLabel>
-                    <input
-                      id="facecam-x-offset"
-                      type="number"
+                  {/* Full-Frame Margin Sliders */}
+                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                    <SliderField
+                      id="facecam-margin-x"
+                      label="Horizontal Margin"
+                      value={clamp(facecam.margin_x, 0, maxX)}
                       min={0}
-                      max={1080}
-                      value={facecam.x_offset ?? 0}
-                      onChange={(e) => updateFacecam({ x_offset: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+                      max={Math.max(40, maxX)}
+                      step={2}
+                      displayValue={`${clamp(facecam.margin_x, 0, maxX)} px`}
+                      disabled={hasCustomOffset}
+                      onChange={(margin_x) => updateFacecam({ margin_x })}
+                    />
+
+                    <SliderField
+                      id="facecam-margin-y"
+                      label="Vertical Margin"
+                      value={clamp(facecam.margin_y, 0, maxY)}
+                      min={0}
+                      max={Math.max(40, maxY)}
+                      step={4}
+                      displayValue={`${clamp(facecam.margin_y, 0, maxY)} px`}
+                      disabled={hasCustomOffset}
+                      onChange={(margin_y) => updateFacecam({ margin_y })}
                     />
                   </div>
-                  <div>
-                    <FieldLabel htmlFor="facecam-y-offset">Y Offset (px)</FieldLabel>
-                    <input
-                      id="facecam-y-offset"
-                      type="number"
-                      min={0}
-                      max={1920}
-                      value={facecam.y_offset ?? 0}
-                      onChange={(e) => updateFacecam({ y_offset: Number(e.target.value) })}
-                      className="w-full rounded-lg border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
+
+                  {/* Custom X/Y Offset Override (full 1080x1920 movement) */}
+                  <div className="cf-recessed-surface space-y-4 rounded-2xl p-4">
+                    <ToggleSwitch
+                      id="facecam-custom-xy"
+                      checked={hasCustomOffset}
+                      onChange={toggleCustomOffsets}
+                      label="Custom Offset (X / Y)"
+                      description="Place PiP anywhere across the full 1080×1920 canvas or drag in the live preview."
                     />
+
+                    <AnimatePresence initial={false}>
+                      {hasCustomOffset && (
+                        <motion.div
+                          key="custom-xy-sliders"
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: 'auto' }}
+                          exit={{ opacity: 0, height: 0 }}
+                          transition={SOFT_LAYOUT_SPRING}
+                          className="overflow-hidden"
+                        >
+                          <div className="grid grid-cols-1 gap-5 pt-1 sm:grid-cols-2">
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <FieldLabel htmlFor="facecam-x-offset">X Position</FieldLabel>
+                                <div className="inline-flex items-center rounded-full border border-border bg-accent px-2.5 py-0.5">
+                                  <input
+                                    id="facecam-x-offset"
+                                    type="number"
+                                    min={0}
+                                    max={maxX}
+                                    value={clamp(facecam.x_offset ?? 0, 0, maxX)}
+                                    onChange={(e) =>
+                                      updateFacecam({
+                                        x_offset: clamp(Number(e.target.value) || 0, 0, maxX),
+                                      })
+                                    }
+                                    className="w-12 border-0 bg-transparent p-0 text-right font-mono text-[11px] tabular-nums text-foreground focus:outline-none"
+                                  />
+                                  <span className="ml-0.5 font-mono text-[10px] text-muted-foreground">
+                                    px
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="PiP X Offset slider"
+                                min={0}
+                                max={Math.max(1, maxX)}
+                                step={2}
+                                value={clamp(facecam.x_offset ?? 0, 0, maxX)}
+                                onChange={(e) => updateFacecam({ x_offset: Number(e.target.value) })}
+                                className="cf-slider w-full"
+                                style={{
+                                  background: `linear-gradient(to right, var(--cf-primary) ${
+                                    maxX > 0 ? (clamp(facecam.x_offset ?? 0, 0, maxX) / maxX) * 100 : 0
+                                  }%, var(--cf-slider-track) ${
+                                    maxX > 0 ? (clamp(facecam.x_offset ?? 0, 0, maxX) / maxX) * 100 : 0
+                                  }%)`,
+                                }}
+                              />
+                            </div>
+
+                            <div className="space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <FieldLabel htmlFor="facecam-y-offset">Y Position</FieldLabel>
+                                <div className="inline-flex items-center rounded-full border border-border bg-accent px-2.5 py-0.5">
+                                  <input
+                                    id="facecam-y-offset"
+                                    type="number"
+                                    min={0}
+                                    max={maxY}
+                                    value={clamp(facecam.y_offset ?? 0, 0, maxY)}
+                                    onChange={(e) =>
+                                      updateFacecam({
+                                        y_offset: clamp(Number(e.target.value) || 0, 0, maxY),
+                                      })
+                                    }
+                                    className="w-12 border-0 bg-transparent p-0 text-right font-mono text-[11px] tabular-nums text-foreground focus:outline-none"
+                                  />
+                                  <span className="ml-0.5 font-mono text-[10px] text-muted-foreground">
+                                    px
+                                  </span>
+                                </div>
+                              </div>
+                              <input
+                                type="range"
+                                aria-label="PiP Y Position slider"
+                                min={0}
+                                max={Math.max(1, maxY)}
+                                step={4}
+                                value={clamp(facecam.y_offset ?? 0, 0, maxY)}
+                                onChange={(e) => updateFacecam({ y_offset: Number(e.target.value) })}
+                                className="cf-slider w-full"
+                                style={{
+                                  background: `linear-gradient(to right, var(--cf-primary) ${
+                                    maxY > 0 ? (clamp(facecam.y_offset ?? 0, 0, maxY) / maxY) * 100 : 0
+                                  }%, var(--cf-slider-track) ${
+                                    maxY > 0 ? (clamp(facecam.y_offset ?? 0, 0, maxY) / maxY) * 100 : 0
+                                  }%)`,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
                   </div>
                 </div>
-              )}
-            </div>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="split-controls"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={SOFT_LAYOUT_SPRING}
+                className="overflow-hidden"
+              >
+                <div className="space-y-4">
+                  <SliderField
+                    id="facecam-split-ratio"
+                    label="Split Ratio"
+                    value={splitPct}
+                    min={25}
+                    max={75}
+                    step={1}
+                    displayValue={`Facecam ${splitPct}% · Gameplay ${100 - splitPct}%`}
+                    onChange={(pct) => updateFacecam({ split_ratio: Number((pct / 100).toFixed(2)) })}
+                  />
 
-            <div className="space-y-4 rounded-xl border border-border/70 bg-muted/25 p-4">
-              <SliderField
-                id="facecam-sample-frames"
-                label="Detector Sample Frames"
-                value={facecam.sample_frames}
-                min={3}
-                max={30}
-                step={1}
-                onChange={(sample_frames) => updateFacecam({ sample_frames })}
-              />
-              <SliderField
-                id="facecam-confidence"
-                label="Min Detection Confidence"
-                value={facecam.min_detection_confidence}
-                min={0.1}
-                max={0.95}
-                step={0.05}
-                displayValue={facecam.min_detection_confidence.toFixed(2)}
-                onChange={(min_detection_confidence) =>
-                  updateFacecam({ min_detection_confidence })
-                }
-              />
-            </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="text-xs font-medium text-muted-foreground">Quick Presets</span>
+                    <div
+                      className="cf-recessed-surface inline-flex items-center rounded-full p-1"
+                      role="radiogroup"
+                      aria-label="Split ratio presets"
+                    >
+                      {[
+                        { pct: 35, label: '35 / 65' },
+                        { pct: 50, label: '50 / 50' },
+                        { pct: 65, label: '65 / 35' },
+                      ].map((preset) => {
+                        const active = Math.abs(splitPct - preset.pct) <= 1;
+                        return (
+                          <button
+                            key={preset.pct}
+                            type="button"
+                            onClick={() =>
+                              updateFacecam({ split_ratio: Number((preset.pct / 100).toFixed(2)) })
+                            }
+                            className={`relative cursor-pointer rounded-full px-3 py-1 font-mono text-[11px] font-medium transition-colors ${
+                              active
+                                ? 'text-primary-foreground'
+                                : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+                            }`}
+                          >
+                            {active && (
+                              <motion.span
+                                layoutId="facecam-split-preset-pill"
+                                transition={LIQUID_PILL_SPRING}
+                                className="absolute inset-0 rounded-full bg-primary shadow-sm"
+                              />
+                            )}
+                            <span className="relative z-10">{preset.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </StudioCard>
+
+        {/* Card 3: MediaPipe Detection Tuning */}
+        <StudioCard title="MediaPipe Detection">
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            <SliderField
+              id="facecam-sample-frames"
+              label="Sample Frames"
+              value={facecam.sample_frames}
+              min={3}
+              max={30}
+              step={1}
+              displayValue={`${facecam.sample_frames} frames`}
+              onChange={(sample_frames) => updateFacecam({ sample_frames })}
+            />
+            <SliderField
+              id="facecam-confidence"
+              label="Detection Confidence"
+              value={facecam.min_detection_confidence}
+              min={0.1}
+              max={0.95}
+              step={0.05}
+              displayValue={facecam.min_detection_confidence.toFixed(2)}
+              onChange={(min_detection_confidence) => updateFacecam({ min_detection_confidence })}
+            />
           </div>
-        </div>
-      </StudioCard>
+        </StudioCard>
+      </div>
     </div>
   );
 }
 
-function LayoutDiagram({ layout, active }: { layout: FacecamLayout; active: boolean }) {
-  const accent = active ? 'bg-primary text-primary-foreground' : 'bg-slate-600/80';
-  const frame = 'relative h-14 w-9 shrink-0 overflow-hidden rounded-md border border-border bg-background';
-
+function LayoutDiagram({ layout }: { layout: FacecamLayout }) {
   if (layout === 'round') {
     return (
-      <div className={frame}>
-        <div className={`absolute top-1.5 right-1.5 h-3.5 w-3.5 rounded-full ${accent}`} />
-      </div>
+      <svg
+        width="26"
+        height="36"
+        viewBox="0 0 26 36"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+      >
+        <rect x="1.5" y="1.5" width="23" height="33" rx="4" opacity="0.45" />
+        <circle cx="17.5" cy="9" r="4.2" fill="currentColor" fillOpacity="0.28" />
+      </svg>
     );
   }
   if (layout === 'square') {
     return (
-      <div className={frame}>
-        <div className={`absolute top-1.5 right-1.5 h-3.5 w-3.5 rounded-xs ${accent}`} />
-      </div>
+      <svg
+        width="26"
+        height="36"
+        viewBox="0 0 26 36"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+      >
+        <rect x="1.5" y="1.5" width="23" height="33" rx="4" opacity="0.45" />
+        <rect x="13.5" y="4.5" width="8.5" height="8.5" rx="2" fill="currentColor" fillOpacity="0.28" />
+      </svg>
     );
   }
   if (layout === 'top_half') {
     return (
-      <div className={`${frame} flex flex-col`}>
-        <div className={`h-1/2 w-full ${accent}`} />
-      </div>
+      <svg
+        width="26"
+        height="36"
+        viewBox="0 0 26 36"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+      >
+        <rect x="1.5" y="1.5" width="23" height="33" rx="4" opacity="0.45" />
+        <rect x="2.5" y="2.5" width="21" height="15" rx="2.5" fill="currentColor" fillOpacity="0.28" />
+        <line x1="2" y1="18" x2="24" y2="18" opacity="0.7" />
+      </svg>
     );
   }
   if (layout === 'bottom_half') {
     return (
-      <div className={`${frame} flex flex-col justify-end`}>
-        <div className={`h-1/2 w-full ${accent}`} />
-      </div>
+      <svg
+        width="26"
+        height="36"
+        viewBox="0 0 26 36"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+      >
+        <rect x="1.5" y="1.5" width="23" height="33" rx="4" opacity="0.45" />
+        <rect x="2.5" y="18.5" width="21" height="15" rx="2.5" fill="currentColor" fillOpacity="0.28" />
+        <line x1="2" y1="18" x2="24" y2="18" opacity="0.7" />
+      </svg>
     );
   }
   if (layout === 'left_split') {
     return (
-      <div className={`${frame} flex`}>
-        <div className={`h-full w-1/2 ${accent}`} />
-      </div>
+      <svg
+        width="26"
+        height="36"
+        viewBox="0 0 26 36"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        aria-hidden="true"
+      >
+        <rect x="1.5" y="1.5" width="23" height="33" rx="4" opacity="0.45" />
+        <rect x="2.5" y="2.5" width="10" height="31" rx="2.5" fill="currentColor" fillOpacity="0.28" />
+        <line x1="13" y1="2" x2="13" y2="34" opacity="0.7" />
+      </svg>
     );
   }
   return (
-    <div className={`${frame} flex justify-end`}>
-      <div className={`h-full w-1/2 ${accent}`} />
-    </div>
+    <svg
+      width="26"
+      height="36"
+      viewBox="0 0 26 36"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      aria-hidden="true"
+    >
+      <rect x="1.5" y="1.5" width="23" height="33" rx="4" opacity="0.45" />
+      <rect x="13.5" y="2.5" width="10" height="31" rx="2.5" fill="currentColor" fillOpacity="0.28" />
+      <line x1="13" y1="2" x2="13" y2="34" opacity="0.7" />
+    </svg>
   );
 }

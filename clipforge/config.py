@@ -44,6 +44,17 @@ def is_valid_env_var_name(value: str) -> bool:
     return bool(_ENV_VAR_NAME_RE.match(cleaned))
 
 
+def _optional_clamped_percent(
+    value: Any,
+    min_val: float = 0.0,
+    max_val: float = 100.0,
+) -> float | None:
+    """Parse an optional percentage field, returning None if omitted."""
+    if value is None or value == "":
+        return None
+    return max(min_val, min(max_val, float(value)))
+
+
 @dataclass(frozen=True)
 class ChannelConfig:
     """Configuration for a single monitored source channel (YouTube, Kick, Twitch, or custom URL)."""
@@ -184,6 +195,8 @@ class SubtitlesConfig:
     font: str = "Montserrat Captions"
     size: int = 54
     position: str = "bottom"
+    x_percent: float | None = None
+    y_percent: float | None = None
     weight: str = "bold"
     animation: str = "karaoke_color_fill"
     filter: str = "thick_outer_stroke"
@@ -201,6 +214,8 @@ class BrandingConfig:
     enabled: bool = True
     brand_text: str = "ClipForge"
     watermark_position: str = "top_left"
+    watermark_x_percent: float | None = None
+    watermark_y_percent: float | None = None
     watermark_opacity: float = 0.78
     end_card_enabled: bool = True
     end_card_seconds: float = 1.6
@@ -616,11 +631,16 @@ def load_config(
         else _resolve_path("assets/models/blaze_face_short_range.tflite", base_dir),
     )
 
+    sub_pos = str(subtitles_raw.get("position", "bottom")).strip().lower().replace("-", "_")
+    if sub_pos not in {"top", "center", "bottom", "custom"}:
+        sub_pos = "bottom"
     subtitles = SubtitlesConfig(
         enabled=bool(subtitles_raw.get("enabled", True)),
         font=str(subtitles_raw.get("font", "Montserrat Captions")),
         size=int(subtitles_raw.get("size", 54)),
-        position=str(subtitles_raw.get("position", "bottom")),
+        position=sub_pos,
+        x_percent=_optional_clamped_percent(subtitles_raw.get("x_percent"), 0.0, 100.0),
+        y_percent=_optional_clamped_percent(subtitles_raw.get("y_percent"), 0.0, 100.0),
         weight=str(subtitles_raw.get("weight", "bold")),
         animation=str(subtitles_raw.get("animation", "karaoke_color_fill")),
         filter=str(subtitles_raw.get("filter", "thick_outer_stroke")),
@@ -632,10 +652,28 @@ def load_config(
     )
 
     brand_name = str(data.get("brand_name", "ClipForge"))
+    wm_pos = str(branding_raw.get("watermark_position", "top_left")).strip().lower().replace("-", "_")
+    if wm_pos not in {
+        "top_left",
+        "top_right",
+        "bottom_left",
+        "bottom_right",
+        "custom",
+        "none",
+        "off",
+        "disabled",
+    }:
+        wm_pos = "top_left"
     branding = BrandingConfig(
         enabled=bool(branding_raw.get("enabled", True)),
         brand_text=str(branding_raw.get("brand_text", brand_name)),
-        watermark_position=str(branding_raw.get("watermark_position", "top_left")),
+        watermark_position=wm_pos,
+        watermark_x_percent=_optional_clamped_percent(
+            branding_raw.get("watermark_x_percent"), 0.0, 100.0
+        ),
+        watermark_y_percent=_optional_clamped_percent(
+            branding_raw.get("watermark_y_percent"), 0.0, 100.0
+        ),
         watermark_opacity=float(branding_raw.get("watermark_opacity", 0.78)),
         end_card_enabled=bool(branding_raw.get("end_card_enabled", True)),
         end_card_seconds=float(branding_raw.get("end_card_seconds", 1.6)),
