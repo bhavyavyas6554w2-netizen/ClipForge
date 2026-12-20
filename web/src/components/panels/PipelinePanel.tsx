@@ -1,4 +1,5 @@
-import type { ClipForgeConfig, PoTokenMode } from '../../types/config';
+import { AI_PROVIDER_PRESETS } from '../../data/presets';
+import type { AIProviderId, ClipForgeConfig, PoTokenMode } from '../../types/config';
 import {
   FieldLabel,
   PanelHeader,
@@ -13,7 +14,7 @@ interface PipelinePanelProps {
 }
 
 export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
-  const { download, moments, drive } = config;
+  const { download, moments, ai, drive } = config;
 
   const updateDownload = (patch: Partial<typeof download>) => {
     onChange((prev) => ({ ...prev, download: { ...prev.download, ...patch } }));
@@ -23,21 +24,184 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
     onChange((prev) => ({ ...prev, moments: { ...prev.moments, ...patch } }));
   };
 
+  const updateAI = (patch: Partial<typeof ai>) => {
+    onChange((prev) => ({ ...prev, ai: { ...prev.ai, ...patch } }));
+  };
+
   const updateDrive = (patch: Partial<typeof drive>) => {
     onChange((prev) => ({ ...prev, drive: { ...prev.drive, ...patch } }));
+  };
+
+  const activeProviderMeta =
+    AI_PROVIDER_PRESETS.find((p) => p.id === ai.provider) ?? AI_PROVIDER_PRESETS[0];
+
+  const fallbackCandidates = AI_PROVIDER_PRESETS.filter(
+    (p): p is (typeof AI_PROVIDER_PRESETS)[number] & { id: Exclude<AIProviderId, 'auto'> } =>
+      p.id !== 'auto' && p.id !== ai.provider,
+  );
+
+  const toggleFallbackProvider = (id: Exclude<AIProviderId, 'auto'>) => {
+    const exists = ai.fallback_providers.includes(id);
+    const next = exists
+      ? ai.fallback_providers.filter((item) => item !== id)
+      : [...ai.fallback_providers, id];
+    updateAI({ fallback_providers: next });
   };
 
   return (
     <div className="space-y-5">
       <PanelHeader
         title="Pipeline"
-        description="librosa audio energy peaks, faster-whisper CPU transcription, FreeLLM scoring, yt-dlp chunker, and Google Drive staging."
+        description="Multi-provider AI moment scoring & policy judge, librosa audio energy peaks, faster-whisper CPU transcription, yt-dlp chunker, and Google Drive staging."
       />
+
+      {/* Card 0: Multi-Provider AI / LLM Settings */}
+      <StudioCard
+        title="AI & LLM Provider"
+        description="Universal multi-provider AI layer for viral moment scoring and campaign compliance judging. API keys live strictly in .env or GitHub Secrets."
+        badge={activeProviderMeta.id}
+      >
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <div>
+              <FieldLabel htmlFor="ai-provider">AI Provider</FieldLabel>
+              <select
+                id="ai-provider"
+                value={ai.provider}
+                onChange={(e) => updateAI({ provider: e.target.value as AIProviderId })}
+                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              >
+                {AI_PROVIDER_PRESETS.map((preset) => (
+                  <option key={preset.id} value={preset.id}>
+                    {preset.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <FieldLabel
+                htmlFor="ai-model"
+                hint={`Blank = ${activeProviderMeta.defaultModel}`}
+              >
+                Model Override (optional)
+              </FieldLabel>
+              <input
+                id="ai-model"
+                type="text"
+                value={ai.model}
+                placeholder={activeProviderMeta.defaultModel}
+                onChange={(e) => updateAI({ model: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div>
+              <FieldLabel
+                htmlFor="ai-base-url"
+                hint={ai.provider === 'custom' ? 'Required for custom endpoint' : 'Optional override'}
+              >
+                Base URL (optional)
+              </FieldLabel>
+              <input
+                id="ai-base-url"
+                type="text"
+                value={ai.base_url}
+                placeholder={activeProviderMeta.defaultBaseUrl}
+                onChange={(e) => updateAI({ base_url: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+          </div>
+
+          {/* Read-only GitHub Secret / .env hint */}
+          <div className="cf-recessed-surface flex flex-col gap-1 rounded-2xl border border-border/80 px-4 py-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium text-foreground">
+                GitHub Secret / <code className="font-mono">.env</code> variable to configure:
+              </span>
+              <code className="rounded-full border border-border bg-background/70 px-3 py-0.5 font-mono text-[11px] text-foreground">
+                {activeProviderMeta.secretName}
+              </code>
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {activeProviderMeta.notes}
+              {activeProviderMeta.extraEnvHint ? ` ${activeProviderMeta.extraEnvHint}` : ''}{' '}
+              Never paste raw API keys into <code className="font-mono">config.json</code>.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-3">
+            <SliderField
+              id="ai-temperature"
+              label="Temperature"
+              value={ai.temperature}
+              min={0}
+              max={1.5}
+              step={0.05}
+              displayValue={ai.temperature.toFixed(2)}
+              onChange={(temperature) => updateAI({ temperature })}
+            />
+            <div>
+              <FieldLabel htmlFor="ai-max-tokens">Max Output Tokens</FieldLabel>
+              <input
+                id="ai-max-tokens"
+                type="number"
+                min={64}
+                max={16384}
+                step={128}
+                value={ai.max_tokens}
+                onChange={(e) => updateAI({ max_tokens: Number(e.target.value) })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="ai-timeout">Request Timeout (s)</FieldLabel>
+              <input
+                id="ai-timeout"
+                type="number"
+                min={10}
+                max={300}
+                value={ai.timeout_seconds}
+                onChange={(e) => updateAI({ timeout_seconds: Number(e.target.value) })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel
+              htmlFor="ai-fallbacks"
+              hint="Tried in order on HTTP 429 rate limits or 5xx errors (requires matching env key)"
+            >
+              Optional Fallback Providers
+            </FieldLabel>
+            <div id="ai-fallbacks" className="mt-1.5 flex flex-wrap gap-2">
+              {fallbackCandidates.map((preset) => {
+                const active = ai.fallback_providers.includes(preset.id);
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() => toggleFallbackProvider(preset.id)}
+                    aria-pressed={active}
+                    className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition ${
+                      active
+                        ? 'border-foreground bg-foreground text-background'
+                        : 'border-border bg-accent text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      </StudioCard>
 
       {/* Card 1: Best-Moment Extraction & AI Scoring */}
       <StudioCard
         title="Best-Moment Extraction & AI Scoring"
-        description="Hybrid librosa energy curve + faster-whisper (CPU int8) + OpenAI-compatible FreeLLMAPI ranking."
+        description="Hybrid librosa energy curve + faster-whisper (CPU int8) + Multi-Provider AI ranking."
         badge={`${moments.min_clip_seconds}s–${moments.max_clip_seconds}s`}
       >
         <div className="space-y-5">
@@ -131,7 +295,9 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               </select>
             </div>
             <div>
-              <FieldLabel htmlFor="moments-freellm-model">FreeLLM Model</FieldLabel>
+              <FieldLabel htmlFor="moments-freellm-model" hint="Legacy fallback only">
+                Legacy FreeLLM Model
+              </FieldLabel>
               <input
                 id="moments-freellm-model"
                 type="text"
@@ -168,7 +334,9 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               />
             </div>
             <div>
-              <FieldLabel htmlFor="moments-freellm-timeout">FreeLLM Timeout (s)</FieldLabel>
+              <FieldLabel htmlFor="moments-freellm-timeout" hint="Legacy fallback only">
+                Legacy Timeout (s)
+              </FieldLabel>
               <input
                 id="moments-freellm-timeout"
                 type="number"

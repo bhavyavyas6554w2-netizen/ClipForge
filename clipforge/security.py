@@ -16,7 +16,7 @@ _QUERY_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 _HEADER_SECRET_RE = re.compile(
-    r"(?i)\b(Authorization|X-API-Key|Proxy-Authorization)\s*[:=]\s*(?:Bearer\s+|Basic\s+|OAuth\s+|token\s+)?([^\s,'\"\}\]]+)"
+    r"(?i)\b(Authorization|X-API-Key|X-Goog-API-Key|Proxy-Authorization)\s*[:=]\s*(?:Bearer\s+|Basic\s+|OAuth\s+|token\s+)?([^\s,'\"\}\]]+)"
 )
 _AUTH_SCHEME_RE = re.compile(
     r"(?i)\b(Bearer|OAuth|Basic)\s+([A-Za-z0-9\-._~+/]{8,}=*)"
@@ -28,6 +28,9 @@ _TOKEN_PREFIX_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"GOCSPX-[0-9A-Za-z\-_]{10,}"),
     re.compile(r"(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}"),
     re.compile(r"\bsk-[A-Za-z0-9\-_]{16,}"),
+    re.compile(r"\bnvapi-[A-Za-z0-9\-_]{16,}"),
+    re.compile(r"\bgsk_[A-Za-z0-9]{16,}"),
+    re.compile(r"\bxai-[A-Za-z0-9\-_]{16,}"),
     re.compile(r"\bEAA[A-Za-z0-9]{16,}"),
     re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{25,}"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
@@ -50,6 +53,17 @@ _SENSITIVE_ENV_SUBSTRINGS = (
 _SENSITIVE_ENV_EXACT = {
     "FREELLM_API_KEY",
     "FREELLM_BASE_URL",
+    "LLM_API_KEY",
+    "LLM_BASE_URL",
+    "GEMINI_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "NVIDIA_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
+    "XAI_API_KEY",
     "GMAIL_ALERT_EMAIL",
     "GMAIL_ALERT_TO",
     "GMAIL_APP_PASSWORD",

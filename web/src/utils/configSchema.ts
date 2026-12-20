@@ -4,6 +4,7 @@ import {
   createDefaultConfig,
 } from '../data/presets';
 import type {
+  AIProviderId,
   CampaignBrief,
   CampaignMarketplace,
   ChannelConfig,
@@ -151,6 +152,54 @@ export function looksLikeRawSecret(value: string): boolean {
 }
 
 const PO_TOKEN_MODE_SET = new Set<PoTokenMode>(['auto', 'server', 'script', 'off']);
+
+const AI_PROVIDER_SET = new Set<AIProviderId>([
+  'auto',
+  'gemini',
+  'openai',
+  'anthropic',
+  'nvidia',
+  'groq',
+  'openrouter',
+  'deepseek',
+  'mistral',
+  'xai',
+  'custom',
+]);
+
+const AI_PROVIDER_ALIASES: Record<string, AIProviderId> = {
+  google: 'gemini',
+  google_gemini: 'gemini',
+  claude: 'anthropic',
+  nim: 'nvidia',
+  nvidia_nim: 'nvidia',
+  grok: 'xai',
+  openai_compatible: 'custom',
+  ollama: 'custom',
+  vllm: 'custom',
+  freellm: 'custom',
+};
+
+export function normalizeAIProvider(raw: unknown): AIProviderId {
+  if (typeof raw === 'string') {
+    const key = normalizeSlug(raw);
+    if (key in AI_PROVIDER_ALIASES) return AI_PROVIDER_ALIASES[key];
+    if (AI_PROVIDER_SET.has(key as AIProviderId)) return key as AIProviderId;
+  }
+  return 'auto';
+}
+
+export function normalizeFallbackProviders(raw: unknown): Exclude<AIProviderId, 'auto'>[] {
+  if (!Array.isArray(raw)) return [];
+  const out: Exclude<AIProviderId, 'auto'>[] = [];
+  for (const item of raw) {
+    const norm = normalizeAIProvider(item);
+    if (norm !== 'auto' && !out.includes(norm)) {
+      out.push(norm);
+    }
+  }
+  return out;
+}
 
 function normalizePoTokenMode(raw: unknown): PoTokenMode {
   if (typeof raw === 'string') {
@@ -513,6 +562,7 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
   const scannerRaw = asRecord(data.scanner);
   const dlRaw = asRecord(data.download);
   const momentsRaw = asRecord(data.moments);
+  const aiRaw = asRecord(data.ai);
   const driveRaw = asRecord(data.drive);
   const editorRaw = asRecord(data.editor);
   const facecamRaw = asRecord(editorRaw.facecam);
@@ -581,6 +631,12 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
           };
         })
     : [];
+
+  if (aiRaw.api_key !== undefined && String(aiRaw.api_key ?? '').trim() !== '') {
+    warnings.push(
+      'Removed "ai.api_key": API keys must never be stored in config.json; add them via .env or GitHub Secrets.',
+    );
+  }
 
   const rawWhisperLang = momentsRaw.whisper_language;
   const whisperLang =
@@ -676,6 +732,24 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         momentsRaw.clip_history_file,
         defaults.moments.clip_history_file,
       ),
+    },
+    ai: {
+      provider: normalizeAIProvider(aiRaw.provider ?? defaults.ai.provider),
+      model: asStrAllowEmpty(aiRaw.model, defaults.ai.model).trim(),
+      base_url: asStrAllowEmpty(aiRaw.base_url, defaults.ai.base_url).trim(),
+      temperature: Math.min(
+        2.0,
+        Math.max(0.0, asFloat(aiRaw.temperature, defaults.ai.temperature)),
+      ),
+      max_tokens: Math.max(64, asInt(aiRaw.max_tokens, defaults.ai.max_tokens)),
+      timeout_seconds: Math.max(
+        10,
+        asInt(
+          aiRaw.timeout_seconds,
+          asInt(momentsRaw.freellm_timeout_seconds, defaults.ai.timeout_seconds),
+        ),
+      ),
+      fallback_providers: normalizeFallbackProviders(aiRaw.fallback_providers),
     },
     drive: {
       aclips_folder_name: asStr(driveRaw.aclips_folder_name, defaults.drive.aclips_folder_name),
@@ -1137,6 +1211,15 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       ),
       clip_history_file: cfg.moments.clip_history_file.trim() || 'temp/clip_history.json',
     },
+    ai: {
+      provider: normalizeAIProvider(cfg.ai.provider),
+      model: cfg.ai.model.trim(),
+      base_url: cfg.ai.base_url.trim(),
+      temperature: Number(Math.min(2.0, Math.max(0.0, cfg.ai.temperature)).toFixed(2)),
+      max_tokens: Math.max(64, Math.round(cfg.ai.max_tokens)),
+      timeout_seconds: Math.max(10, Math.round(cfg.ai.timeout_seconds)),
+      fallback_providers: normalizeFallbackProviders(cfg.ai.fallback_providers),
+    },
     drive: {
       aclips_folder_name: cfg.drive.aclips_folder_name.trim() || 'Aclips',
       cclips_folder_name: cfg.drive.cclips_folder_name.trim() || 'Cclips',
@@ -1376,6 +1459,21 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
     issues.push({
       path: 'moments.clip_history_file',
       message: 'Clip history file path is required when deduplication is enabled.',
+      severity: 'error',
+    });
+  }
+  if (cfg.ai.provider === 'custom' && !cfg.ai.base_url.trim()) {
+    issues.push({
+      path: 'ai.base_url',
+      message:
+        'Custom AI provider needs a Base URL (or set LLM_BASE_URL in .env / GitHub Secrets).',
+      severity: 'warning',
+    });
+  }
+  if (cfg.ai.base_url.trim() && /:\/\/[^/\s:@]+:[^/\s@]+@/.test(cfg.ai.base_url)) {
+    issues.push({
+      path: 'ai.base_url',
+      message: 'AI Base URL must not embed credentials.',
       severity: 'error',
     });
   }

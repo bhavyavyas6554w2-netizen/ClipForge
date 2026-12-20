@@ -1,0 +1,484 @@
+"""Universal multi-provider HTTP LLM client with retry, fallback, and strict JSON hygiene."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping, Sequence
+
+import requests
+
+from clipforge.ai.providers import (
+    AIConfig,
+    DEFAULT_ANTHROPIC_VERSION,
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT_SECONDS,
+    ResolvedProviderTarget,
+)
+from clipforge.security import redact_secrets, validate_http_url
+
+logger = logging.getLogger(__name__)
+
+RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+_FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+
+class LLMError(RuntimeError):
+    """Raised when all configured LLM providers fail (with secrets redacted)."""
+
+
+@dataclass(frozen=True)
+class LLMResponse:
+    """Normalized response from any supported LLM provider."""
+
+    text: str
+    provider: str
+    model: str
+    parsed_json: dict[str, Any] | None = None
+    status_code: int = 200
+    attempts: int = 1
+
+
+def _normalize_content_to_text(content: Any) -> str:
+    """Normalize string or list-of-blocks content into a single plain string."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for item in content:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, dict):
+                if item.get("thought") is True or item.get("type") == "thinking":
+                    continue
+                txt = item.get("text")
+                if isinstance(txt, str):
+                    parts.append(txt)
+        return "\n".join(parts)
+    if content is None:
+        return ""
+    return str(content)
+
+
+def extract_json_payload(
+    content: Any,
+    *,
+    array_wrapper_key: str | None = None,
+    required_keys: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Extract and validate a JSON object from raw provider output.
+
+    Strips markdown ````json fences, handles commentary around JSON blocks,
+    and optionally wraps top-level JSON arrays under ``array_wrapper_key``.
+    """
+    text = _normalize_content_to_text(content).strip()
+    if not text:
+        raise ValueError("LLM response was empty; expected a JSON object.")
+
+    candidates: list[str] = []
+    fenced_matches = _FENCE_BLOCK_RE.findall(text)
+    if fenced_matches:
+        candidates.extend(m.strip() for m in fenced_matches if m.strip())
+
+    stripped = text
+    if stripped.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*", "", stripped, flags=re.IGNORECASE)
+        stripped = re.sub(r"\s*```$", "", stripped).strip()
+    if stripped not in candidates:
+        candidates.append(stripped)
+    if text not in candidates:
+        candidates.append(text)
+
+    decoder = json.JSONDecoder()
+    for cand in candidates:
+        try:
+            loaded = json.loads(cand)
+            if isinstance(loaded, dict):
+                _validate_required_keys(loaded, required_keys)
+                return loaded
+            if isinstance(loaded, list) and array_wrapper_key:
+                wrapped = {array_wrapper_key: loaded}
+                _validate_required_keys(wrapped, required_keys)
+                return wrapped
+        except json.JSONDecodeError:
+            pass
+
+        # Scan balanced JSON objects/arrays embedded in prose
+        for idx, ch in enumerate(cand):
+            if ch not in "{[":
+                continue
+            try:
+                loaded, _ = decoder.raw_decode(cand, idx)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(loaded, dict):
+                _validate_required_keys(loaded, required_keys)
+                return loaded
+            if isinstance(loaded, list) and array_wrapper_key:
+                wrapped = {array_wrapper_key: loaded}
+                _validate_required_keys(wrapped, required_keys)
+                return wrapped
+
+    raise ValueError("LLM response did not contain a valid JSON object.")
+
+
+def _validate_required_keys(payload: dict[str, Any], required_keys: Sequence[str]) -> None:
+    missing = [k for k in required_keys if k not in payload]
+    if missing:
+        raise ValueError(f"LLM JSON response missing required key(s): {', '.join(missing)}")
+
+
+def _build_openai_url(base_url: str) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if cleaned.endswith("/chat/completions"):
+        return cleaned
+    return f"{cleaned}/chat/completions"
+
+
+def _build_anthropic_url(base_url: str) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if cleaned.endswith("/messages"):
+        return cleaned
+    return f"{cleaned}/messages"
+
+
+def _build_gemini_url(base_url: str, model: str) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if cleaned.endswith(":generateContent"):
+        return cleaned
+    model_path = model.strip()
+    if model_path.startswith("models/"):
+        model_path = model_path[len("models/") :]
+    return f"{cleaned}/models/{model_path}:generateContent"
+
+
+def _build_provider_request(
+    target: ResolvedProviderTarget,
+    *,
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float,
+    max_tokens: int,
+    json_mode: bool,
+) -> tuple[str, dict[str, str], dict[str, Any]]:
+    """Build (validated_url, headers, json_payload) for a specific provider target."""
+    if target.protocol == "gemini":
+        url = validate_http_url(_build_gemini_url(target.base_url, target.model))
+        headers = {
+            "x-goog-api-key": target.api_key,
+            "Content-Type": "application/json",
+        }
+        gen_cfg: dict[str, Any] = {
+            "temperature": temperature,
+            "maxOutputTokens": max_tokens,
+        }
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        payload: dict[str, Any] = {
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": gen_cfg,
+        }
+        if system_prompt.strip():
+            payload["systemInstruction"] = {"parts": [{"text": system_prompt}]}
+        return url, headers, payload
+
+    if target.protocol == "anthropic":
+        url = validate_http_url(_build_anthropic_url(target.base_url))
+        headers = {
+            "x-api-key": target.api_key,
+            "anthropic-version": DEFAULT_ANTHROPIC_VERSION,
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": target.model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [{"role": "user", "content": user_prompt}],
+        }
+        if system_prompt.strip():
+            payload["system"] = system_prompt
+        return url, headers, payload
+
+    # Default: OpenAI-compatible protocol (openai, nvidia, groq, openrouter, deepseek, mistral, xai, custom)
+    url = validate_http_url(_build_openai_url(target.base_url))
+    headers = {"Content-Type": "application/json"}
+    if target.api_key:
+        headers["Authorization"] = f"Bearer {target.api_key}"
+    if target.provider == "openrouter":
+        headers["X-Title"] = "ClipForge"
+
+    messages: list[dict[str, str]] = []
+    if system_prompt.strip():
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": user_prompt})
+    payload = {
+        "model": target.model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "messages": messages,
+    }
+    return url, headers, payload
+
+
+def _parse_provider_response(target: ResolvedProviderTarget, body: dict[str, Any]) -> str:
+    """Extract raw assistant text from Gemini, Anthropic, or OpenAI-compatible JSON."""
+    if not isinstance(body, dict):
+        raise ValueError(f"Expected JSON object response from {target.provider}.")
+
+    if target.protocol == "gemini":
+        candidates = body.get("candidates")
+        if not isinstance(candidates, list) or not candidates:
+            raise ValueError("Gemini response contained no candidates.")
+        first = candidates[0] if isinstance(candidates[0], dict) else {}
+        content = first.get("content") if isinstance(first.get("content"), dict) else {}
+        parts = content.get("parts")
+        if not isinstance(parts, list):
+            raise ValueError("Gemini response candidate contained no parts.")
+        text = _normalize_content_to_text(parts)
+        if not text.strip():
+            raise ValueError("Gemini response parts contained no text.")
+        return text
+
+    if target.protocol == "anthropic":
+        content_blocks = body.get("content")
+        text = _normalize_content_to_text(content_blocks)
+        if not text.strip():
+            raise ValueError("Anthropic response contained no text content.")
+        return text
+
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError(f"{target.provider} response contained no choices.")
+    first_choice = choices[0] if isinstance(choices[0], dict) else {}
+    message = first_choice.get("message")
+    if isinstance(message, dict) and "content" in message:
+        text = _normalize_content_to_text(message.get("content"))
+    elif isinstance(first_choice.get("text"), str):
+        text = first_choice["text"]
+    else:
+        raise ValueError(f"{target.provider} response choice missing message.content.")
+    if not text.strip():
+        raise ValueError(f"{target.provider} response message content was empty.")
+    return text
+
+
+class UniversalLLMClient:
+    """Multi-provider LLM client with exponential-backoff retries and provider fallback."""
+
+    def __init__(
+        self,
+        config: AIConfig | None = None,
+        *,
+        environ: Mapping[str, str] | None = None,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 1.0,
+        http_post: Callable[..., Any] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> None:
+        self.config = config or AIConfig()
+        self._environ = environ
+        self.max_retries = max(0, int(max_retries))
+        self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
+        self._http_post = http_post
+        self._sleep = sleep_fn or time.sleep
+
+    def resolve_targets(self) -> list[ResolvedProviderTarget]:
+        return self.config.resolve_targets(environ=self._environ)
+
+    @property
+    def is_configured(self) -> bool:
+        return len(self.resolve_targets()) > 0
+
+    def chat_text(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        timeout_seconds: int | None = None,
+        json_mode: bool = False,
+        http_post: Callable[..., Any] | None = None,
+    ) -> LLMResponse:
+        """Send a chat completion request across the resolved primary + fallback chain."""
+        targets = self.resolve_targets()
+        if not targets:
+            raise LLMError("No AI provider API key or custom endpoint is configured.")
+
+        eff_temp = (
+            float(temperature)
+            if temperature is not None
+            else float(
+                self.config.temperature
+                if self.config.temperature is not None
+                else DEFAULT_TEMPERATURE
+            )
+        )
+        eff_max_tokens = max(
+            64,
+            int(
+                max_tokens
+                if max_tokens is not None
+                else (self.config.max_tokens or DEFAULT_MAX_TOKENS)
+            ),
+        )
+        eff_timeout = max(
+            10,
+            int(
+                timeout_seconds
+                if timeout_seconds is not None
+                else (self.config.timeout_seconds or DEFAULT_TIMEOUT_SECONDS)
+            ),
+        )
+        post_fn = http_post or self._http_post or requests.post
+        secrets = self.config.all_known_secrets(environ=self._environ)
+
+        errors: list[str] = []
+        total_attempts = 0
+
+        for target in targets:
+            try:
+                url, headers, payload = _build_provider_request(
+                    target,
+                    system_prompt=system_prompt,
+                    user_prompt=user_prompt,
+                    temperature=eff_temp,
+                    max_tokens=eff_max_tokens,
+                    json_mode=json_mode,
+                )
+            except Exception as exc:
+                safe_msg = redact_secrets(str(exc), secrets)
+                errors.append(f"{target.provider}: invalid request config ({safe_msg})")
+                continue
+
+            for attempt in range(self.max_retries + 1):
+                total_attempts += 1
+                try:
+                    resp = post_fn(
+                        url,
+                        headers=headers,
+                        json=payload,
+                        timeout=eff_timeout,
+                    )
+                    status_code = getattr(resp, "status_code", None)
+                    if isinstance(status_code, int) and status_code in RETRYABLE_STATUS_CODES:
+                        err_snippet = redact_secrets(
+                            str(getattr(resp, "text", "") or "")[:300], secrets
+                        )
+                        msg = f"{target.provider} HTTP {status_code}: {err_snippet}".strip()
+                        if attempt < self.max_retries:
+                            delay = self.retry_backoff_seconds * (2**attempt)
+                            logger.warning(
+                                "AI provider %s returned HTTP %d (attempt %d/%d); retrying in %.1fs.",
+                                target.provider,
+                                status_code,
+                                attempt + 1,
+                                self.max_retries + 1,
+                                delay,
+                            )
+                            if delay > 0:
+                                self._sleep(delay)
+                            continue
+                        errors.append(msg)
+                        break
+
+                    resp.raise_for_status()
+                    body = resp.json()
+                    text = _parse_provider_response(target, body)
+                    return LLMResponse(
+                        text=text,
+                        provider=target.provider,
+                        model=target.model,
+                        status_code=status_code if isinstance(status_code, int) else 200,
+                        attempts=total_attempts,
+                    )
+                except requests.HTTPError as exc:
+                    resp_obj = getattr(exc, "response", None)
+                    err_status = getattr(resp_obj, "status_code", None)
+                    safe_err = redact_secrets(str(exc), secrets)
+                    if isinstance(err_status, int) and err_status in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
+                        delay = self.retry_backoff_seconds * (2**attempt)
+                        logger.warning(
+                            "AI provider %s hit retryable HTTP %d (attempt %d/%d); retrying in %.1fs.",
+                            target.provider,
+                            err_status,
+                            attempt + 1,
+                            self.max_retries + 1,
+                            delay,
+                        )
+                        if delay > 0:
+                            self._sleep(delay)
+                        continue
+                    errors.append(f"{target.provider}: {safe_err}")
+                    break
+                except requests.RequestException as exc:
+                    safe_err = redact_secrets(str(exc), secrets)
+                    if attempt < self.max_retries:
+                        delay = self.retry_backoff_seconds * (2**attempt)
+                        logger.warning(
+                            "AI provider %s network error (%s) (attempt %d/%d); retrying in %.1fs.",
+                            target.provider,
+                            safe_err,
+                            attempt + 1,
+                            self.max_retries + 1,
+                            delay,
+                        )
+                        if delay > 0:
+                            self._sleep(delay)
+                        continue
+                    errors.append(f"{target.provider}: {safe_err}")
+                    break
+                except Exception as exc:
+                    safe_err = redact_secrets(str(exc), secrets)
+                    errors.append(f"{target.provider}: {safe_err}")
+                    break
+
+        summary = " | ".join(errors) if errors else "Unknown AI provider failure"
+        raise LLMError(redact_secrets(summary, secrets))
+
+    def chat_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        timeout_seconds: int | None = None,
+        array_wrapper_key: str | None = None,
+        required_keys: Sequence[str] = (),
+        http_post: Callable[..., Any] | None = None,
+    ) -> LLMResponse:
+        """Send a chat completion request and return an LLMResponse with validated parsed_json."""
+        resp = self.chat_text(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_seconds=timeout_seconds,
+            json_mode=True,
+            http_post=http_post,
+        )
+        secrets = self.config.all_known_secrets(environ=self._environ)
+        try:
+            parsed = extract_json_payload(
+                resp.text,
+                array_wrapper_key=array_wrapper_key,
+                required_keys=required_keys,
+            )
+        except Exception as exc:
+            raise LLMError(
+                f"{resp.provider} returned invalid JSON: {redact_secrets(str(exc), secrets)}"
+            ) from exc
+
+        return LLMResponse(
+            text=resp.text,
+            provider=resp.provider,
+            model=resp.model,
+            parsed_json=parsed,
+            status_code=resp.status_code,
+            attempts=resp.attempts,
+        )

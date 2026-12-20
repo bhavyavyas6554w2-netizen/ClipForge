@@ -14,6 +14,7 @@ import {
   Moon,
   Music,
   RotateCcw,
+  Scissors,
   ShieldCheck,
   Smartphone,
   Smile,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import { ShortsPreviewCanvas } from './components/ShortsPreviewCanvas';
 import { AnalyticsDashboard } from './components/analytics/AnalyticsDashboard';
+import { ManualView } from './components/manual/ManualView';
 import { BrandingPanel } from './components/panels/BrandingPanel';
 import { CampaignsPanel } from './components/panels/CampaignsPanel';
 import { ChannelsPanel } from './components/panels/ChannelsPanel';
@@ -113,7 +115,7 @@ function ClipForgeMonogram() {
 export function App() {
   const [config, setConfig] = useState<ClipForgeConfig>(loadInitialConfig);
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
-  const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'analytics'>('studio');
+  const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'manual' | 'analytics'>('studio');
   const [activeSection, setActiveSection] = useState<StudioTabId>('subtitles');
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [toast, setToast] = useState<{
@@ -411,7 +413,7 @@ export function App() {
             </span>
           </div>
 
-          {/* Center: Frosted-Glass Pill Segmented Switcher (Studio | Analytics) */}
+          {/* Center: Frosted-Glass Pill Segmented Switcher (Studio | Manual | Analytics) */}
           <nav
             aria-label="Workspace mode"
             className="cf-recessed-surface inline-flex shrink-0 items-center rounded-full p-0.5 sm:p-1"
@@ -420,7 +422,7 @@ export function App() {
               type="button"
               id="mode-studio"
               onClick={() => setWorkspaceMode('studio')}
-              className={`relative cursor-pointer rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors sm:px-5 sm:py-1.5 sm:text-[13px] ${
+              className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors sm:px-4 sm:py-1.5 sm:text-[13px] ${
                 workspaceMode === 'studio'
                   ? 'text-primary-foreground'
                   : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -438,10 +440,32 @@ export function App() {
             </button>
             <button
               type="button"
+              id="mode-manual"
+              data-testid="nav-manual"
+              onClick={() => setWorkspaceMode('manual')}
+              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
+                workspaceMode === 'manual'
+                  ? 'text-primary-foreground'
+                  : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+              }`}
+            >
+              {workspaceMode === 'manual' && (
+                <motion.span
+                  layoutId="workspace-mode-pill"
+                  transition={LIQUID_PILL_SPRING}
+                  style={{ boxShadow: 'var(--cf-active-glow)' }}
+                  className="absolute inset-0 rounded-full bg-primary"
+                />
+              )}
+              <Scissors className="relative z-10 hidden h-3.5 w-3.5 sm:inline" />
+              <span className="relative z-10">Manual</span>
+            </button>
+            <button
+              type="button"
               id="mode-analytics"
               data-testid="nav-analytics"
               onClick={() => setWorkspaceMode('analytics')}
-              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1 text-[11.5px] font-medium transition-colors sm:gap-1.5 sm:px-5 sm:py-1.5 sm:text-[13px] ${
+              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
                 workspaceMode === 'analytics'
                   ? 'text-primary-foreground'
                   : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -455,7 +479,7 @@ export function App() {
                   className="absolute inset-0 rounded-full bg-primary"
                 />
               )}
-              <BarChart3 className="relative z-10 h-3.5 w-3.5" />
+              <BarChart3 className="relative z-10 hidden h-3.5 w-3.5 sm:inline" />
               <span className="relative z-10">Analytics</span>
             </button>
           </nav>
@@ -570,6 +594,17 @@ export function App() {
               <div className="mx-auto w-full max-w-[1320px] pb-6 lg:pb-8">
                 <AnalyticsDashboard config={config} onNotify={showToast} />
               </div>
+            </motion.main>
+          ) : workspaceMode === 'manual' ? (
+            <motion.main
+              key="workspace-manual"
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -6 }}
+              transition={PANEL_SWITCH_TRANSITION}
+              className="flex min-h-0 flex-1 flex-col lg:overflow-hidden"
+            >
+              <ManualView config={config} onChange={setConfig} onNotify={showToast} />
             </motion.main>
           ) : (
             <motion.main

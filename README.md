@@ -25,7 +25,7 @@ ClipForge (`v1.0.0`) ships as three cohesive layers in a single template reposit
 ### 1. Automated Clipping, Editing & Scheduling Engine (`clipforge/`)
 - **Multi-Source Channel Scanner (`clipforge/scanner/youtube_scanner.py`):** Sequentially polls YouTube Atom RSS feeds (`feeds/videos.xml`) and verifies metadata via `yt-dlp` for new uploads and ended livestreams (`was_live`) within the last 24 hours (with English-only & AI-dubbed track filtering), plus Kick, Twitch, and custom `yt-dlp` channel URLs.
 - **Resilient Downloader & 1-Hour Chunker (`clipforge/scanner/downloader.py`, `pot_provider.py`, `chunker.py`):** Uses a **cookie-less / PO Token first** strategy (`bgutil-ytdlp-pot-provider` + `yt-dlp-ejs` + `deno`) with a multi-client fallback cascade (`tv_downgraded`, `tv_samsung`, `web_embedded`, `android_vr`, `mweb`, `web_safari`, `web`), optional non-mutating `cookies.txt` fallback on cookie-compatible clients only, H.264/MP4 + English/original audio prioritization, and lossless FFmpeg `-f segment -segment_time 3600` splitting.
-- **Hybrid AI Moment Extractor & Deduplicator (`clipforge/scanner/moment_extractor.py`, `dedup.py`):** Combines FFmpeg 16 kHz WAV audio extraction, `librosa` RMS + onset-strength energy peaks, `faster-whisper` word-level transcripts, per-video timestamp overlap deduplication (`temp/clip_history.json` + Drive/local stages), and OpenAI-compatible FreeLLMAPI scoring (with an automatic offline heuristic fallback).
+- **Hybrid AI Moment Extractor & Deduplicator (`clipforge/scanner/moment_extractor.py`, `clipforge/ai/`, `dedup.py`):** Combines FFmpeg 16 kHz WAV audio extraction, `librosa` RMS + onset-strength energy peaks, `faster-whisper` word-level transcripts, per-video timestamp overlap deduplication (`temp/clip_history.json` + Drive/local stages), and a universal **Multi-Provider LLM** layer (Gemini, OpenAI, Anthropic Claude, NVIDIA NIM, Groq, OpenRouter, DeepSeek, Mistral, xAI, or custom OpenAI-compatible endpoints, with automatic offline heuristic fallback).
 - **Cross-Channel Top-6 Selector (`clipforge/scanner/selector.py`):** Ranks raw candidate clips across all monitored channels in `Aclips/` and picks the Top 6 overall each day.
 - **9:16 Auto-Editor (`clipforge/editor/`):**
   - **Facecam Auto-Detection (`facecam.py`):** MediaPipe BlazeFace + OpenCV Haar/Sobel edge refinement supporting 6 configurable layouts (`round`, `square`, `top_half`, `bottom_half`, `left_split`, `right_split`) with adjustable radius, size, split ratio, and position (skips facecam if none is detected).
@@ -86,6 +86,7 @@ ClipForge/
 │   └── workflows/
 │       ├── ci.yml              # Pytest + web & landing lint/build checks
 │       ├── edit-pipeline.yml   # 05:00 daily edit window (GitHub runner or VPS SSH)
+│       ├── manual-clip.yml     # On-demand single-video manual clipping workflow
 │       ├── upload-scheduler.yml# 07:00–07:50 10-min upload slots (GitHub runner or VPS SSH)
 │       ├── backlog-alert.yml   # 08:00 7-day Pclips/ Gmail alert check
 │       └── deploy-landing.yml  # Auto-deploy landing/ to GitHub Pages
@@ -98,7 +99,8 @@ ClipForge/
 │   ├── storage/                # Google Drive v3 client (Aclips/, Cclips/, Pclips/, Uploaded/, Music/)
 │   ├── uploader/               # YouTube Shorts, Instagram Reels, Facebook Reels & custom REST uploaders
 │   ├── cli.py                  # `clipforge` CLI entrypoint
-│   └── config.py               # Strongly-typed config.json + .env loader
+│   ├── config.py               # Strongly-typed config.json + .env loader
+│   └── manual.py               # Single-video manual clipping runner (`manual` subcommand)
 ├── web/                        # Companion Studio & Analytics Dashboard (`clipforge-studio`)
 ├── landing/                    # Public Showcase Website (`clipforge-landing`, deployed to Pages)
 ├── scripts/
@@ -156,9 +158,13 @@ cp .env.example .env
 | `YT_COOKIES_FILE` | `cookies.txt` | Optional Netscape-format cookies fallback for `yt-dlp` (cookie-less PO-token clients run first; file is never mutated) |
 | `YT_USE_PO_TOKEN` | `true` | Optional env override for `download.use_po_token` (`true` / `false`) |
 | `YT_POT_SERVER_URL` | `http://127.0.0.1:4416` | Optional external `bgutil-ytdlp-pot-provider` HTTP server URL override |
-| `FREELLM_API_KEY` | — | API key for OpenAI-compatible FreeLLMAPI moment scoring (heuristic fallback used if unset) |
-| `FREELLM_BASE_URL` | — | Base URL for OpenAI-compatible FreeLLMAPI endpoint |
-| `FREELLM_MODEL` | — | Model override for FreeLLMAPI (defaults to `moments.freellm_model` in `config.json`) |
+| `LLM_PROVIDER` | `auto` | AI provider (`auto`, `gemini`, `openai`, `anthropic`, `nvidia`, `groq`, `openrouter`, `deepseek`, `mistral`, `xai`, `custom`) |
+| `LLM_API_KEY` | — | Generic API key override (pair with `LLM_PROVIDER` or `LLM_BASE_URL`) |
+| `LLM_MODEL` | — | Optional model override (defaults to `ai.model` or provider default) |
+| `LLM_BASE_URL` | — | Optional base URL override for `custom` (e.g. Ollama/vLLM) or proxies |
+| `GEMINI_API_KEY` | — | Google Gemini API key (checked first in `auto` mode; default `gemini-2.5-flash`) |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` / `MISTRAL_API_KEY` / `XAI_API_KEY` | — | Provider-specific API keys (add whichever provider you prefer; heuristic fallback used if none are set) |
+| `FREELLM_API_KEY` / `FREELLM_BASE_URL` / `FREELLM_MODEL` | — | Optional legacy FreeLLMAPI aliases (100% backward-compatible with older configs) |
 | `GOOGLE_DRIVE_CREDENTIALS_FILE` | `credentials.json` | Google OAuth2 client secrets or Service Account JSON for Google Drive v3 |
 | `GOOGLE_TOKEN_FILE` | `token.json` | Cached Google OAuth2 token file for Drive |
 | `DRIVE_ACLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Aclips/` folder ID |
@@ -177,6 +183,24 @@ cp .env.example .env
 | `GMAIL_APP_PASSWORD` | — | Gmail App Password for SMTP (`smtp.gmail.com:465`) |
 | `GMAIL_ALERT_TO` | — | Recipient address for backlog alerts (defaults to `GMAIL_ALERT_EMAIL` if blank) |
 | `CAMPAIGN_DISCOVERY_API_KEY` | — | Optional API key for Whop/Vyro/Apify campaign discovery JSON feeds |
+
+### 2a. Supported AI Providers (`clipforge/ai/` & `config.json` → `"ai"`)
+
+Configure `"ai.provider": "auto"` (default) and add **any one** provider secret to `.env` or GitHub Actions Secrets. Set `"ai.fallback_providers"` in `config.json` to automatically fail over on HTTP `429` or `5xx` errors (all API keys stay strictly in `.env` / Secrets and are redacted from logs):
+
+| Provider | Secret Name | Default Model | Notes |
+|---|---|---|---|
+| `auto` (default) | `LLM_PROVIDER` + `LLM_API_KEY` or any provider key below | Provider default | Auto-detects configured key (`GEMINI_API_KEY` → `OPENAI_API_KEY` → `ANTHROPIC_API_KEY` → `NVIDIA_API_KEY` → `GROQ_API_KEY` → `OPENROUTER_API_KEY` → `DEEPSEEK_API_KEY` → `MISTRAL_API_KEY` → `XAI_API_KEY` → `custom`) |
+| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` | Official Google Gemini REST API via `x-goog-api-key` |
+| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | Official OpenAI Chat Completions API |
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | Official Anthropic Messages API (`x-api-key` + `anthropic-version`) |
+| `nvidia` | `NVIDIA_API_KEY` | `meta/llama-3.3-70b-instruct` | NVIDIA NIM OpenAI-compatible endpoint (`integrate.api.nvidia.com/v1`) |
+| `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | Fast Groq OpenAI-compatible endpoint (`api.groq.com/openai/v1`) |
+| `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` | Multi-model router (`openrouter.ai/api/v1`) |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` | Official DeepSeek API (`api.deepseek.com/v1`) |
+| `mistral` | `MISTRAL_API_KEY` | `mistral-small-latest` | Official Mistral API (`api.mistral.ai/v1`) |
+| `xai` | `XAI_API_KEY` | `grok-3-mini` | Official xAI Grok API (`api.x.ai/v1`) |
+| `custom` | `LLM_API_KEY` (+ `LLM_BASE_URL`) | `gpt-4o-mini` | Any self-hosted vLLM, Ollama, LM Studio, or OpenAI-compatible server (also supports legacy `FREELLM_*` vars) |
 
 ### 2b. YouTube PO-Token Download Pipeline & Optional Cookies
 
@@ -229,7 +253,22 @@ clipforge analytics-serve --host 127.0.0.1 --port 8765
 # Campaign Mode — Discover Whop/Vyro opportunities and manage manual submission queue
 clipforge campaigns-discover --dry-run --json
 clipforge campaign-submissions --json
+
+# Manual Single-Video Mode — Clip & edit a single URL (no channels, schedule, or music)
+python -m clipforge manual --url "https://www.youtube.com/watch?v=VIDEO_ID" --max-clips 3 --min-duration 25 --max-duration 60 --no-music
 ```
+
+### 3a. Manual Single-Video Mode (Cloudflare Studio UI & CLI)
+
+Use the **`Manual`** tab in the Companion Studio (`Studio | Manual | Analytics`) to clip any single YouTube or `yt-dlp`-supported video link without configuring channels, schedules, or background music:
+
+1. **Paste a Video Link & Style:** Enter any `http://` or `https://` video URL (YouTube links automatically preview their thumbnail), choose **Max Clips** and **Min/Max Duration**, and customize **Subtitles**, **Facecam / Layout**, and **Branding / Watermark** against the live draggable `9:16` preview.
+2. **Option A — 1-Click Cloud Run from Cloudflare Pages (GitHub Actions):**
+   - Click **Connect GitHub** inside the `Manual` tab and enter your private repository (`owner/repo`), branch (`main`), and a **Fine-Grained Personal Access Token (PAT)**.
+   - **Exact Fine-Grained PAT Scope Required:** Under *Repository access*, pick **Only select repositories** → your private ClipForge repo; under *Repository permissions*, set **Actions: Read and write** (GitHub automatically includes **Metadata: Read-only**).
+   - The PAT is stored strictly in your browser's `localStorage`, never exported into `config.json`, and sent only directly from your browser to `api.github.com`.
+   - Click **Generate Clips (Cloud)** to dispatch [`.github/workflows/manual-clip.yml`](.github/workflows/manual-clip.yml), watch **Live Run Tracker** (`Queued → In Progress → Completed`), and download the 3-day `.mp4` artifacts directly from the run (or find them in Google Drive `Cclips/` if Drive secrets are configured).
+3. **Option B — Zero-Token Local Run:** Click **Copy CLI Command** and run it in your local `.venv` (e.g. `python -m clipforge manual --url "..." --max-clips 3 --no-music`). Edited clips are saved locally under `temp/manual/` (or uploaded to `Cclips/` when `--upload-drive` is passed with valid credentials).
 
 ### 4. Companion Studio & Analytics Dashboard (`web/`)
 
@@ -265,6 +304,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 |---|---|---|
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Push & PR (`main`, `master`) | Runs `pytest -v`, `web/` lint + build, and `landing/` lint + build |
 | [`.github/workflows/edit-pipeline.yml`](.github/workflows/edit-pipeline.yml) | Daily `05:00 UTC` + manual dispatch | Runs `run-edit-window` (on GitHub runner or via SSH to VPS) |
+| [`.github/workflows/manual-clip.yml`](.github/workflows/manual-clip.yml) | On-demand `workflow_dispatch` | Clips & edits a single video URL (`--no-music`), uploads 3-day artifact & optional Drive `Cclips/` |
 | [`.github/workflows/upload-scheduler.yml`](.github/workflows/upload-scheduler.yml) | `0,10,20,30,40,50 7 * * *` + manual dispatch | Executes one 10-min slot (`schedule-slot`) or full day (`schedule-day`) |
 | [`.github/workflows/backlog-alert.yml`](.github/workflows/backlog-alert.yml) | Daily `08:00 UTC` + manual dispatch | Checks `Pclips/` for clips `>= 7` days old and sends Gmail alert |
 | [`.github/workflows/sync-from-upstream.yml`](.github/workflows/sync-from-upstream.yml) | Daily `09:00 UTC` + manual / `repository_dispatch` | Syncs core code & merges new `config.json` defaults from upstream without overwriting private settings |
@@ -286,7 +326,8 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | **Google Drive & YouTube** | `GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON` | Full JSON contents of `credentials.json` and `token.json` |
 | **YouTube Overrides (Optional)** | `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON` | Separate YouTube OAuth secrets/tokens if distinct from Drive |
 | **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID`, `DRIVE_MUSIC_FOLDER_ID` | Pin pre-created stage & music folders in Drive |
-| **Moment Scoring & Cookies** | `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`, `YT_COOKIES_TXT` | OpenAI-compatible scoring credentials and optional non-mutating `cookies.txt` fallback (PO-token clients run first) |
+| **AI / LLM Scoring & Judge** | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` | Add any one provider key (`auto` detects it automatically); legacy `FREELLM_*` also supported |
+| **Cookies (Optional)** | `YT_COOKIES_TXT` | Optional non-mutating `cookies.txt` fallback (PO-token clients run first) |
 | **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |
 | **External VPS Offload** | `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR` | SSH connection details when `CLIPFORGE_USE_VPS == 'true'` |

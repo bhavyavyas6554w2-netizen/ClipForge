@@ -28,6 +28,8 @@ const SAMPLE_WORDS = [
 interface ShortsPreviewCanvasProps {
   config: ClipForgeConfig;
   onChange?: (updater: (prev: ClipForgeConfig) => ClipForgeConfig) => void;
+  hideMusicBadge?: boolean;
+  sourceLabelOverride?: string;
 }
 
 type DragTarget = 'facecam' | 'subtitles' | 'watermark';
@@ -46,7 +48,12 @@ function clamp(val: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, val));
 }
 
-export function ShortsPreviewCanvas({ config, onChange }: ShortsPreviewCanvasProps) {
+export function ShortsPreviewCanvas({
+  config,
+  onChange,
+  hideMusicBadge = false,
+  sourceLabelOverride,
+}: ShortsPreviewCanvasProps) {
   const [isPlaying, setIsPlaying] = useState(true);
   const [previewMode, setPreviewMode] = useState<'clip' | 'endcard'>('clip');
   const [showSafeZones, setShowSafeZones] = useState(true);
@@ -61,7 +68,7 @@ export function ShortsPreviewCanvas({ config, onChange }: ShortsPreviewCanvasPro
   const { facecam, subtitles, branding, music } = editor;
 
   const musicBadgeText = useMemo(() => {
-    if (!music.enabled) return null;
+    if (hideMusicBadge || !music.enabled) return null;
     const enabledTracks = music.tracks.filter((t) => t.enabled);
     const fixedMatch =
       enabledTracks.find((t) => t.id === music.fixed_track_id) ?? enabledTracks[0];
@@ -74,10 +81,13 @@ export function ShortsPreviewCanvas({ config, onChange }: ShortsPreviewCanvasPro
         ? 'Auto Duck'
         : `Manual ${Math.round(music.manual_volume * 100)}%`;
     return `${sourceLabel} · ${volumeLabel}`;
-  }, [music]);
+  }, [hideMusicBadge, music]);
 
   const activeChannel =
-    config.channels.find((c) => c.enabled)?.name ?? config.channels[0]?.name ?? 'IShowSpeed';
+    sourceLabelOverride?.trim() ||
+    config.channels.find((c) => c.enabled)?.name ||
+    config.channels[0]?.name ||
+    'IShowSpeed';
 
   const maxWords = Math.max(1, Math.min(8, subtitles.max_words_per_line));
   const lines = useMemo(() => {

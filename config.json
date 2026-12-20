@@ -101,6 +101,15 @@
     "dedup_overlap_ratio": 0.5,
     "clip_history_file": "temp/clip_history.json"
   },
+  "ai": {
+    "provider": "auto",
+    "model": "",
+    "base_url": "",
+    "temperature": 0.2,
+    "max_tokens": 2048,
+    "timeout_seconds": 90,
+    "fallback_providers": []
+  },
   "drive": {
     "aclips_folder_name": "Aclips",
     "cclips_folder_name": "Cclips",

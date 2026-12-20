@@ -647,6 +647,7 @@ def _execute_clip_upload_with_policy_gate(
                 transcript=transcript,
                 campaign=campaign,
                 freellm_cfg=cfg.freellm,
+                ai_cfg=cfg.ai,
                 min_compliance_score=cfg.campaigns.min_compliance_score,
                 target_platforms=effective_platforms,
             )
@@ -1231,6 +1232,7 @@ def run_edit_window(
                 chunk_path=chunk,
                 moments_cfg=cfg.moments,
                 freellm_cfg=cfg.freellm,
+                ai_cfg=cfg.ai,
                 channel_name=video.channel_name,
                 channel_id=video.channel_id,
                 video_id=video.video_id,

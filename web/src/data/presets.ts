@@ -1,4 +1,5 @@
 import type {
+  AIProviderId,
   CampaignBrief,
   CampaignMarketplace,
   CampaignSubmissionRecord,
@@ -760,6 +761,109 @@ export const AUTO_DUCK_PRESETS: Array<{
   },
 ];
 
+export interface AIProviderPreset {
+  id: AIProviderId;
+  label: string;
+  secretName: string;
+  extraEnvHint?: string;
+  defaultModel: string;
+  defaultBaseUrl: string;
+  notes: string;
+}
+
+export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
+  {
+    id: 'auto',
+    label: 'Auto-Detect (Recommended)',
+    secretName: 'GEMINI_API_KEY / OPENAI_API_KEY / ANTHROPIC_API_KEY / ...',
+    extraEnvHint: 'Or set LLM_PROVIDER + LLM_API_KEY in .env / GitHub Secrets.',
+    defaultModel: 'Provider default (auto)',
+    defaultBaseUrl: 'Resolved automatically per provider',
+    notes: 'Automatically selects whichever provider API key is configured in environment variables.',
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini',
+    secretName: 'GEMINI_API_KEY',
+    defaultModel: 'gemini-2.5-flash',
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    notes: 'Official Gemini generateContent REST API using x-goog-api-key.',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    secretName: 'OPENAI_API_KEY',
+    defaultModel: 'gpt-4o-mini',
+    defaultBaseUrl: 'https://api.openai.com/v1',
+    notes: 'Official OpenAI Chat Completions API.',
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic (Claude)',
+    secretName: 'ANTHROPIC_API_KEY',
+    defaultModel: 'claude-sonnet-4-20250514',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    notes: 'Official Anthropic Messages API with x-api-key header.',
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA NIM',
+    secretName: 'NVIDIA_API_KEY',
+    defaultModel: 'meta/llama-3.3-70b-instruct',
+    defaultBaseUrl: 'https://integrate.api.nvidia.com/v1',
+    notes: 'NVIDIA NIM OpenAI-compatible inference API.',
+  },
+  {
+    id: 'groq',
+    label: 'Groq',
+    secretName: 'GROQ_API_KEY',
+    defaultModel: 'llama-3.3-70b-versatile',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+    notes: 'Low-latency Groq OpenAI-compatible endpoint.',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    secretName: 'OPENROUTER_API_KEY',
+    defaultModel: 'openai/gpt-4o-mini',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    notes: 'Unified router across OpenAI, Anthropic, Gemini, Meta, and open weights.',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    secretName: 'DEEPSEEK_API_KEY',
+    defaultModel: 'deepseek-chat',
+    defaultBaseUrl: 'https://api.deepseek.com/v1',
+    notes: 'Official DeepSeek OpenAI-compatible API.',
+  },
+  {
+    id: 'mistral',
+    label: 'Mistral',
+    secretName: 'MISTRAL_API_KEY',
+    defaultModel: 'mistral-small-latest',
+    defaultBaseUrl: 'https://api.mistral.ai/v1',
+    notes: 'Official Mistral OpenAI-compatible chat API.',
+  },
+  {
+    id: 'xai',
+    label: 'xAI (Grok)',
+    secretName: 'XAI_API_KEY',
+    defaultModel: 'grok-3-mini',
+    defaultBaseUrl: 'https://api.x.ai/v1',
+    notes: 'Official xAI Grok OpenAI-compatible API.',
+  },
+  {
+    id: 'custom',
+    label: 'Custom OpenAI-Compatible',
+    secretName: 'LLM_API_KEY',
+    extraEnvHint: 'Also set LLM_BASE_URL (or Base URL below) and optional LLM_MODEL (e.g. Ollama / vLLM).',
+    defaultModel: 'gpt-4o-mini',
+    defaultBaseUrl: 'http://localhost:11434/v1',
+    notes: 'Any self-hosted vLLM, Ollama, LM Studio, or OpenAI-compatible endpoint.',
+  },
+];
+
 export const COMMON_TIMEZONES = [
   'UTC',
   'America/New_York',
@@ -893,6 +997,15 @@ export function createDefaultConfig(): ClipForgeConfig {
       deduplicate_clips: true,
       dedup_overlap_ratio: 0.5,
       clip_history_file: 'temp/clip_history.json',
+    },
+    ai: {
+      provider: 'auto',
+      model: '',
+      base_url: '',
+      temperature: 0.2,
+      max_tokens: 2048,
+      timeout_seconds: 90,
+      fallback_providers: [],
     },
     drive: {
       aclips_folder_name: 'Aclips',

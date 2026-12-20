@@ -12,6 +12,14 @@ from typing import Any
 
 from dotenv import load_dotenv
 
+from clipforge.ai.providers import (
+    AIConfig,
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT_SECONDS,
+    SUPPORTED_AI_PROVIDERS,
+    normalize_provider_name,
+)
 from clipforge.campaigns.models import (
     CampaignBrief,
     CampaignDiscoveryFilters,
@@ -455,6 +463,7 @@ class AppConfig:
     download: DownloadConfig
     moments: MomentsConfig | None = None
     freellm: FreeLLMConfig | None = None
+    ai: AIConfig = field(default_factory=AIConfig)
     drive: DriveConfig | None = None
     editor: EditorConfig | None = None
     schedule: ScheduleConfig | None = None
@@ -630,6 +639,52 @@ def load_config(
         base_url=freellm_base,
         model=freellm_model,
         timeout_seconds=moments.freellm_timeout_seconds,
+    )
+
+    ai_raw = data.get("ai") or {}
+    if not isinstance(ai_raw, dict):
+        ai_raw = {}
+    if ai_raw.get("api_key"):
+        logger.warning(
+            "Ignoring 'ai.api_key' in config.json; API keys must only be set via environment variables or GitHub Secrets."
+        )
+    ai_provider = normalize_provider_name(
+        os.getenv("LLM_PROVIDER", "").strip() or str(ai_raw.get("provider") or "auto"),
+        default="auto",
+    )
+    ai_model = os.getenv("LLM_MODEL", "").strip() or str(ai_raw.get("model") or "").strip()
+    ai_base_url = os.getenv("LLM_BASE_URL", "").strip() or str(ai_raw.get("base_url") or "").strip()
+    raw_temp = ai_raw.get("temperature", DEFAULT_TEMPERATURE)
+    ai_temp = max(
+        0.0,
+        min(2.0, float(DEFAULT_TEMPERATURE if raw_temp is None else raw_temp)),
+    )
+    raw_max_tokens = ai_raw.get("max_tokens", DEFAULT_MAX_TOKENS)
+    ai_max_tokens = max(
+        64,
+        int(DEFAULT_MAX_TOKENS if raw_max_tokens is None else raw_max_tokens),
+    )
+    raw_ai_timeout = ai_raw.get("timeout_seconds", moments.freellm_timeout_seconds)
+    ai_timeout = max(
+        10,
+        int(moments.freellm_timeout_seconds if raw_ai_timeout is None else raw_ai_timeout),
+    )
+    raw_fallbacks = ai_raw.get("fallback_providers") or []
+    fallbacks: list[str] = []
+    if isinstance(raw_fallbacks, (list, tuple)):
+        for fb in raw_fallbacks:
+            norm_fb = normalize_provider_name(str(fb), default="auto")
+            if norm_fb != "auto" and norm_fb not in fallbacks:
+                fallbacks.append(norm_fb)
+    ai = AIConfig(
+        provider=ai_provider,
+        model=ai_model,
+        base_url=ai_base_url,
+        temperature=ai_temp,
+        max_tokens=ai_max_tokens,
+        timeout_seconds=ai_timeout,
+        fallback_providers=tuple(fallbacks),
+        legacy_freellm_model=moments.freellm_model,
     )
 
     editor_raw = data.get("editor", {})
@@ -1001,6 +1056,7 @@ def load_config(
         download=download,
         moments=moments,
         freellm=freellm,
+        ai=ai,
         drive=drive,
         editor=editor,
         schedule=schedule,

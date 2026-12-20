@@ -4,7 +4,7 @@ Combines:
 1. FFmpeg 16kHz mono audio extraction
 2. Librosa RMS + onset-strength audio energy peak detection
 3. faster-whisper speech-to-text with word-level timestamps
-4. OpenAI-compatible FreeLLMAPI viral-potential scoring (with heuristic fallback)
+4. Multi-provider LLM viral-potential scoring (with heuristic fallback)
 5. FFmpeg sub-clip cutting + JSON sidecar metadata persistence
 """
 
@@ -26,11 +26,12 @@ import numpy as np
 import requests
 from faster_whisper import WhisperModel
 
+from clipforge.ai import AIConfig, UniversalLLMClient, coerce_ai_config, extract_json_payload
 from clipforge.campaigns.models import CampaignBrief
 from clipforge.campaigns.policy_judge import extract_brief_keywords, find_banned_keyword_matches
 from clipforge.config import FreeLLMConfig, MomentsConfig
 from clipforge.scanner.chunker import get_video_duration
-from clipforge.security import redact_secrets, validate_http_url
+from clipforge.security import redact_secrets
 from clipforge.scanner.dedup import (
     ClipHistoryEntry,
     infer_chunk_offset_seconds,
@@ -593,33 +594,8 @@ def build_moment_candidates(
     ]
 
 
-def _build_chat_completions_url(base_url: str) -> str:
-    cleaned = base_url.strip().rstrip("/")
-    if cleaned.endswith("/chat/completions"):
-        return cleaned
-    return f"{cleaned}/chat/completions"
-
-
 def _extract_json_payload(content: str) -> dict[str, Any]:
-    text = content.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    try:
-        loaded = json.loads(text)
-        if isinstance(loaded, dict):
-            return loaded
-        if isinstance(loaded, list):
-            return {"scores": loaded}
-    except json.JSONDecodeError:
-        pass
-
-    match = re.search(r"\{.*\}", text, flags=re.DOTALL)
-    if match:
-        loaded = json.loads(match.group(0))
-        if isinstance(loaded, dict):
-            return loaded
-    raise ValueError("LLM response did not contain a valid JSON object")
+    return extract_json_payload(content, array_wrapper_key="scores")
 
 
 def _heuristic_score_candidate(
@@ -670,14 +646,16 @@ def _heuristic_score_candidate(
 
 def score_candidates_with_freellm(
     candidates: list[MomentCandidate],
-    freellm_cfg: FreeLLMConfig | None,
+    freellm_cfg: FreeLLMConfig | None = None,
     video_title: str = "",
     channel_name: str = "",
     campaign: CampaignBrief | None = None,
     brief_text: str | None = None,
     banned_keywords: Sequence[str] | None = None,
+    *,
+    ai_cfg: AIConfig | None = None,
 ) -> list[ScoredMoment]:
-    """Score candidate windows via OpenAI-compatible FreeLLMAPI, with heuristic fallback."""
+    """Score candidate windows via the configured AI provider, with heuristic fallback."""
     if not candidates:
         return []
 
@@ -692,8 +670,9 @@ def score_candidates_with_freellm(
         else (campaign.banned_keywords if campaign is not None else ())
     )
 
-    if freellm_cfg is None or not freellm_cfg.is_configured:
-        logger.info("FreeLLMAPI not configured; using heuristic audio+speech scoring fallback.")
+    effective_ai_cfg = coerce_ai_config(ai_cfg=ai_cfg, freellm_cfg=freellm_cfg)
+    if effective_ai_cfg is None or not effective_ai_cfg.is_configured:
+        logger.info("AI provider not configured; using heuristic audio+speech scoring fallback.")
         return [
             _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
             for c in candidates
@@ -715,7 +694,6 @@ def score_candidates_with_freellm(
             for c in candidates
         ]
 
-    url = _build_chat_completions_url(freellm_cfg.base_url or "")
     candidate_summaries = [
         {
             "candidate_id": c.candidate_id,
@@ -759,37 +737,34 @@ def score_candidates_with_freellm(
     if eff_banned:
         user_payload["banned_keywords"] = list(eff_banned)
 
+    llm_provider_label = "AI"
     try:
-        validated_url = validate_http_url(url)
-        resp = requests.post(
-            validated_url,
-            headers={
-                "Authorization": f"Bearer {freellm_cfg.api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": freellm_cfg.model,
-                "temperature": 0.2,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-                ],
-            },
-            timeout=max(DEFAULT_FREELM_TIMEOUT_SECONDS, int(freellm_cfg.timeout_seconds)),
+        client = UniversalLLMClient(effective_ai_cfg, http_post=requests.post)
+        llm_resp = client.chat_json(
+            system_prompt=system_prompt,
+            user_prompt=json.dumps(user_payload, ensure_ascii=False),
+            temperature=effective_ai_cfg.temperature if effective_ai_cfg.temperature is not None else 0.2,
+            timeout_seconds=max(
+                DEFAULT_FREELM_TIMEOUT_SECONDS,
+                int(effective_ai_cfg.timeout_seconds or DEFAULT_FREELM_TIMEOUT_SECONDS),
+            ),
+            array_wrapper_key="scores",
+            http_post=requests.post,
         )
-        resp.raise_for_status()
-        body = resp.json()
-        raw_content = body["choices"][0]["message"]["content"]
-        parsed = _extract_json_payload(raw_content)
+        llm_provider_label = llm_resp.provider
+        parsed = llm_resp.parsed_json or {}
         by_id: dict[str, dict[str, Any]] = {}
         for item in parsed.get("scores", []):
+            if not isinstance(item, dict):
+                continue
             cid = str(item.get("candidate_id", "")).strip()
             if cid:
                 by_id[cid] = item
     except Exception as exc:
+        secrets = effective_ai_cfg.all_known_secrets()
         logger.warning(
-            "FreeLLMAPI scoring failed (%s); falling back to heuristic scoring.",
-            redact_secrets(str(exc), [freellm_cfg.api_key]),
+            "AI moment scoring failed (%s); falling back to heuristic scoring.",
+            redact_secrets(str(exc), secrets),
         )
         return [
             _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
@@ -817,7 +792,7 @@ def score_candidates_with_freellm(
         llm_score = round(float(max(0.0, min(1.0, raw_score))), 4)
         composite = round(0.35 * cand.audio_score + 0.15 * cand.speech_score + 0.50 * llm_score, 4)
         hook_title = str(item.get("hook_title") or cand.transcript[:60] or cand.candidate_id).strip()
-        reason = str(item.get("reason") or "Scored by FreeLLMAPI").strip()
+        reason = str(item.get("reason") or f"Scored by {llm_provider_label}").strip()
         tags = [str(t) for t in (item.get("tags") or [])][:5]
         # Guard against LLM picking a banned keyword in hook_title or transcript
         post_banned = find_banned_keyword_matches(f"{cand.transcript} {hook_title}", eff_banned)
@@ -846,6 +821,9 @@ def score_candidates_with_freellm(
             )
         )
     return scored
+
+
+score_candidates_with_llm = score_candidates_with_freellm
 
 
 def cut_clip_ffmpeg(
@@ -921,6 +899,7 @@ def extract_best_moments(
     campaign: CampaignBrief | None = None,
     brief_text: str | None = None,
     banned_keywords: Sequence[str] | None = None,
+    ai_cfg: AIConfig | None = None,
 ) -> list[ExtractedClip]:
     """Run the full Phase 2 best-moment detection & extraction pipeline on one chunk."""
     chunk_path = Path(chunk_path)
@@ -1004,6 +983,7 @@ def extract_best_moments(
         campaign=campaign,
         brief_text=brief_text,
         banned_keywords=banned_keywords,
+        ai_cfg=ai_cfg,
     )
 
     selected = [

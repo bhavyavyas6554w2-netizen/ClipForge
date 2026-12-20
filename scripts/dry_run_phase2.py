@@ -226,11 +226,12 @@ def main(argv: list[str] | None = None) -> int:
     channel_name = ch.name if ch else args.channel
     channel_id = ch.channel_id if ch else "local_dry_run"
 
-    print("[Step 4] Running best-moment extractor (librosa + faster-whisper + FreeLLMAPI/fallback)...")
+    print("[Step 4] Running best-moment extractor (librosa + faster-whisper + Multi-Provider AI/fallback)...")
     extracted = extract_best_moments(
         chunk_path=chunk_path,
         moments_cfg=moments_cfg,
         freellm_cfg=cfg.freellm,
+        ai_cfg=cfg.ai,
         channel_name=channel_name,
         channel_id=channel_id,
         video_id=args.video_id,

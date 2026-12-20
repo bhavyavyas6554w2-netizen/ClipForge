@@ -192,6 +192,29 @@ export interface ScannerConfig {
 
 export type PoTokenMode = 'auto' | 'server' | 'script' | 'off';
 
+export type AIProviderId =
+  | 'auto'
+  | 'gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'nvidia'
+  | 'groq'
+  | 'openrouter'
+  | 'deepseek'
+  | 'mistral'
+  | 'xai'
+  | 'custom';
+
+export interface AIConfig {
+  provider: AIProviderId;
+  model: string;
+  base_url: string;
+  temperature: number;
+  max_tokens: number;
+  timeout_seconds: number;
+  fallback_providers: Exclude<AIProviderId, 'auto'>[];
+}
+
 export interface DownloadConfig {
   output_dir: string;
   chunks_dir: string;
@@ -360,6 +383,7 @@ export interface ClipForgeConfig {
   scanner: ScannerConfig;
   download: DownloadConfig;
   moments: MomentsConfig;
+  ai: AIConfig;
   drive: DriveConfig;
   editor: EditorConfig;
   schedule: ScheduleConfig;

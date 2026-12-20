@@ -1,4 +1,4 @@
-"""Pre-upload Policy Judge for Campaign Mode (FreeLLMAPI + deterministic rule-checker)."""
+"""Pre-upload Policy Judge for Campaign Mode (Multi-Provider AI + deterministic rule-checker)."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from typing import Any, Sequence
 
 import requests
 
+from clipforge.ai import AIConfig, UniversalLLMClient, coerce_ai_config, extract_json_payload
 from clipforge.campaigns.models import CampaignBrief, normalize_platform_list
-from clipforge.security import redact_secrets, validate_http_url
+from clipforge.security import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -284,30 +285,8 @@ def check_deterministic_rules(
     }
 
 
-def _build_chat_completions_url(base_url: str) -> str:
-    cleaned = base_url.strip().rstrip("/")
-    if cleaned.endswith("/chat/completions"):
-        return cleaned
-    return f"{cleaned}/chat/completions"
-
-
 def _parse_llm_json(content: str) -> dict[str, Any]:
-    text = content.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*", "", text)
-        text = re.sub(r"\s*```$", "", text)
-    try:
-        loaded = json.loads(text)
-        if isinstance(loaded, dict):
-            return loaded
-    except json.JSONDecodeError:
-        pass
-    match = re.search(r"\{.*\}", text, flags=re.DOTALL)
-    if match:
-        loaded = json.loads(match.group(0))
-        if isinstance(loaded, dict):
-            return loaded
-    raise ValueError("LLM compliance response did not contain a valid JSON object")
+    return extract_json_payload(content)
 
 
 def evaluate_clip_compliance(
@@ -317,8 +296,10 @@ def evaluate_clip_compliance(
     freellm_cfg: Any | None = None,
     min_compliance_score: int = 70,
     target_platforms: Sequence[str] | None = None,
+    *,
+    ai_cfg: AIConfig | None = None,
 ) -> dict[str, Any]:
-    """Run pre-upload Policy Judge via FreeLLMAPI with deterministic rule-checker fallback.
+    """Run pre-upload Policy Judge via configured AI provider with deterministic fallback.
 
     Returns:
         {"score": 0..100, "passed": bool, "violations": list[str], "reason": str}
@@ -332,13 +313,8 @@ def evaluate_clip_compliance(
         target_platforms=target_platforms,
     )
 
-    use_llm = bool(
-        freellm_cfg is not None
-        and getattr(freellm_cfg, "is_configured", False)
-        and getattr(freellm_cfg, "api_key", None)
-        and getattr(freellm_cfg, "base_url", None)
-    )
-    if not use_llm:
+    effective_ai_cfg = coerce_ai_config(ai_cfg=ai_cfg, freellm_cfg=freellm_cfg)
+    if effective_ai_cfg is None or not effective_ai_cfg.is_configured:
         if not det["passed"]:
             logger.warning(
                 "Policy Judge BLOCKED clip for campaign '%s' (score=%d/%d): %s",
@@ -392,28 +368,16 @@ def evaluate_clip_compliance(
     }
 
     try:
-        url = validate_http_url(_build_chat_completions_url(str(freellm_cfg.base_url)))
-        timeout_sec = max(90, int(getattr(freellm_cfg, "timeout_seconds", 90) or 90))
-        resp = requests.post(
-            url,
-            headers={
-                "Authorization": f"Bearer {freellm_cfg.api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": getattr(freellm_cfg, "model", "gpt-4o-mini"),
-                "temperature": 0.1,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
-                ],
-            },
-            timeout=timeout_sec,
+        timeout_sec = max(90, int(getattr(effective_ai_cfg, "timeout_seconds", 90) or 90))
+        client = UniversalLLMClient(effective_ai_cfg, http_post=requests.post)
+        llm_resp = client.chat_json(
+            system_prompt=system_prompt,
+            user_prompt=json.dumps(user_payload, ensure_ascii=False),
+            temperature=0.1,
+            timeout_seconds=timeout_sec,
+            http_post=requests.post,
         )
-        resp.raise_for_status()
-        body = resp.json()
-        raw_content = body["choices"][0]["message"]["content"]
-        parsed = _parse_llm_json(raw_content)
+        parsed = llm_resp.parsed_json or {}
 
         raw_score = float(parsed.get("score", det["score"]))
         if 0.0 < raw_score <= 1.0:
@@ -454,8 +418,8 @@ def evaluate_clip_compliance(
         }
     except Exception as exc:
         logger.warning(
-            "FreeLLMAPI Policy Judge failed (%s); using deterministic rule-checker.",
-            redact_secrets(str(exc), [getattr(freellm_cfg, "api_key", None)]),
+            "AI Policy Judge failed (%s); using deterministic rule-checker.",
+            redact_secrets(str(exc), effective_ai_cfg.all_known_secrets()),
         )
         result = det
 

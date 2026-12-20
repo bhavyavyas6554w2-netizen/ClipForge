@@ -1,0 +1,203 @@
+name: ClipForge Manual Single-Video Clip
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Single YouTube or supported video URL (http:// or https://)"
+        required: true
+        type: string
+      max_clips:
+        description: "Maximum top clips to extract and edit (e.g. 3)"
+        required: false
+        default: "3"
+        type: string
+      min_duration:
+        description: "Minimum clip duration in seconds"
+        required: false
+        default: "25"
+        type: string
+      max_duration:
+        description: "Maximum clip duration in seconds"
+        required: false
+        default: "60"
+        type: string
+      style_overrides_json:
+        description: "Optional compact JSON for subtitle, facecam layout, and branding overrides"
+        required: false
+        default: ""
+        type: string
+      upload_to_drive:
+        description: "Upload edited clips to Google Drive Cclips/ when credentials exist"
+        required: false
+        default: true
+        type: boolean
+      auto_upload_youtube:
+        description: "Auto-publish generated clips to YouTube Shorts (default false)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clipforge-manual-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  manual-clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Install FFmpeg & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Restore optional credentials from GitHub Secrets
+        env:
+          GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS }}
+          GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
+          YOUTUBE_CLIENT_SECRETS_JSON: ${{ secrets.YOUTUBE_CLIENT_SECRETS }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -n "$GOOGLE_DRIVE_CREDENTIALS_JSON" ]; then
+            printf '%s' "$GOOGLE_DRIVE_CREDENTIALS_JSON" > credentials.json
+            chmod 600 credentials.json
+          elif [ -n "$YOUTUBE_CLIENT_SECRETS_JSON" ]; then
+            printf '%s' "$YOUTUBE_CLIENT_SECRETS_JSON" > credentials.json
+            chmod 600 credentials.json
+          fi
+          if [ -n "$GOOGLE_TOKEN_JSON" ]; then
+            printf '%s' "$GOOGLE_TOKEN_JSON" > token.json
+            chmod 600 token.json
+          fi
+          if [ -n "$YOUTUBE_TOKEN_JSON" ]; then
+            printf '%s' "$YOUTUBE_TOKEN_JSON" > youtube_token.json
+            chmod 600 youtube_token.json
+            echo "YOUTUBE_TOKEN_FILE=youtube_token.json" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$YT_COOKIES_TXT" ]; then
+            printf '%s' "$YT_COOKIES_TXT" > cookies.txt
+            chmod 600 cookies.txt
+          fi
+
+      - name: Run manual single-video clipping
+        env:
+          LLM_PROVIDER: ${{ secrets.LLM_PROVIDER }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          MISTRAL_API_KEY: ${{ secrets.MISTRAL_API_KEY }}
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          FREELLM_API_KEY: ${{ secrets.FREELLM_API_KEY }}
+          FREELLM_BASE_URL: ${{ secrets.FREELLM_BASE_URL }}
+          FREELLM_MODEL: ${{ secrets.FREELLM_MODEL }}
+          DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
+          DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
+          DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
+          VIDEO_URL: ${{ inputs.video_url }}
+          MAX_CLIPS: ${{ inputs.max_clips }}
+          MIN_DURATION: ${{ inputs.min_duration }}
+          MAX_DURATION: ${{ inputs.max_duration }}
+          STYLE_OVERRIDES_JSON: ${{ inputs.style_overrides_json }}
+          UPLOAD_TO_DRIVE: ${{ inputs.upload_to_drive }}
+          AUTO_UPLOAD_YOUTUBE: ${{ inputs.auto_upload_youtube }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VIDEO_URL:-}" ]; then
+            echo "video_url input is required." >&2
+            exit 1
+          fi
+          if ! [[ "$VIDEO_URL" =~ ^https?://[^[:space:]]+$ ]]; then
+            echo "video_url must be a valid http:// or https:// URL without spaces." >&2
+            exit 1
+          fi
+
+          EFF_MAX_CLIPS="${MAX_CLIPS:-3}"
+          EFF_MIN_DUR="${MIN_DURATION:-25}"
+          EFF_MAX_DUR="${MAX_DURATION:-60}"
+          if ! [[ "$EFF_MAX_CLIPS" =~ ^[0-9]+$ ]] || [ "$EFF_MAX_CLIPS" -lt 1 ]; then
+            echo "Invalid max_clips value." >&2
+            exit 1
+          fi
+          if ! [[ "$EFF_MIN_DUR" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid min_duration value." >&2
+            exit 1
+          fi
+          if ! [[ "$EFF_MAX_DUR" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+            echo "Invalid max_duration value." >&2
+            exit 1
+          fi
+
+          mkdir -p temp/manual
+          ARGS=(
+            --url "$VIDEO_URL"
+            --max-clips "$EFF_MAX_CLIPS"
+            --min-duration "$EFF_MIN_DUR"
+            --max-duration "$EFF_MAX_DUR"
+            --no-music
+            --skip-dedup
+            --output-dir "temp/manual"
+          )
+
+          if [ -n "${STYLE_OVERRIDES_JSON:-}" ]; then
+            printf '%s' "$STYLE_OVERRIDES_JSON" > temp/manual_style_overrides.json
+            ARGS+=(--config-override "temp/manual_style_overrides.json")
+          fi
+
+          if [ "${UPLOAD_TO_DRIVE:-true}" = "true" ]; then
+            ARGS+=(--upload-drive)
+          else
+            ARGS+=(--no-upload-drive)
+          fi
+
+          if [ "${AUTO_UPLOAD_YOUTUBE:-false}" = "true" ]; then
+            ARGS+=(--auto-upload)
+          else
+            ARGS+=(--no-auto-upload)
+          fi
+
+          python -m clipforge manual "${ARGS[@]}"
+
+      - name: Clean up temporary credential and override files
+        if: always()
+        run: rm -f credentials.json token.json youtube_token.json cookies.txt temp/manual_style_overrides.json
+
+      - name: Upload generated clips artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: manual-clips-${{ github.run_id }}
+          path: temp/manual
+          retention-days: 3
+          if-no-files-found: warn

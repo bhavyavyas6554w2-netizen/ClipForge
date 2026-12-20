@@ -1,0 +1,532 @@
+import type { ClipForgeConfig } from '../types/config';
+import {
+  normalizeFacecamLayout,
+  normalizeFacecamPosition,
+  normalizeHexColor,
+  normalizeSubtitleAnimation,
+  normalizeSubtitleFilter,
+  normalizeSubtitleFont,
+  normalizeSubtitlePosition,
+  normalizeSubtitleWeight,
+  normalizeWatermarkPosition,
+} from './configSchema';
+
+export const GITHUB_CONN_STORAGE_KEY = 'clipforge_manual_github_v1';
+
+export interface GitHubConnectionConfig {
+  repo: string;
+  branch: string;
+  token: string;
+}
+
+export interface ManualVideoUrlCheck {
+  valid: boolean;
+  normalizedUrl: string;
+  error?: string;
+  videoId: string | null;
+  hostname: string | null;
+  thumbnailUrl: string | null;
+  isYouTube: boolean;
+}
+
+export interface ManualWorkflowRun {
+  id: number;
+  run_number: number;
+  status: string;
+  conclusion: string | null;
+  html_url: string;
+  created_at: string;
+  updated_at: string;
+  head_branch: string;
+  display_title: string;
+}
+
+const YT_ID_RE = /^[0-9A-Za-z_-]{11}$/;
+const SHELL_META_RE = /[;|`$<>(){}'"\\!*[\]]/;
+const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+const BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
+
+function isPrivateOrLocalHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    host === 'localhost' ||
+    host === 'ip6-localhost' ||
+    host === '::1' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4Match) {
+    const a = Number(ipv4Match[1]);
+    const b = Number(ipv4Match[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+  }
+  return false;
+}
+
+export function extractYouTubeVideoId(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'youtu.be' || host === 'www.youtu.be') {
+      const seg = parsed.pathname.replace(/^\/+/, '').split('/')[0] ?? '';
+      return YT_ID_RE.test(seg) ? seg : null;
+    }
+    if (
+      host === 'youtube.com' ||
+      host.endsWith('.youtube.com') ||
+      host.endsWith('.youtube-nocookie.com')
+    ) {
+      const vParam = parsed.searchParams.get('v')?.trim() ?? '';
+      if (YT_ID_RE.test(vParam)) return vParam;
+      const parts = parsed.pathname.split('/').filter(Boolean);
+      if (parts.length >= 2 && ['shorts', 'live', 'embed', 'v'].includes(parts[0])) {
+        const cand = parts[1].trim();
+        if (YT_ID_RE.test(cand)) return cand;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function hasWhitespaceOrControlChar(value: string): boolean {
+  if (/\s/.test(value)) return true;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+export function validateManualVideoUrl(rawInput: string): ManualVideoUrlCheck {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return {
+      valid: false,
+      normalizedUrl: '',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+  if (trimmed.length > 2048) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'URL exceeds the 2048-character limit.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+  if (trimmed.startsWith('-')) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'URL cannot start with "-" (CLI flag injection blocked).',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+  if (hasWhitespaceOrControlChar(trimmed)) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'URL cannot contain spaces or control characters.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+  if (trimmed.includes('&&') || SHELL_META_RE.test(trimmed)) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'URL contains disallowed shell metacharacters.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'Enter a valid http:// or https:// video URL.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+
+  const scheme = parsed.protocol.toLowerCase();
+  if (scheme !== 'http:' && scheme !== 'https:') {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'Only http:// and https:// URLs are allowed.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+  if (parsed.username || parsed.password) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'URL must not contain embedded username or password credentials.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!hostname || isPrivateOrLocalHost(hostname)) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'Localhost and private network URLs are blocked.',
+      videoId: null,
+      hostname: null,
+      thumbnailUrl: null,
+      isYouTube: false,
+    };
+  }
+
+  const videoId = extractYouTubeVideoId(trimmed);
+  const isYouTube =
+    videoId !== null ||
+    hostname === 'youtu.be' ||
+    hostname === 'youtube.com' ||
+    hostname.endsWith('.youtube.com');
+
+  return {
+    valid: true,
+    normalizedUrl: trimmed,
+    videoId,
+    hostname,
+    thumbnailUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : null,
+    isYouTube,
+  };
+}
+
+export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<string, unknown> {
+  const { facecam, subtitles, branding } = config.editor;
+  const subPos = normalizeSubtitlePosition(subtitles.position);
+  const wmPos = normalizeWatermarkPosition(branding.watermark_position);
+
+  return {
+    brand_name: config.brand_name.trim() || 'ClipForge',
+    facecam: {
+      enabled: Boolean(facecam.enabled),
+      layout: normalizeFacecamLayout(facecam.layout),
+      radius: Math.max(0, Math.round(facecam.radius)),
+      size_ratio: Number(Math.min(0.55, Math.max(0.14, facecam.size_ratio)).toFixed(2)),
+      split_ratio: Number(Math.min(0.75, Math.max(0.25, facecam.split_ratio)).toFixed(2)),
+      position: normalizeFacecamPosition(facecam.position),
+      margin_x: Math.max(0, Math.round(facecam.margin_x)),
+      margin_y: Math.max(0, Math.round(facecam.margin_y)),
+      ...(facecam.x_offset != null && facecam.y_offset != null
+        ? {
+            x_offset: Math.round(facecam.x_offset),
+            y_offset: Math.round(facecam.y_offset),
+          }
+        : { x_offset: null, y_offset: null }),
+      sample_frames: Math.max(3, Math.round(facecam.sample_frames)),
+      min_detection_confidence: Number(
+        Math.min(0.99, Math.max(0.1, facecam.min_detection_confidence)).toFixed(2),
+      ),
+    },
+    subtitles: {
+      enabled: Boolean(subtitles.enabled),
+      font: normalizeSubtitleFont(subtitles.font),
+      size: Math.max(24, Math.round(subtitles.size)),
+      position: subPos,
+      ...(subPos === 'custom' || subtitles.x_percent != null || subtitles.y_percent != null
+        ? {
+            x_percent: Math.min(100, Math.max(0, Math.round(subtitles.x_percent ?? 50))),
+            y_percent: Math.min(95, Math.max(5, Math.round(subtitles.y_percent ?? 82))),
+          }
+        : {}),
+      weight: normalizeSubtitleWeight(subtitles.weight),
+      animation: normalizeSubtitleAnimation(subtitles.animation),
+      filter: normalizeSubtitleFilter(subtitles.filter),
+      max_words_per_line: Math.max(1, Math.round(subtitles.max_words_per_line)),
+      primary_color: normalizeHexColor(subtitles.primary_color, '#FFFFFF'),
+      highlight_color: normalizeHexColor(subtitles.highlight_color, '#FFE600'),
+    },
+    branding: {
+      enabled: Boolean(branding.enabled),
+      brand_text: branding.brand_text.trim() || config.brand_name.trim() || 'ClipForge',
+      watermark_position: wmPos,
+      ...(wmPos === 'custom' ||
+      branding.watermark_x_percent != null ||
+      branding.watermark_y_percent != null
+        ? {
+            watermark_x_percent: Math.min(
+              100,
+              Math.max(0, Math.round(branding.watermark_x_percent ?? 14)),
+            ),
+            watermark_y_percent: Math.min(
+              100,
+              Math.max(0, Math.round(branding.watermark_y_percent ?? 8)),
+            ),
+          }
+        : {}),
+      watermark_opacity: Number(
+        Math.min(1.0, Math.max(0.15, branding.watermark_opacity)).toFixed(2),
+      ),
+      end_card_enabled: Boolean(branding.end_card_enabled),
+      end_card_seconds: Number(Math.max(0, branding.end_card_seconds).toFixed(1)),
+      end_card_subtitle: branding.end_card_subtitle.trim() || 'Subscribe & Follow',
+    },
+    editor: {
+      target_width: Math.max(64, Math.round(config.editor.target_width)),
+      target_height: Math.max(64, Math.round(config.editor.target_height)),
+      fps: Math.max(15, Math.round(config.editor.fps)),
+      video_crf: Math.min(51, Math.max(0, Math.round(config.editor.video_crf))),
+      video_preset: config.editor.video_preset.trim() || 'fast',
+      audio_bitrate: config.editor.audio_bitrate.trim() || '192k',
+    },
+  };
+}
+
+function shellQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
+export function buildManualCliCommand(params: {
+  url: string;
+  maxClips: number;
+  minDuration: number;
+  maxDuration: number;
+  uploadDrive: boolean;
+  autoUpload: boolean;
+  skipDedup?: boolean;
+  styleOverridesJson: string;
+}): string {
+  const parts = [
+    'python -m clipforge manual',
+    `--url ${shellQuoteSingle(params.url)}`,
+    `--max-clips ${Math.max(1, Math.round(params.maxClips))}`,
+    `--min-duration ${Math.max(5, Math.round(params.minDuration))}`,
+    `--max-duration ${Math.max(5, Math.round(params.maxDuration))}`,
+    '--no-music',
+  ];
+  if (params.skipDedup) {
+    parts.push('--skip-dedup');
+  }
+  if (params.uploadDrive) {
+    parts.push('--upload-drive');
+  }
+  if (params.autoUpload) {
+    parts.push('--auto-upload');
+  }
+  if (params.styleOverridesJson.trim()) {
+    parts.push(`--config-override ${shellQuoteSingle(params.styleOverridesJson.trim())}`);
+  }
+  return parts.join(' ');
+}
+
+export function validateGitHubConnection(conn: GitHubConnectionConfig): string | null {
+  const repo = conn.repo.trim();
+  const branch = conn.branch.trim() || 'main';
+  const token = conn.token.trim();
+
+  if (!repo || !REPO_SLUG_RE.test(repo) || repo.includes('..')) {
+    return 'Enter a valid GitHub repository in owner/repo format.';
+  }
+  if (!BRANCH_RE.test(branch) || branch.includes('..')) {
+    return 'Enter a valid branch name (e.g. main).';
+  }
+  if (!token) {
+    return 'Enter a Fine-Grained PAT with Actions: Read and write permission.';
+  }
+  return null;
+}
+
+export function loadGitHubConnection(): GitHubConnectionConfig {
+  try {
+    const raw = window.localStorage.getItem(GITHUB_CONN_STORAGE_KEY);
+    if (!raw) return { repo: '', branch: 'main', token: '' };
+    const parsed = JSON.parse(raw) as Partial<GitHubConnectionConfig>;
+    return {
+      repo: typeof parsed.repo === 'string' ? parsed.repo : '',
+      branch: typeof parsed.branch === 'string' && parsed.branch.trim() ? parsed.branch : 'main',
+      token: typeof parsed.token === 'string' ? parsed.token : '',
+    };
+  } catch {
+    return { repo: '', branch: 'main', token: '' };
+  }
+}
+
+export function saveGitHubConnection(conn: GitHubConnectionConfig): void {
+  try {
+    window.localStorage.setItem(
+      GITHUB_CONN_STORAGE_KEY,
+      JSON.stringify({
+        repo: conn.repo.trim(),
+        branch: conn.branch.trim() || 'main',
+        token: conn.token.trim(),
+      }),
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function clearGitHubToken(repo: string, branch: string): GitHubConnectionConfig {
+  const cleared: GitHubConnectionConfig = {
+    repo: repo.trim(),
+    branch: branch.trim() || 'main',
+    token: '',
+  };
+  try {
+    if (cleared.repo) {
+      window.localStorage.setItem(GITHUB_CONN_STORAGE_KEY, JSON.stringify(cleared));
+    } else {
+      window.localStorage.removeItem(GITHUB_CONN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage issues
+  }
+  return cleared;
+}
+
+function mapGitHubApiError(status: number, bodyText: string, repo: string): string {
+  let apiMessage = '';
+  try {
+    const parsed = JSON.parse(bodyText) as { message?: string };
+    if (parsed?.message) apiMessage = parsed.message;
+  } catch {
+    apiMessage = bodyText.slice(0, 160);
+  }
+  if (status === 401) {
+    return 'GitHub rejected the token (401 Unauthorized). Check or regenerate your Fine-Grained PAT.';
+  }
+  if (status === 403) {
+    return 'Permission denied (403). Ensure your Fine-Grained PAT grants "Actions: Read and write" on this repo.';
+  }
+  if (status === 404) {
+    return `Not found (404) for ${repo}. Verify owner/repo, branch, and that .github/workflows/manual-clip.yml exists on that branch.`;
+  }
+  if (status === 422) {
+    return `GitHub rejected workflow inputs (422): ${apiMessage || 'Verify branch and workflow inputs.'}`;
+  }
+  return `GitHub API error (${status}): ${apiMessage || 'Request failed.'}`;
+}
+
+export async function dispatchManualClipWorkflow(params: {
+  conn: GitHubConnectionConfig;
+  videoUrl: string;
+  maxClips: number;
+  minDuration: number;
+  maxDuration: number;
+  styleOverridesJson: string;
+  uploadToDrive: boolean;
+  autoUploadYouTube: boolean;
+}): Promise<void> {
+  const validationErr = validateGitHubConnection(params.conn);
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+
+  const repo = params.conn.repo.trim();
+  const branch = params.conn.branch.trim() || 'main';
+  const token = params.conn.token.trim();
+
+  const resp = await fetch(
+    `https://api.github.com/repos/${repo}/actions/workflows/manual-clip.yml/dispatches`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        ref: branch,
+        inputs: {
+          video_url: params.videoUrl,
+          max_clips: String(Math.max(1, Math.round(params.maxClips))),
+          min_duration: String(Math.max(5, Math.round(params.minDuration))),
+          max_duration: String(Math.max(5, Math.round(params.maxDuration))),
+          style_overrides_json: params.styleOverridesJson,
+          upload_to_drive: params.uploadToDrive ? 'true' : 'false',
+          auto_upload_youtube: params.autoUploadYouTube ? 'true' : 'false',
+        },
+      }),
+    },
+  );
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(mapGitHubApiError(resp.status, errText, repo));
+  }
+}
+
+export async function fetchManualWorkflowRuns(
+  conn: GitHubConnectionConfig,
+  perPage = 5,
+): Promise<ManualWorkflowRun[]> {
+  const validationErr = validateGitHubConnection(conn);
+  if (validationErr) {
+    throw new Error(validationErr);
+  }
+  const repo = conn.repo.trim();
+  const token = conn.token.trim();
+
+  const resp = await fetch(
+    `https://api.github.com/repos/${repo}/actions/workflows/manual-clip.yml/runs?per_page=${perPage}`,
+    {
+      method: 'GET',
+      cache: 'no-store',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+    },
+  );
+
+  if (!resp.ok) {
+    const errText = await resp.text();
+    throw new Error(mapGitHubApiError(resp.status, errText, repo));
+  }
+
+  const data = (await resp.json()) as { workflow_runs?: Array<Record<string, unknown>> };
+  const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+  return runs.map((run) => ({
+    id: Number(run.id ?? 0),
+    run_number: Number(run.run_number ?? 0),
+    status: String(run.status ?? 'unknown'),
+    conclusion: run.conclusion != null ? String(run.conclusion) : null,
+    html_url: String(run.html_url ?? ''),
+    created_at: String(run.created_at ?? ''),
+    updated_at: String(run.updated_at ?? ''),
+    head_branch: String(run.head_branch ?? ''),
+    display_title: String(run.display_title ?? 'Manual Single-Video Clip'),
+  }));
+}

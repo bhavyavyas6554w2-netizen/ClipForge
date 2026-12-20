@@ -21,6 +21,7 @@ from clipforge.campaigns import (
 )
 from clipforge.config import DEFAULT_CONFIG_PATH, load_config
 from clipforge.editor import edit_clip, probe_video_info
+from clipforge.manual import run_manual_clip
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
@@ -331,6 +332,72 @@ def main(argv: list[str] | None = None) -> int:
     camp_sub_parser.add_argument("--mark-ready", type=str, default=None, help="Submission ID to mark ready_to_submit")
     camp_sub_parser.add_argument("--json", action="store_true", help="Output JSON")
 
+    # Manual Single-Video Clipping Mode
+    manual_parser = subparsers.add_parser(
+        "manual",
+        help="Clip and edit a single video URL without channels, schedules, or background music",
+    )
+    manual_parser.add_argument(
+        "--url",
+        required=True,
+        type=str,
+        help="Single YouTube or supported video URL (http:// or https://)",
+    )
+    manual_parser.add_argument(
+        "--max-clips",
+        type=int,
+        default=3,
+        help="Maximum top-ranked clips to edit from the video (default: 3)",
+    )
+    manual_parser.add_argument(
+        "--min-duration",
+        type=float,
+        default=None,
+        help="Minimum clip duration in seconds (default: from config)",
+    )
+    manual_parser.add_argument(
+        "--max-duration",
+        type=float,
+        default=None,
+        help="Maximum clip duration in seconds (default: from config)",
+    )
+    manual_parser.add_argument(
+        "--config-override",
+        type=str,
+        default=None,
+        help="Optional JSON string or path to override JSON for subtitle/layout/branding settings",
+    )
+    manual_parser.add_argument(
+        "--no-music",
+        action="store_true",
+        default=True,
+        help="Strictly disable background music mixing (default: true in manual mode)",
+    )
+    manual_parser.add_argument(
+        "--skip-dedup",
+        action="store_true",
+        default=False,
+        help="Bypass clip timestamp deduplication to allow re-clipping a manual URL",
+    )
+    manual_parser.add_argument(
+        "--upload-drive",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Upload edited clips to Google Drive Cclips/ when credentials exist (saves locally otherwise)",
+    )
+    manual_parser.add_argument(
+        "--auto-upload",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Auto-publish generated clips to YouTube Shorts (default: false)",
+    )
+    manual_parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=None,
+        help="Local output directory for manual edited clips (default: temp/manual)",
+    )
+
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     cfg = load_config(args.config)
@@ -467,6 +534,7 @@ def main(argv: list[str] | None = None) -> int:
             chunk_path=args.chunk_path,
             moments_cfg=moments_cfg,
             freellm_cfg=cfg.freellm,
+            ai_cfg=cfg.ai,
             channel_name=ch_name,
             channel_id=ch_id,
             video_id=args.video_id,
@@ -709,6 +777,7 @@ def main(argv: list[str] | None = None) -> int:
                 transcript=transcript,
                 campaign=linked_campaign,
                 freellm_cfg=cfg.freellm,
+                ai_cfg=cfg.ai,
                 min_compliance_score=cfg.campaigns.min_compliance_score,
                 target_platforms=target_platforms,
             )
@@ -925,6 +994,31 @@ def main(argv: list[str] | None = None) -> int:
                     f"clip={rec['clip_id']} | published={rec['published_url']} | "
                     f"submit_at={rec['submission_page_url']}"
                 )
+        return 0
+
+    if args.command == "manual":
+        try:
+            report = run_manual_clip(
+                cfg=cfg,
+                url=args.url,
+                max_clips=args.max_clips,
+                min_duration=args.min_duration,
+                max_duration=args.max_duration,
+                config_override=args.config_override,
+                no_music=bool(args.no_music),
+                skip_dedup=bool(args.skip_dedup),
+                upload_drive=bool(args.upload_drive),
+                auto_upload=bool(args.auto_upload),
+                output_dir=args.output_dir,
+            )
+        except (ValueError, json.JSONDecodeError, FileNotFoundError) as exc:
+            print(f"Manual clip error: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        if report.auto_upload and report.youtube_uploads and any(
+            not u.get("success") for u in report.youtube_uploads
+        ):
+            return 1
         return 0
 
     return 1
