@@ -98,6 +98,18 @@ DEFAULT_FORMAT_SPEC = (
 )
 
 
+DEFAULT_PLAYER_CLIENTS: tuple[str, ...] = (
+    "tv_downgraded",
+    "tv_samsung",
+    "web_embedded",
+    "android_vr",
+    "mweb",
+    "web_safari",
+    "web",
+)
+SUPPORTED_PO_TOKEN_MODES = ("auto", "server", "script", "off")
+
+
 @dataclass(frozen=True)
 class DownloadConfig:
     """Configuration for video downloading and 1-hour chunking."""
@@ -106,7 +118,12 @@ class DownloadConfig:
     chunks_dir: Path
     format_spec: str = DEFAULT_FORMAT_SPEC
     format_sort: tuple[str, ...] = ("lang", "vcodec:h264", "ext:mp4:m4a", "acodec:aac")
-    js_runtimes: tuple[str, ...] = ("node",)
+    js_runtimes: tuple[str, ...] = ("deno", "node")
+    use_po_token: bool = True
+    po_token_mode: str = "auto"
+    po_token_server_url: str = "http://127.0.0.1:4416"
+    player_clients: tuple[str, ...] = DEFAULT_PLAYER_CLIENTS
+    cookies_fallback: bool = True
     merge_output_format: str = "mp4"
     cookies_file: Path | None = None
     chunk_duration_seconds: int = 3600
@@ -535,6 +552,32 @@ def load_config(
     raw_cookies = env_cookies or str(dl_raw.get("cookies_file", "")).strip()
     cookies_path = _resolve_path(raw_cookies, base_dir) if raw_cookies else None
 
+    raw_js_runtimes = dl_raw.get("js_runtimes", ["deno", "node"])
+    js_runtimes = tuple(str(r).strip() for r in raw_js_runtimes if str(r).strip()) or ("deno", "node")
+
+    raw_pot_mode = str(dl_raw.get("po_token_mode", "auto")).strip().lower()
+    po_token_mode = raw_pot_mode if raw_pot_mode in SUPPORTED_PO_TOKEN_MODES else "auto"
+
+    raw_pot_url = (
+        os.getenv("YT_POT_SERVER_URL", "").strip()
+        or str(dl_raw.get("po_token_server_url", "http://127.0.0.1:4416")).strip()
+        or "http://127.0.0.1:4416"
+    )
+    raw_clients = dl_raw.get("player_clients", DEFAULT_PLAYER_CLIENTS)
+    player_clients = (
+        tuple(str(c).strip() for c in raw_clients if str(c).strip())
+        if isinstance(raw_clients, (list, tuple))
+        else DEFAULT_PLAYER_CLIENTS
+    ) or DEFAULT_PLAYER_CLIENTS
+
+    env_use_pot = os.getenv("YT_USE_PO_TOKEN", "").strip().lower()
+    if env_use_pot in {"0", "false", "no", "off"}:
+        use_po_token = False
+    elif env_use_pot in {"1", "true", "yes", "on"}:
+        use_po_token = True
+    else:
+        use_po_token = bool(dl_raw.get("use_po_token", True))
+
     download = DownloadConfig(
         output_dir=_resolve_path(dl_raw.get("output_dir", "temp/downloads"), base_dir),
         chunks_dir=_resolve_path(dl_raw.get("chunks_dir", "temp/chunks"), base_dir),
@@ -542,7 +585,12 @@ def load_config(
         format_sort=tuple(
             dl_raw.get("format_sort", ["lang", "vcodec:h264", "ext:mp4:m4a", "acodec:aac"])
         ),
-        js_runtimes=tuple(dl_raw.get("js_runtimes", ["node"])),
+        js_runtimes=js_runtimes,
+        use_po_token=use_po_token,
+        po_token_mode=po_token_mode,
+        po_token_server_url=raw_pot_url,
+        player_clients=player_clients,
+        cookies_fallback=bool(dl_raw.get("cookies_fallback", True)),
         merge_output_format=str(dl_raw.get("merge_output_format", "mp4")),
         cookies_file=cookies_path,
         chunk_duration_seconds=int(dl_raw.get("chunk_duration_seconds", 3600)),

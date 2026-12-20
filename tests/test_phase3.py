@@ -138,7 +138,8 @@ def test_quick_fixes_downloader_and_moment_extractor(tmp_path: Path) -> None:
     with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDL):
         download_video("https://www.youtube.com/watch?v=vid1", dl_cfg, channel_id="UC1")
 
-    assert captured_opts.get("js_runtimes") == {"node": {}}
+    assert "deno" in captured_opts.get("js_runtimes", {})
+    assert "node" in captured_opts.get("js_runtimes", {})
     assert "vcodec:h264" in captured_opts.get("format_sort", [])
     assert "lang" in captured_opts.get("format_sort", [])
     assert "avc1" in captured_opts.get("format", "")

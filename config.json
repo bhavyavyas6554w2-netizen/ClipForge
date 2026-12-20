@@ -63,7 +63,20 @@
     "chunks_dir": "temp/chunks",
     "format_spec": "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en][format_note*=original][ext=m4a]/bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en][ext=m4a]/bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=en]/bestvideo[ext=mp4]+bestaudio[language^=en][ext=m4a]/bestvideo[ext=mp4]+bestaudio[language^=en]/bestvideo+bestaudio[language^=en]/best[language^=en][ext=mp4]/best[language^=en]/bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=?en][ext=m4a]/bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[language^=?en]/bestvideo[ext=mp4]+bestaudio[language^=?en][ext=m4a]/bestvideo[ext=mp4]+bestaudio[language^=?en]/bestvideo+bestaudio[language^=?en]/best[language^=?en][ext=mp4]/best[language^=?en]",
     "format_sort": ["lang", "vcodec:h264", "ext:mp4:m4a", "acodec:aac"],
-    "js_runtimes": ["node"],
+    "js_runtimes": ["deno", "node"],
+    "use_po_token": true,
+    "po_token_mode": "auto",
+    "po_token_server_url": "http://127.0.0.1:4416",
+    "player_clients": [
+      "tv_downgraded",
+      "tv_samsung",
+      "web_embedded",
+      "android_vr",
+      "mweb",
+      "web_safari",
+      "web"
+    ],
+    "cookies_fallback": true,
     "merge_output_format": "mp4",
     "cookies_file": "cookies.txt",
     "chunk_duration_seconds": 3600

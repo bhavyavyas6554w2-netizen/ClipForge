@@ -1,4 +1,4 @@
-import type { ClipForgeConfig } from '../../types/config';
+import type { ClipForgeConfig, PoTokenMode } from '../../types/config';
 import {
   FieldLabel,
   PanelHeader,
@@ -245,68 +245,139 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
       {/* Card 2: yt-dlp Downloader & 1-Hour Chunker */}
       <StudioCard
         title="yt-dlp Downloader & 1-Hour Chunker"
-        description="Controls download paths, H.264/MP4 stream sorting, cookies.txt, and FFmpeg chunk duration."
+        description="Cookie-less PO Token first strategy (bgutil + Deno), multi-client cascade, optional cookies.txt fallback, and FFmpeg chunk duration."
       >
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <FieldLabel htmlFor="dl-output-dir">Downloads Dir</FieldLabel>
-            <input
-              id="dl-output-dir"
-              type="text"
-              value={download.output_dir}
-              onChange={(e) => updateDownload({ output_dir: e.target.value })}
-              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            />
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <FieldLabel htmlFor="dl-output-dir">Downloads Dir</FieldLabel>
+              <input
+                id="dl-output-dir"
+                type="text"
+                value={download.output_dir}
+                onChange={(e) => updateDownload({ output_dir: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="dl-chunks-dir">Chunks Dir</FieldLabel>
+              <input
+                id="dl-chunks-dir"
+                type="text"
+                value={download.chunks_dir}
+                onChange={(e) => updateDownload({ chunks_dir: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="dl-cookies-file" hint="Optional non-mutating fallback only">
+                Cookies File Path
+              </FieldLabel>
+              <input
+                id="dl-cookies-file"
+                type="text"
+                value={download.cookies_file}
+                onChange={(e) => updateDownload({ cookies_file: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="dl-chunk-secs" hint="3600 = 1 hour">
+                Chunk Duration (seconds)
+              </FieldLabel>
+              <input
+                id="dl-chunk-secs"
+                type="number"
+                min={60}
+                max={14400}
+                step={60}
+                value={download.chunk_duration_seconds}
+                onChange={(e) => updateDownload({ chunk_duration_seconds: Number(e.target.value) })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="dl-pot-mode">PO Token Mode</FieldLabel>
+              <select
+                id="dl-pot-mode"
+                value={download.po_token_mode}
+                onChange={(e) => updateDownload({ po_token_mode: e.target.value as PoTokenMode })}
+                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              >
+                <option value="auto">auto (local HTTP server + Deno script fallback)</option>
+                <option value="server">server (HTTP provider only)</option>
+                <option value="script">script (Deno/Node per-call script)</option>
+                <option value="off">off (disable PO token provider)</option>
+              </select>
+            </div>
+            <div>
+              <FieldLabel htmlFor="dl-pot-url">PO Token Server URL</FieldLabel>
+              <input
+                id="dl-pot-url"
+                type="text"
+                value={download.po_token_server_url}
+                onChange={(e) => updateDownload({ po_token_server_url: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <FieldLabel
+                htmlFor="dl-player-clients"
+                hint="Comma-separated YouTube client cascade (cookie-less first)"
+              >
+                YouTube Player Clients
+              </FieldLabel>
+              <input
+                id="dl-player-clients"
+                type="text"
+                value={download.player_clients.join(', ')}
+                onChange={(e) =>
+                  updateDownload({
+                    player_clients: e.target.value
+                      .split(',')
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  })
+                }
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <FieldLabel
+                htmlFor="dl-format-spec"
+                hint="Prioritizes English & AI-dubbed tracks when Scanner English-Only is enabled"
+              >
+                yt-dlp Format Spec
+              </FieldLabel>
+              <input
+                id="dl-format-spec"
+                type="text"
+                value={download.format_spec}
+                onChange={(e) => updateDownload({ format_spec: e.target.value })}
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
+            </div>
           </div>
-          <div>
-            <FieldLabel htmlFor="dl-chunks-dir">Chunks Dir</FieldLabel>
-            <input
-              id="dl-chunks-dir"
-              type="text"
-              value={download.chunks_dir}
-              onChange={(e) => updateDownload({ chunks_dir: e.target.value })}
-              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            />
-          </div>
-          <div>
-            <FieldLabel htmlFor="dl-cookies-file">Cookies File Path</FieldLabel>
-            <input
-              id="dl-cookies-file"
-              type="text"
-              value={download.cookies_file}
-              onChange={(e) => updateDownload({ cookies_file: e.target.value })}
-              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            />
-          </div>
-          <div>
-            <FieldLabel htmlFor="dl-chunk-secs" hint="3600 = 1 hour">
-              Chunk Duration (seconds)
-            </FieldLabel>
-            <input
-              id="dl-chunk-secs"
-              type="number"
-              min={60}
-              max={14400}
-              step={60}
-              value={download.chunk_duration_seconds}
-              onChange={(e) => updateDownload({ chunk_duration_seconds: Number(e.target.value) })}
-              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            />
-          </div>
-          <div className="sm:col-span-2">
-            <FieldLabel
-              htmlFor="dl-format-spec"
-              hint="Prioritizes English & AI-dubbed tracks when Scanner English-Only is enabled"
-            >
-              yt-dlp Format Spec
-            </FieldLabel>
-            <input
-              id="dl-format-spec"
-              type="text"
-              value={download.format_spec}
-              onChange={(e) => updateDownload({ format_spec: e.target.value })}
-              className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            />
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="cf-recessed-surface rounded-2xl px-4 py-3">
+              <ToggleSwitch
+                id="dl-use-po-token"
+                checked={download.use_po_token}
+                onChange={(use_po_token) => updateDownload({ use_po_token })}
+                label="PO Token First (bgutil)"
+                description="Mint headless YouTube PO tokens via Deno before trying cookies."
+              />
+            </div>
+            <div className="cf-recessed-surface rounded-2xl px-4 py-3">
+              <ToggleSwitch
+                id="dl-cookies-fallback"
+                checked={download.cookies_fallback}
+                onChange={(cookies_fallback) => updateDownload({ cookies_fallback })}
+                label="Optional Cookies Fallback"
+                description="Try a non-mutating copy of cookies.txt only if cookie-less clients fail."
+              />
+            </div>
           </div>
         </div>
       </StudioCard>

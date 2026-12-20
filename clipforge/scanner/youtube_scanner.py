@@ -11,9 +11,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
-import yt_dlp
 
-from clipforge.config import ChannelConfig, ScannerConfig
+from clipforge.config import ChannelConfig, DownloadConfig, ScannerConfig
+from clipforge.scanner.downloader import extract_youtube_metadata_resilient
 
 logger = logging.getLogger(__name__)
 
@@ -241,60 +241,34 @@ def fetch_channel_rss(
     return parse_rss_xml(response.text, max_entries=max_entries)
 
 
-class _YdlSilentLogger:
-    """Suppress yt-dlp direct stdout/stderr noise during metadata probing."""
-
-    def debug(self, msg: str) -> None:
-        return None
-
-    def warning(self, msg: str) -> None:
-        return None
-
-    def error(self, msg: str) -> None:
-        return None
-
-
 def _extract_ytdlp_metadata(
     url: str,
     cookies_file: Path | None = None,
+    download_config: DownloadConfig | None = None,
 ) -> dict[str, Any]:
-    """Extract video metadata without downloading via yt-dlp."""
-    ydl_opts: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extract_flat": False,
-        "noplaylist": True,
-        "logger": _YdlSilentLogger(),
-    }
-    if cookies_file is not None and cookies_file.is_file():
-        ydl_opts["cookiefile"] = str(cookies_file)
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        return ydl.sanitize_info(info) if info else {}
+    """Extract video metadata without downloading via resilient PO-token / multi-client yt-dlp."""
+    return extract_youtube_metadata_resilient(
+        url=url,
+        download_config=download_config,
+        cookies_file=cookies_file,
+        extract_flat=False,
+    )
 
 
 def _extract_ytdlp_flat_entries(
     url: str,
     max_entries: int = 15,
     cookies_file: Path | None = None,
+    download_config: DownloadConfig | None = None,
 ) -> list[dict[str, Any]]:
     """List recent channel/VOD entries via yt-dlp without downloading."""
-    ydl_opts: dict[str, Any] = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extract_flat": "in_playlist",
-        "playlistend": max(1, int(max_entries)),
-        "logger": _YdlSilentLogger(),
-    }
-    if cookies_file is not None and cookies_file.is_file():
-        ydl_opts["cookiefile"] = str(cookies_file)
-
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=False)
-        sanitized = ydl.sanitize_info(info) if info else {}
+    sanitized = extract_youtube_metadata_resilient(
+        url=url,
+        download_config=download_config,
+        cookies_file=cookies_file,
+        extract_flat="in_playlist",
+        playlistend=max_entries,
+    )
     entries = sanitized.get("entries") if isinstance(sanitized, dict) else None
     if not isinstance(entries, list):
         return [sanitized] if isinstance(sanitized, dict) and sanitized.get("id") else []
@@ -449,11 +423,21 @@ def _scan_ytdlp_channel_source(
     cookies_file: Path | None,
     current_time: datetime,
     cutoff: datetime,
+    download_config: DownloadConfig | None = None,
 ) -> list[ScannedVideo]:
-    flat_entries = _extract_ytdlp_flat_entries(
-        source_url,
-        max_entries=scanner_config.max_rss_entries,
-        cookies_file=cookies_file,
+    flat_entries = (
+        _extract_ytdlp_flat_entries(
+            source_url,
+            max_entries=scanner_config.max_rss_entries,
+            cookies_file=cookies_file,
+            download_config=download_config,
+        )
+        if download_config is not None
+        else _extract_ytdlp_flat_entries(
+            source_url,
+            max_entries=scanner_config.max_rss_entries,
+            cookies_file=cookies_file,
+        )
     )
     prefilter_cutoff = cutoff - timedelta(hours=48)
     results: list[ScannedVideo] = []
@@ -474,7 +458,15 @@ def _scan_ytdlp_channel_source(
             fallback_pub = current_time
 
         try:
-            info = _extract_ytdlp_metadata(entry_url, cookies_file=cookies_file)
+            info = (
+                _extract_ytdlp_metadata(
+                    entry_url,
+                    cookies_file=cookies_file,
+                    download_config=download_config,
+                )
+                if download_config is not None
+                else _extract_ytdlp_metadata(entry_url, cookies_file=cookies_file)
+            )
         except Exception as exc:
             logger.warning(
                 "Skipping video %s (%s) on '%s' due to metadata error: %s",
@@ -511,6 +503,7 @@ def _scan_kick_channel(
     cookies_file: Path | None,
     current_time: datetime,
     cutoff: datetime,
+    download_config: DownloadConfig | None = None,
 ) -> list[ScannedVideo]:
     slug = _resolve_kick_slug(channel)
     api_url = f"https://kick.com/api/v2/channels/{slug}/videos"
@@ -607,6 +600,7 @@ def _scan_kick_channel(
         cookies_file=cookies_file,
         current_time=current_time,
         cutoff=cutoff,
+        download_config=download_config,
     )
 
 
@@ -615,6 +609,7 @@ def scan_channel(
     scanner_config: ScannerConfig,
     cookies_file: Path | None = None,
     now: datetime | None = None,
+    download_config: DownloadConfig | None = None,
 ) -> list[ScannedVideo]:
     """Scan a single channel (YouTube RSS, Kick, Twitch, or custom yt-dlp URL) within lookback."""
     current_time = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -630,6 +625,7 @@ def scan_channel(
             cookies_file=cookies_file,
             current_time=current_time,
             cutoff=cutoff,
+            download_config=download_config,
         )
         logger.info(
             "Channel '%s' (kick): found %d eligible video(s) in last %dh.",
@@ -647,6 +643,7 @@ def scan_channel(
             cookies_file=cookies_file,
             current_time=current_time,
             cutoff=cutoff,
+            download_config=download_config,
         )
         logger.info(
             "Channel '%s' (%s): found %d eligible video(s) in last %dh.",
@@ -677,7 +674,15 @@ def scan_channel(
     results: list[ScannedVideo] = []
     for entry in candidates:
         try:
-            info = _extract_ytdlp_metadata(entry.url, cookies_file=cookies_file)
+            info = (
+                _extract_ytdlp_metadata(
+                    entry.url,
+                    cookies_file=cookies_file,
+                    download_config=download_config,
+                )
+                if download_config is not None
+                else _extract_ytdlp_metadata(entry.url, cookies_file=cookies_file)
+            )
         except Exception as exc:
             logger.warning(
                 "Skipping video %s (%s) on '%s' due to metadata error: %s",
@@ -719,6 +724,7 @@ def scan_channels_sequentially(
     scanner_config: ScannerConfig,
     cookies_file: Path | None = None,
     now: datetime | None = None,
+    download_config: DownloadConfig | None = None,
 ) -> list[ScannedVideo]:
     """Scan enabled channels one at a time in sequence."""
     all_videos: list[ScannedVideo] = []
@@ -732,6 +738,7 @@ def scan_channels_sequentially(
                 scanner_config=scanner_config,
                 cookies_file=cookies_file,
                 now=now,
+                download_config=download_config,
             )
             all_videos.extend(channel_videos)
         except Exception as exc:

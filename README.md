@@ -24,7 +24,7 @@ ClipForge (`v1.0.0`) ships as three cohesive layers in a single template reposit
 
 ### 1. Automated Clipping, Editing & Scheduling Engine (`clipforge/`)
 - **Multi-Source Channel Scanner (`clipforge/scanner/youtube_scanner.py`):** Sequentially polls YouTube Atom RSS feeds (`feeds/videos.xml`) and verifies metadata via `yt-dlp` for new uploads and ended livestreams (`was_live`) within the last 24 hours (with English-only & AI-dubbed track filtering), plus Kick, Twitch, and custom `yt-dlp` channel URLs.
-- **Resilient Downloader & 1-Hour Chunker (`clipforge/scanner/downloader.py`, `chunker.py`):** Downloads H.264/MP4 streams with English/original audio prioritization via `yt-dlp` (Node.js runtime & optional Netscape `cookies.txt`) and splits VODs over 1 hour using `ffprobe` + lossless FFmpeg `-f segment -segment_time 3600`.
+- **Resilient Downloader & 1-Hour Chunker (`clipforge/scanner/downloader.py`, `pot_provider.py`, `chunker.py`):** Uses a **cookie-less / PO Token first** strategy (`bgutil-ytdlp-pot-provider` + `yt-dlp-ejs` + `deno`) with a multi-client fallback cascade (`tv_downgraded`, `tv_samsung`, `web_embedded`, `android_vr`, `mweb`, `web_safari`, `web`), optional non-mutating `cookies.txt` fallback on cookie-compatible clients only, H.264/MP4 + English/original audio prioritization, and lossless FFmpeg `-f segment -segment_time 3600` splitting.
 - **Hybrid AI Moment Extractor & Deduplicator (`clipforge/scanner/moment_extractor.py`, `dedup.py`):** Combines FFmpeg 16 kHz WAV audio extraction, `librosa` RMS + onset-strength energy peaks, `faster-whisper` word-level transcripts, per-video timestamp overlap deduplication (`temp/clip_history.json` + Drive/local stages), and OpenAI-compatible FreeLLMAPI scoring (with an automatic offline heuristic fallback).
 - **Cross-Channel Top-6 Selector (`clipforge/scanner/selector.py`):** Ranks raw candidate clips across all monitored channels in `Aclips/` and picks the Top 6 overall each day.
 - **9:16 Auto-Editor (`clipforge/editor/`):**
@@ -153,7 +153,9 @@ cp .env.example .env
 
 | Variable | Default / Example | Purpose |
 |---|---|---|
-| `YT_COOKIES_FILE` | `cookies.txt` | Optional Netscape-format cookies file for `yt-dlp` (age-restricted or rate-limited videos) |
+| `YT_COOKIES_FILE` | `cookies.txt` | Optional Netscape-format cookies fallback for `yt-dlp` (cookie-less PO-token clients run first; file is never mutated) |
+| `YT_USE_PO_TOKEN` | `true` | Optional env override for `download.use_po_token` (`true` / `false`) |
+| `YT_POT_SERVER_URL` | `http://127.0.0.1:4416` | Optional external `bgutil-ytdlp-pot-provider` HTTP server URL override |
 | `FREELLM_API_KEY` | — | API key for OpenAI-compatible FreeLLMAPI moment scoring (heuristic fallback used if unset) |
 | `FREELLM_BASE_URL` | — | Base URL for OpenAI-compatible FreeLLMAPI endpoint |
 | `FREELLM_MODEL` | — | Model override for FreeLLMAPI (defaults to `moments.freellm_model` in `config.json`) |
@@ -175,6 +177,18 @@ cp .env.example .env
 | `GMAIL_APP_PASSWORD` | — | Gmail App Password for SMTP (`smtp.gmail.com:465`) |
 | `GMAIL_ALERT_TO` | — | Recipient address for backlog alerts (defaults to `GMAIL_ALERT_EMAIL` if blank) |
 | `CAMPAIGN_DISCOVERY_API_KEY` | — | Optional API key for Whop/Vyro/Apify campaign discovery JSON feeds |
+
+### 2b. YouTube PO-Token Download Pipeline & Optional Cookies
+
+To avoid datacenter IP bot checks (`Sign in to confirm you're not a bot`) and cookie invalidation on GitHub Actions runners, ClipForge runs a **cookie-less / PO-Token first** pipeline configured under `download` in `config.json`:
+
+- **Headless PO Tokens & EJS (`use_po_token: true`, `po_token_mode: "auto"`):** `requirements.txt` installs `yt-dlp[default]`, `deno`, and `bgutil-ytdlp-pot-provider`. At runtime, `clipforge/scanner/pot_provider.py` connects to an external `bgutil` server if running (`po_token_server_url`) or automatically bootstraps and runs a local `bgutil` HTTP/Deno script provider with zero workflow YAML changes.
+- **Multi-Client Cascade (`player_clients`):** Cookie-less clients (`tv_downgraded`, `tv_samsung`, `web_embedded`, `android_vr`, `mweb`, `web_safari`, `web`) are attempted first. Only if all cookie-less attempts fail and `cookies_fallback: true` with a non-empty `cookies.txt` does ClipForge fall back to a **temporary, non-mutating copy** of `cookies.txt` across cookie-compatible clients (automatically skipping cookie-incompatible clients like `android_vr`). Missing or expired cookies never crash the run and produce a diagnostic distinguishing bot-checks from expired cookies.
+- **Exporting Non-Rotating Optional Cookies (if ever needed for age-restricted videos):**
+  1. Open a fresh **Incognito / Private** browser window and sign in to your YouTube account.
+  2. In that **same single tab**, navigate directly to `https://www.youtube.com/robots.txt`.
+  3. Export cookies in Netscape format (e.g., via *Get cookies.txt LOCALLY*) to `cookies.txt` (or paste into the `YT_COOKIES_TXT` GitHub Secret).
+  4. **Immediately close the Incognito window** without opening other YouTube tabs so YouTube does not rotate and invalidate the exported session cookies.
 
 ### 3. CLI Reference (`clipforge`)
 
@@ -269,7 +283,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | **Google Drive & YouTube** | `GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON` | Full JSON contents of `credentials.json` and `token.json` |
 | **YouTube Overrides (Optional)** | `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON` | Separate YouTube OAuth secrets/tokens if distinct from Drive |
 | **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID`, `DRIVE_MUSIC_FOLDER_ID` | Pin pre-created stage & music folders in Drive |
-| **Moment Scoring & Cookies** | `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`, `YT_COOKIES_TXT` | OpenAI-compatible scoring credentials and optional `cookies.txt` |
+| **Moment Scoring & Cookies** | `FREELLM_API_KEY`, `FREELLM_BASE_URL`, `FREELLM_MODEL`, `YT_COOKIES_TXT` | OpenAI-compatible scoring credentials and optional non-mutating `cookies.txt` fallback (PO-token clients run first) |
 | **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |
 | **External VPS Offload** | `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR` | SSH connection details when `CLIPFORGE_USE_VPS == 'true'` |

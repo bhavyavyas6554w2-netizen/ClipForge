@@ -349,12 +349,14 @@ def main(argv: list[str] | None = None) -> int:
                 channel=ch,
                 scanner_config=scanner_cfg,
                 cookies_file=cfg.download.cookies_file,
+                download_config=cfg.download,
             )
         else:
             videos = scan_channels_sequentially(
                 channels=cfg.channels,
                 scanner_config=scanner_cfg,
                 cookies_file=cfg.download.cookies_file,
+                download_config=cfg.download,
             )
 
         if args.command == "scan":

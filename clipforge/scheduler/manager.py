@@ -1107,6 +1107,7 @@ def run_edit_window(
         channels=cfg.channels,
         scanner_config=cfg.scanner,
         cookies_file=cfg.download.cookies_file,
+        download_config=cfg.download,
     )
     video_campaign_map: dict[str, CampaignBrief] = {}
     if cfg.campaigns.enabled:
@@ -1151,6 +1152,7 @@ def run_edit_window(
                         channel=src_channel,
                         scanner_config=camp_scanner_cfg,
                         cookies_file=cfg.download.cookies_file,
+                        download_config=cfg.download,
                     )
                 except Exception as exc:
                     logger.warning(

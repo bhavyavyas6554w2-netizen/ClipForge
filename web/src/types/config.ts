@@ -190,12 +190,19 @@ export interface ScannerConfig {
   allow_unknown_language: boolean;
 }
 
+export type PoTokenMode = 'auto' | 'server' | 'script' | 'off';
+
 export interface DownloadConfig {
   output_dir: string;
   chunks_dir: string;
   format_spec: string;
   format_sort: string[];
   js_runtimes: string[];
+  use_po_token: boolean;
+  po_token_mode: PoTokenMode;
+  po_token_server_url: string;
+  player_clients: string[];
+  cookies_fallback: boolean;
   merge_output_format: string;
   cookies_file: string;
   chunk_duration_seconds: number;

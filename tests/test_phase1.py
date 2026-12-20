@@ -12,10 +12,18 @@ from unittest.mock import MagicMock, patch
 import pytest
 import yt_dlp
 
-from clipforge.config import ChannelConfig, DownloadConfig, ScannerConfig, load_config
+from clipforge.config import ChannelConfig, DEFAULT_PLAYER_CLIENTS, DownloadConfig, ScannerConfig, load_config
 from clipforge.scanner.chunker import get_video_duration, split_into_chunks
-from clipforge.scanner.downloader import build_format_selector, download_video
+from clipforge.scanner.downloader import (
+    YouTubeDownloadError,
+    build_format_selector,
+    download_video,
+    filter_cookie_compatible_clients,
+    normalize_player_clients,
+)
+from clipforge.scanner.pot_provider import PoTokenRuntimeManager, resolve_js_runtimes
 from clipforge.scanner.youtube_scanner import (
+    _extract_ytdlp_metadata,
     build_rss_url,
     parse_rss_xml,
     scan_channel,
@@ -74,10 +82,19 @@ def test_load_config_and_env_override(tmp_path: Path, monkeypatch: pytest.Monkey
     assert cfg.scanner.english_only is True
     assert cfg.scanner.allow_unknown_language is True
     assert cfg.download.cookies_file == (tmp_path / "my_cookies.txt").resolve()
+    assert cfg.download.use_po_token is True
+    assert cfg.download.po_token_mode == "auto"
+    assert cfg.download.po_token_server_url == "http://127.0.0.1:4416"
+    assert cfg.download.cookies_fallback is True
+    assert cfg.download.player_clients == DEFAULT_PLAYER_CLIENTS
+    assert cfg.download.js_runtimes == ("deno", "node")
 
     repo_cfg = load_config(Path("config.json"))
     assert repo_cfg.scanner.english_only is True
     assert repo_cfg.scanner.allow_unknown_language is True
+    assert repo_cfg.download.use_po_token is True
+    assert repo_cfg.download.cookies_fallback is True
+    assert "deno" in repo_cfg.download.js_runtimes
 
     cfg_file_false = tmp_path / "config_false.json"
     cfg_file_false.write_text(
@@ -90,6 +107,13 @@ def test_load_config_and_env_override(tmp_path: Path, monkeypatch: pytest.Monkey
                     "english_only": False,
                     "allow_unknown_language": False,
                 },
+                "download": {
+                    "use_po_token": False,
+                    "po_token_mode": "script",
+                    "po_token_server_url": "http://127.0.0.1:5555",
+                    "player_clients": ["android_vr", "mweb"],
+                    "cookies_fallback": False,
+                },
             }
         ),
         encoding="utf-8",
@@ -97,6 +121,11 @@ def test_load_config_and_env_override(tmp_path: Path, monkeypatch: pytest.Monkey
     cfg_false = load_config(config_path=cfg_file_false, env_path=env_file)
     assert cfg_false.scanner.english_only is False
     assert cfg_false.scanner.allow_unknown_language is False
+    assert cfg_false.download.use_po_token is False
+    assert cfg_false.download.po_token_mode == "script"
+    assert cfg_false.download.po_token_server_url == "http://127.0.0.1:5555"
+    assert cfg_false.download.player_clients == ("android_vr", "mweb")
+    assert cfg_false.download.cookies_fallback is False
 
 
 def test_parse_rss_xml_and_build_url() -> None:
@@ -186,12 +215,14 @@ def test_scan_channels_sequentially_skips_disabled_and_recovers() -> None:
 
 def test_download_video_cookie_handling(tmp_path: Path) -> None:
     cookies = tmp_path / "cookies.txt"
-    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    original_cookie_content = "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tkeep_me\n"
+    cookies.write_text(original_cookie_content, encoding="utf-8")
 
     dl_cfg = DownloadConfig(
         output_dir=tmp_path / "downloads",
         chunks_dir=tmp_path / "chunks",
         cookies_file=cookies,
+        player_clients=("android_vr", "mweb", "web"),
     )
 
     out_dir = dl_cfg.output_dir / "UC1"
@@ -199,13 +230,13 @@ def test_download_video_cookie_handling(tmp_path: Path) -> None:
     existing_mp4 = out_dir / "abc123.mp4"
     existing_mp4.write_bytes(b"fake-mp4-bytes")
 
-    captured_opts: dict = {}
+    attempts: list[dict] = []
 
-    class FakeYDL:
+    class FakeYDLSuccessFirst:
         def __init__(self, opts: dict) -> None:
-            captured_opts.update(opts)
+            attempts.append(opts)
 
-        def __enter__(self) -> FakeYDL:
+        def __enter__(self) -> FakeYDLSuccessFirst:
             return self
 
         def __exit__(self, *args: object) -> None:
@@ -214,22 +245,318 @@ def test_download_video_cookie_handling(tmp_path: Path) -> None:
         def extract_info(self, url: str, download: bool = False) -> dict:
             return {"id": "abc123", "ext": "mp4"}
 
-    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDL):
+    # 1. Cookie-less attempt runs FIRST even when cookies.txt exists
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLSuccessFirst):
         result_path = download_video("https://www.youtube.com/watch?v=abc123", dl_cfg, channel_id="UC1")
 
     assert result_path == existing_mp4
-    assert captured_opts.get("cookiefile") == str(cookies)
+    assert len(attempts) == 1
+    assert "cookiefile" not in attempts[0]
+    assert attempts[0]["extractor_args"]["youtube"]["player_client"] == ["android_vr"]
 
-    # Non-existent cookies file should NOT be passed as cookiefile
-    captured_opts.clear()
+    # 2. When cookie-less clients fail, fall back to cookie-compatible clients with a NON-MUTATING copy
+    attempts.clear()
+
+    class FakeYDLFallbackToCookies:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+            attempts.append(opts)
+
+        def __enter__(self) -> FakeYDLFallbackToCookies:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            # Simulate yt-dlp overwriting cookiefile on exit
+            cf = self.opts.get("cookiefile")
+            if cf:
+                Path(cf).write_text("# overwritten by yt-dlp\n", encoding="utf-8")
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            if "cookiefile" not in self.opts:
+                raise yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot")
+            return {"id": "abc123", "ext": "mp4"}
+
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLFallbackToCookies):
+        result_path = download_video("https://www.youtube.com/watch?v=abc123", dl_cfg, channel_id="UC1")
+
+    assert result_path == existing_mp4
+    # 3 cookie-less attempts (android_vr, mweb, web) -> then 1st cookie-compatible client (mweb, skipping android_vr)
+    assert len(attempts) == 4
+    assert [a["extractor_args"]["youtube"]["player_client"][0] for a in attempts[:3]] == [
+        "android_vr",
+        "mweb",
+        "web",
+    ]
+    assert all("cookiefile" not in a for a in attempts[:3])
+    assert attempts[3]["extractor_args"]["youtube"]["player_client"] == ["mweb"]
+    assert "cookiefile" in attempts[3]
+    assert attempts[3]["cookiefile"] != str(cookies)
+    assert cookies.read_text(encoding="utf-8") == original_cookie_content
+
+    # 3. Missing or empty cookies.txt never crashes and fails cleanly without cookiefile
+    attempts.clear()
     dl_cfg_missing_cookie = DownloadConfig(
         output_dir=tmp_path / "downloads",
         chunks_dir=tmp_path / "chunks",
         cookies_file=tmp_path / "missing_cookies.txt",
+        player_clients=("android_vr",),
     )
-    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDL):
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLSuccessFirst):
         download_video("https://www.youtube.com/watch?v=abc123", dl_cfg_missing_cookie, channel_id="UC1")
-    assert "cookiefile" not in captured_opts
+    assert "cookiefile" not in attempts[0]
+
+    empty_cookies = tmp_path / "empty_cookies.txt"
+    empty_cookies.write_text("", encoding="utf-8")
+    attempts.clear()
+    dl_cfg_empty_cookie = DownloadConfig(
+        output_dir=tmp_path / "downloads",
+        chunks_dir=tmp_path / "chunks",
+        cookies_file=empty_cookies,
+        player_clients=("android_vr",),
+    )
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLSuccessFirst):
+        download_video("https://www.youtube.com/watch?v=abc123", dl_cfg_empty_cookie, channel_id="UC1")
+    assert len(attempts) == 1
+    assert "cookiefile" not in attempts[0]
+
+
+def test_download_video_multi_client_cascade_diagnostics_and_non_youtube(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.ERROR)
+
+    # 1. Legacy tv_embedded alias expands cleanly and cookie-incompatible clients are excluded from cookie fallback
+    normalized = normalize_player_clients(["tv_embedded", "android_vr", "mweb"])
+    assert "android_vr" in normalized
+    assert "mweb" in normalized
+    assert "tv_downgraded" in normalized or "tv_embedded" in normalized
+    cookie_clients = filter_cookie_compatible_clients(["android_vr", "ios", "visionos", "mweb", "web"])
+    assert cookie_clients == ["mweb", "web"]
+
+    # 2. Bot-check failure without cookies produces clear bot-check diagnostic
+    dl_cfg_no_cookies = DownloadConfig(
+        output_dir=tmp_path / "dl",
+        chunks_dir=tmp_path / "ch",
+        cookies_file=tmp_path / "missing.txt",
+        player_clients=("tv_downgraded", "android_vr"),
+    )
+
+    class FakeYDLBotBlocked:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+
+        def __enter__(self) -> FakeYDLBotBlocked:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            raise yt_dlp.utils.DownloadError("ERROR: Sign in to confirm you're not a bot")
+
+    with (
+        patch("clipforge.scanner.downloader.prepare_pot_extractor_args", return_value={"youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]}}),
+        patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLBotBlocked),
+        pytest.raises(YouTubeDownloadError) as bot_exc,
+    ):
+        download_video("https://www.youtube.com/watch?v=bot123", dl_cfg_no_cookies)
+
+    assert "BOT CHECK" in str(bot_exc.value)
+    assert "cookies file missing" in str(bot_exc.value)
+
+    # 3. Expired/rotated cookies failure produces explicit expired-cookies diagnostic
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tbad\n", encoding="utf-8")
+    dl_cfg_expired = DownloadConfig(
+        output_dir=tmp_path / "dl",
+        chunks_dir=tmp_path / "ch",
+        cookies_file=cookies,
+        player_clients=("android_vr", "web"),
+    )
+    seen_opts: list[dict] = []
+
+    class FakeYDLExpiredCookies:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+            seen_opts.append(opts)
+
+        def __enter__(self) -> FakeYDLExpiredCookies:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            if "cookiefile" in self.opts:
+                self.opts["logger"].warning(
+                    "The provided YouTube account cookies are no longer valid. "
+                    "They have likely been rotated in the browser as a security measure."
+                )
+                raise yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot")
+            raise yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot")
+
+    with (
+        patch("clipforge.scanner.downloader.prepare_pot_extractor_args", return_value={"youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]}}),
+        patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLExpiredCookies),
+        pytest.raises(YouTubeDownloadError) as exp_exc,
+    ):
+        download_video("https://www.youtube.com/watch?v=exp123", dl_cfg_expired)
+
+    assert "EXPIRED OR INVALID COOKIES" in str(exp_exc.value)
+    assert "Incognito" in str(exp_exc.value)
+    # Verify PO token extractor args were preserved alongside player_client
+    assert seen_opts[0]["extractor_args"]["youtubepot-bgutilhttp"] == {"base_url": ["http://127.0.0.1:4416"]}
+    assert seen_opts[0]["extractor_args"]["youtube"] == {"player_client": ["android_vr"]}
+    assert seen_opts[-1]["extractor_args"]["youtube"] == {"player_client": ["web"]}
+
+    # 4. Non-YouTube URLs skip YouTube player_client/PO-token args and keep cookie-less first
+    non_yt_opts: list[dict] = []
+
+    class FakeYDLKick:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+            non_yt_opts.append(opts)
+
+        def __enter__(self) -> FakeYDLKick:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            return {"id": "kick1", "ext": "mp4"}
+
+    kick_dir = dl_cfg_expired.output_dir
+    kick_dir.mkdir(parents=True, exist_ok=True)
+    (kick_dir / "kick1.mp4").write_bytes(b"kick-mp4")
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeYDLKick):
+        kick_path = download_video("https://kick.com/creator/videos/kick1", dl_cfg_expired)
+    assert kick_path.name == "kick1.mp4"
+    assert len(non_yt_opts) == 1
+    assert "extractor_args" not in non_yt_opts[0]
+    assert "cookiefile" not in non_yt_opts[0]
+
+
+def test_pot_provider_runtime_and_scanner_metadata_fallback(tmp_path: Path) -> None:
+    # 1. resolve_js_runtimes adds venv deno automatically when legacy config only lists node < 22
+    with (
+        patch("clipforge.scanner.pot_provider.find_executable", side_effect=lambda name: f"/venv/bin/{name}" if name in {"deno", "node"} else None),
+        patch("clipforge.scanner.pot_provider._probe_js_runtime_version", return_value=(20, 18, 0)),
+    ):
+        resolved = resolve_js_runtimes(("node",))
+    assert "deno" in resolved and resolved["deno"] == {"path": "/venv/bin/deno"}
+    assert "node" in resolved
+
+    # 2. PoTokenRuntimeManager reuses reachable external HTTP server
+    mgr = PoTokenRuntimeManager()
+    ping_ok = MagicMock(status_code=200)
+    ping_ok.json.return_value = {"version": "2.0.2"}
+    with (
+        patch("clipforge.scanner.pot_provider.get_bgutil_plugin_version", return_value="2.0.2"),
+        patch("clipforge.scanner.pot_provider.requests.get", return_value=ping_ok),
+    ):
+        ext_args = mgr.prepare_extractor_args(use_po_token=True, mode="auto", server_url="http://127.0.0.1:4416")
+    assert ext_args == {"youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4416"]}}
+
+    # 3. PoTokenRuntimeManager in script mode uses existing server_home cleanly
+    fake_server = tmp_path / "bgutil" / "server"
+    (fake_server / "src").mkdir(parents=True)
+    (fake_server / "node_modules").mkdir(parents=True)
+    (fake_server / "src" / "generate_once.ts").write_text("// ok", encoding="utf-8")
+    (fake_server / "src" / "main.ts").write_text("// ok", encoding="utf-8")
+    (fake_server / "package.json").write_text('{"version":"2.0.2"}', encoding="utf-8")
+    with (
+        patch.dict("os.environ", {"YT_POT_SERVER_HOME": str(fake_server)}),
+        patch("clipforge.scanner.pot_provider.get_bgutil_plugin_version", return_value="2.0.2"),
+    ):
+        script_args = mgr.prepare_extractor_args(use_po_token=True, mode="script")
+    assert script_args == {"youtubepot-bgutilscript": {"server_home": [str(fake_server.resolve())]}}
+
+    # 4. Scanner metadata helper tries cookie-less first then falls back to non-mutating cookies copy
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape\n.youtube.com\tTRUE\t/\tTRUE\t2147483647\tSID\tok\n", encoding="utf-8")
+    meta_calls: list[dict] = []
+
+    class FakeScannerYDL:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+            meta_calls.append(opts)
+
+        def __enter__(self) -> FakeScannerYDL:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def extract_info(self, url: str, download: bool = False) -> dict:
+            if "cookiefile" not in self.opts:
+                raise yt_dlp.utils.DownloadError("Sign in to confirm you're not a bot")
+            return {"id": "scan1", "title": "Recovered With Cookies"}
+
+        def sanitize_info(self, info: dict) -> dict:
+            return info
+
+    dl_cfg = DownloadConfig(
+        output_dir=tmp_path / "dl",
+        chunks_dir=tmp_path / "ch",
+        cookies_file=cookies,
+        player_clients=("android_vr", "web"),
+    )
+    with patch("clipforge.scanner.downloader.yt_dlp.YoutubeDL", FakeScannerYDL):
+        info = _extract_ytdlp_metadata(
+            "https://www.youtube.com/watch?v=scan1",
+            cookies_file=cookies,
+            download_config=dl_cfg,
+        )
+    assert info["id"] == "scan1"
+    assert [c["extractor_args"]["youtube"]["player_client"][0] for c in meta_calls] == [
+        "android_vr",
+        "web",
+        "web",
+    ]
+    assert "cookiefile" not in meta_calls[0]
+    assert "cookiefile" not in meta_calls[1]
+    assert "cookiefile" in meta_calls[2]
+    assert meta_calls[2]["cookiefile"] != str(cookies)
+
+    # 5. Bootstrap tarball extraction + Deno install flow works cleanly with mocked network/subprocess
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for rel, content in [
+            ("bgutil-ytdlp-pot-provider-2.0.2/server/package.json", b'{"version":"2.0.2"}'),
+            ("bgutil-ytdlp-pot-provider-2.0.2/server/src/generate_once.ts", b"// gen"),
+            ("bgutil-ytdlp-pot-provider-2.0.2/server/src/main.ts", b"// main"),
+        ]:
+            ti = tarfile.TarInfo(name=rel)
+            ti.size = len(content)
+            tf.addfile(ti, io.BytesIO(content))
+    archive_resp = MagicMock(status_code=200, content=buf.getvalue())
+    archive_resp.raise_for_status.return_value = None
+
+    cache_root = tmp_path / "pot_cache"
+
+    def fake_deno_install(cmd: list[str], cwd: Path, **_kwargs: object) -> MagicMock:
+        (Path(cwd) / "node_modules").mkdir(parents=True, exist_ok=True)
+        return MagicMock(returncode=0, stdout="ok", stderr="")
+
+    with (
+        patch.dict("os.environ", {"CLIPFORGE_POT_CACHE_DIR": str(cache_root)}, clear=False),
+        patch("clipforge.scanner.pot_provider.get_bgutil_plugin_version", return_value="2.0.2"),
+        patch("clipforge.scanner.pot_provider.requests.get", return_value=archive_resp),
+        patch("clipforge.scanner.pot_provider.find_executable", side_effect=lambda n: "/venv/bin/deno" if n == "deno" else None),
+        patch("clipforge.scanner.pot_provider._probe_js_runtime_version", return_value=(2, 9, 9)),
+        patch("clipforge.scanner.pot_provider.subprocess.run", side_effect=fake_deno_install),
+    ):
+        from clipforge.scanner.pot_provider import ensure_bgutil_server_dir
+
+        bootstrapped = ensure_bgutil_server_dir(plugin_version="2.0.2", allow_bootstrap=True)
+    assert bootstrapped is not None
+    assert (bootstrapped / "src" / "generate_once.ts").is_file()
+    assert (bootstrapped / "node_modules").is_dir()
 
 
 def test_chunker_with_real_ffmpeg(tmp_path: Path) -> None:

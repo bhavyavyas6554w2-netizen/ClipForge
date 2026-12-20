@@ -18,6 +18,7 @@ import type {
   MusicSource,
   MusicTrackConfig,
   MusicVolumeMode,
+  PoTokenMode,
   SocialPlatform,
   SourcePlatform,
   SubtitleAnimation,
@@ -147,6 +148,16 @@ export function looksLikeRawSecret(value: string): boolean {
   if (cleaned.length > 64) return true;
   if (/^(sk-|ghp_|gho_|eyJ|ya29\.|AIza|Bearer\s+)/i.test(cleaned)) return true;
   return !ENV_VAR_NAME_RE.test(cleaned);
+}
+
+const PO_TOKEN_MODE_SET = new Set<PoTokenMode>(['auto', 'server', 'script', 'off']);
+
+function normalizePoTokenMode(raw: unknown): PoTokenMode {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as PoTokenMode;
+    if (PO_TOKEN_MODE_SET.has(k)) return k;
+  }
+  return 'auto';
 }
 
 export function normalizeSourcePlatform(raw: unknown): SourcePlatform {
@@ -607,6 +618,17 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       js_runtimes: Array.isArray(dlRaw.js_runtimes)
         ? dlRaw.js_runtimes.map(String)
         : defaults.download.js_runtimes,
+      use_po_token: asBool(dlRaw.use_po_token, defaults.download.use_po_token),
+      po_token_mode: normalizePoTokenMode(dlRaw.po_token_mode ?? defaults.download.po_token_mode),
+      po_token_server_url: asStr(
+        dlRaw.po_token_server_url,
+        defaults.download.po_token_server_url,
+      ),
+      player_clients:
+        Array.isArray(dlRaw.player_clients) && dlRaw.player_clients.length > 0
+          ? dlRaw.player_clients.map((c) => String(c).trim()).filter(Boolean)
+          : defaults.download.player_clients,
+      cookies_fallback: asBool(dlRaw.cookies_fallback, defaults.download.cookies_fallback),
       merge_output_format: asStr(dlRaw.merge_output_format, defaults.download.merge_output_format),
       cookies_file: asStrAllowEmpty(dlRaw.cookies_file, defaults.download.cookies_file),
       chunk_duration_seconds: Math.max(
@@ -1078,6 +1100,14 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       format_spec: cfg.download.format_spec.trim(),
       format_sort: [...cfg.download.format_sort],
       js_runtimes: [...cfg.download.js_runtimes],
+      use_po_token: Boolean(cfg.download.use_po_token),
+      po_token_mode: normalizePoTokenMode(cfg.download.po_token_mode),
+      po_token_server_url: cfg.download.po_token_server_url.trim() || 'http://127.0.0.1:4416',
+      player_clients:
+        cfg.download.player_clients.length > 0
+          ? cfg.download.player_clients.map((c) => c.trim()).filter(Boolean)
+          : ['tv_downgraded', 'tv_samsung', 'web_embedded', 'android_vr', 'mweb', 'web_safari', 'web'],
+      cookies_fallback: Boolean(cfg.download.cookies_fallback),
       merge_output_format: cfg.download.merge_output_format.trim() || 'mp4',
       cookies_file: cfg.download.cookies_file.trim(),
       chunk_duration_seconds: Math.max(60, Math.round(cfg.download.chunk_duration_seconds)),
