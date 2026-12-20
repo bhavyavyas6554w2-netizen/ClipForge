@@ -10,6 +10,7 @@ from typing import Any, Callable
 import requests
 
 from clipforge.config import UploaderConfig
+from clipforge.security import redact_secrets, validate_http_url
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -99,20 +100,33 @@ def upload_to_instagram_reels(
             ),
         )
 
+    try:
+        safe_video_url = validate_http_url(video_url)
+    except ValueError as exc:
+        return PlatformUploadResult(
+            platform="instagram",
+            clip_id=metadata.clip_id,
+            success=False,
+            dry_run=False,
+            status="invalid_video_url",
+            error=f"Invalid Instagram Reels video_url: {exc}",
+        )
+
     http = session or requests
     timeout = uploader_cfg.request_timeout_seconds
     token = uploader_cfg.instagram_access_token
     ig_id = uploader_cfg.instagram_ig_user_id
+    auth_headers = {"Authorization": f"Bearer {token}"}
 
     try:
         create_resp = http.post(
             f"{GRAPH_BASE_URL}/{api_ver}/{ig_id}/media",
+            headers=auth_headers,
             data={
                 "media_type": "REELS",
-                "video_url": video_url,
+                "video_url": safe_video_url,
                 "caption": metadata.description,
                 "share_to_feed": "true",
-                "access_token": token,
             },
             timeout=timeout,
         )
@@ -125,14 +139,15 @@ def upload_to_instagram_reels(
                 success=False,
                 dry_run=False,
                 status="api_error",
-                error=f"Instagram /media returned no creation id: {create_resp.text}",
+                error=f"Instagram /media returned no creation id: {redact_secrets(create_resp.text, [token])}",
             )
 
         status_code = "IN_PROGRESS"
         for _ in range(max_poll_attempts):
             poll_resp = http.get(
                 f"{GRAPH_BASE_URL}/{api_ver}/{creation_id}",
-                params={"fields": "status_code,status", "access_token": token},
+                headers=auth_headers,
+                params={"fields": "status_code,status"},
                 timeout=timeout,
             )
             poll_resp.raise_for_status()
@@ -163,7 +178,8 @@ def upload_to_instagram_reels(
 
         pub_resp = http.post(
             f"{GRAPH_BASE_URL}/{api_ver}/{ig_id}/media_publish",
-            data={"creation_id": creation_id, "access_token": token},
+            headers=auth_headers,
+            data={"creation_id": creation_id},
             timeout=timeout,
         )
         pub_resp.raise_for_status()
@@ -175,16 +191,17 @@ def upload_to_instagram_reels(
             dry_run=False,
             remote_id=media_id or None,
             status="uploaded" if media_id else "api_error",
-            error=None if media_id else f"media_publish returned no id: {pub_resp.text}",
+            error=None if media_id else f"media_publish returned no id: {redact_secrets(pub_resp.text, [token])}",
             details={"creation_id": creation_id},
         )
     except Exception as exc:
-        logger.error("Instagram Reels upload failed for %s: %s", metadata.clip_id, exc)
+        safe_err = redact_secrets(str(exc), [token])
+        logger.error("Instagram Reels upload failed for %s: %s", metadata.clip_id, safe_err)
         return PlatformUploadResult(
             platform="instagram",
             clip_id=metadata.clip_id,
             success=False,
             dry_run=False,
             status="failed",
-            error=str(exc),
+            error=safe_err,
         )

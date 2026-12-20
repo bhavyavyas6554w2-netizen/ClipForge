@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -10,10 +11,28 @@ import requests
 
 from clipforge.analytics.models import ConnectedSourceStatus
 from clipforge.config import UploaderConfig
+from clipforge.security import redact_secrets
 
 logger = logging.getLogger(__name__)
 
 GRAPH_BASE_URL = "https://graph.facebook.com"
+
+
+def _graph_get_kwargs(http: Any, token: str, params: dict[str, Any], timeout: int) -> dict[str, Any]:
+    """Pass Meta token via Authorization header when the HTTP client accepts headers, avoiding URL query leaks."""
+    clean_params = {k: v for k, v in params.items() if k != "access_token"}
+    supports_headers = http is requests
+    if not supports_headers:
+        try:
+            sig = inspect.signature(http.get)
+            supports_headers = "headers" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            supports_headers = False
+    if supports_headers:
+        return {"params": clean_params, "headers": {"Authorization": f"Bearer {token}"}, "timeout": timeout}
+    return {"params": {**clean_params, "access_token": token}, "timeout": timeout}
 
 
 def _safe_graph_get(
@@ -21,15 +40,17 @@ def _safe_graph_get(
     url: str,
     params: dict[str, Any],
     timeout: int,
+    token: str = "",
 ) -> dict[str, Any]:
     """Perform a Meta Graph API GET request, returning {} on non-fatal insight metric failures."""
     try:
-        resp = http.get(url, params=params, timeout=timeout)
+        kwargs = _graph_get_kwargs(http, token, params, timeout) if token else {"params": params, "timeout": timeout}
+        resp = http.get(url, **kwargs)
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}
     except Exception as exc:
-        logger.debug("Instagram Graph API GET %s skipped: %s", url, exc)
+        logger.debug("Instagram Graph API GET %s skipped: %s", redact_secrets(url, [token]), redact_secrets(str(exc), [token]))
         return {}
 
 
@@ -81,14 +102,13 @@ def fetch_instagram_analytics(
     base = f"{GRAPH_BASE_URL}/{api_ver}/{ig_id}"
 
     try:
-        profile_resp = http.get(
-            base,
-            params={
-                "fields": "id,username,followers_count,media_count",
-                "access_token": token,
-            },
-            timeout=timeout,
+        req_kwargs = _graph_get_kwargs(
+            http,
+            token,
+            {"fields": "id,username,followers_count,media_count"},
+            timeout,
         )
+        profile_resp = http.get(base, **req_kwargs)
         profile_resp.raise_for_status()
         profile = profile_resp.json() or {}
     except Exception as exc:
@@ -97,7 +117,7 @@ def fetch_instagram_analytics(
                 connected=False,
                 status="api_error",
                 account_id=ig_id,
-                error=str(exc),
+                error=redact_secrets(str(exc), [token]),
             ),
             None,
         )
@@ -115,9 +135,9 @@ def fetch_instagram_analytics(
             "period": "day",
             "since": since_ts,
             "until": until_ts,
-            "access_token": token,
         },
         timeout,
+        token=token,
     )
     account_totals = _safe_graph_get(
         http,
@@ -128,9 +148,9 @@ def fetch_instagram_analytics(
             "metric_type": "total_value",
             "since": since_ts,
             "until": until_ts,
-            "access_token": token,
         },
         timeout,
+        token=token,
     )
     demographics_raw = _safe_graph_get(
         http,
@@ -140,9 +160,9 @@ def fetch_instagram_analytics(
             "period": "lifetime",
             "metric_type": "total_value",
             "breakdown": "age,gender,country,city",
-            "access_token": token,
         },
         timeout,
+        token=token,
     )
 
     media_list_raw = _safe_graph_get(
@@ -151,9 +171,9 @@ def fetch_instagram_analytics(
         {
             "fields": "id,caption,media_type,media_product_type,timestamp,like_count,comments_count,permalink",
             "limit": 20,
-            "access_token": token,
         },
         timeout,
+        token=token,
     )
 
     reels_items: list[dict[str, Any]] = []
@@ -172,9 +192,9 @@ def fetch_instagram_analytics(
                     "views,reach,saved,shares,likes,comments,"
                     "ig_reels_avg_watch_time,ig_reels_video_view_total_time,reels_skip_rate"
                 ),
-                "access_token": token,
             },
             timeout,
+            token=token,
         )
         metrics_map = _extract_metric_total(m_insights)
         reels_items.append(

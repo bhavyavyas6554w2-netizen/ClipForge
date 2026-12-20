@@ -230,7 +230,7 @@ export function ScheduleRulerAndDeploy() {
               <a
                 href="https://github.com/bhavyavyas6554w2-netizen/ClipForge"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="cf-cta-primary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
               >
                 <GitHubIcon className="h-4 w-4" />
@@ -274,7 +274,7 @@ export function ScheduleRulerAndDeploy() {
               <a
                 href="https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases"
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="cf-cta-secondary inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-sm font-semibold"
               >
                 <GitHubIcon className="h-4 w-4" />

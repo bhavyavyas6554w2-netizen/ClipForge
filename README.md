@@ -267,6 +267,8 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | [`.github/workflows/edit-pipeline.yml`](.github/workflows/edit-pipeline.yml) | Daily `05:00 UTC` + manual dispatch | Runs `run-edit-window` (on GitHub runner or via SSH to VPS) |
 | [`.github/workflows/upload-scheduler.yml`](.github/workflows/upload-scheduler.yml) | `0,10,20,30,40,50 7 * * *` + manual dispatch | Executes one 10-min slot (`schedule-slot`) or full day (`schedule-day`) |
 | [`.github/workflows/backlog-alert.yml`](.github/workflows/backlog-alert.yml) | Daily `08:00 UTC` + manual dispatch | Checks `Pclips/` for clips `>= 7` days old and sends Gmail alert |
+| [`.github/workflows/sync-from-upstream.yml`](.github/workflows/sync-from-upstream.yml) | Daily `09:00 UTC` + manual / `repository_dispatch` | Syncs core code & merges new `config.json` defaults from upstream without overwriting private settings |
+| [`.github/workflows/notify-private-sync.yml`](.github/workflows/notify-private-sync.yml) | Push to `main` (optional) | Triggers instant `repository_dispatch` sync in a private deployment repo when sync secrets are configured |
 | [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml) | Push to `main` touching `landing/**` | Builds `landing/` and deploys to GitHub Pages |
 
 ### Repository Variables & Secrets (`Settings → Secrets and variables → Actions`)
@@ -276,6 +278,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 |---|---|---|
 | `CLIPFORGE_USE_VPS` | `true` / unset | Set to `true` to offload edit, upload, and backlog jobs to your VPS over SSH |
 | `CLIPFORGE_TIMEZONE` | `UTC` (default) | IANA timezone passed to the pipeline (`edit-pipeline`, `upload-scheduler`, `backlog-alert`) |
+| `UPSTREAM_REPO` | `bhavyavyas6554w2-netizen/ClipForge` | Upstream public repo (`owner/repo`) used by `sync-from-upstream.yml` |
 
 #### Secrets
 | Category | Secret Names | Notes |
@@ -287,6 +290,17 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |
 | **External VPS Offload** | `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR` | SSH connection details when `CLIPFORGE_USE_VPS == 'true'` |
+| **Instant Auto-Sync (Optional)** | `PRIVATE_SYNC_TOKEN`, `PRIVATE_SYNC_REPO` | Fine-grained PAT (`Contents: Read & write`) and target `owner/repo` on the upstream repo for instant `repository_dispatch` sync |
+
+### Auto-Sync Your Private Repo
+
+Private repositories created from this template stay up to date with zero merge conflicts:
+
+- **Daily & 1-Click Manual Sync (No Token Required):** [`.github/workflows/sync-from-upstream.yml`](.github/workflows/sync-from-upstream.yml) runs automatically every day at `09:00 UTC` (or anytime via **Actions → Sync Updates from Upstream ClipForge → Run workflow**). It shallow-clones upstream `main`, syncs core code/app directories (`clipforge/`, `web/`, `landing/`, `scripts/`, `tests/`, and shared manifests), and runs [`scripts/merge_config_defaults.py`](scripts/merge_config_defaults.py) to insert **only newly added keys** into `config.json`. Your private `channels`, `timezone`, `platforms`, `editor` styling, `.github/workflows/` cron schedules, `.env`, `temp/`, and credential files are never overwritten, and the workflow automatically skips itself when running on the public upstream repo.
+- **Optional Instant-Sync Setup (Repo Owners):** If you maintain both an upstream public repo and a private deployment repo, add two Actions secrets in your **public** upstream repo (`Settings → Secrets and variables → Actions`):
+  1. `PRIVATE_SYNC_TOKEN`: a fine-grained GitHub PAT scoped to your private repo with **Contents: Read and write** (or **Metadata + Contents** to trigger `repository_dispatch`).
+  2. `PRIVATE_SYNC_REPO`: your private repo slug in `owner/repo` format.
+  Whenever you push to `main` on the public repo, [`.github/workflows/notify-private-sync.yml`](.github/workflows/notify-private-sync.yml) triggers `upstream-clipforge-updated` so your private repo syncs within seconds. (Forks/clones without those secrets skip silently with exit `0`.)
 
 ### External Linux VPS Setup (`scripts/vps_runner.sh`)
 

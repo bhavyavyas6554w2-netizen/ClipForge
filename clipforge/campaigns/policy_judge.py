@@ -10,6 +10,7 @@ from typing import Any, Sequence
 import requests
 
 from clipforge.campaigns.models import CampaignBrief, normalize_platform_list
+from clipforge.security import redact_secrets, validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -391,7 +392,7 @@ def evaluate_clip_compliance(
     }
 
     try:
-        url = _build_chat_completions_url(str(freellm_cfg.base_url))
+        url = validate_http_url(_build_chat_completions_url(str(freellm_cfg.base_url)))
         timeout_sec = max(90, int(getattr(freellm_cfg, "timeout_seconds", 90) or 90))
         resp = requests.post(
             url,
@@ -452,7 +453,10 @@ def evaluate_clip_compliance(
             "reason": reason,
         }
     except Exception as exc:
-        logger.warning("FreeLLMAPI Policy Judge failed (%s); using deterministic rule-checker.", exc)
+        logger.warning(
+            "FreeLLMAPI Policy Judge failed (%s); using deterministic rule-checker.",
+            redact_secrets(str(exc), [getattr(freellm_cfg, "api_key", None)]),
+        )
         result = det
 
     if not result["passed"]:

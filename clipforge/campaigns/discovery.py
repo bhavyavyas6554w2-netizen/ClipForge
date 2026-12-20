@@ -22,6 +22,7 @@ from clipforge.campaigns.models import (
     normalize_string_list,
     slugify_campaign_id,
 )
+from clipforge.security import validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -278,6 +279,7 @@ def load_raw_campaigns(
         return [], "none"
 
     if target.lower().startswith(("http://", "https://")):
+        target = validate_http_url(target)
         headers = {"Accept": "application/json"}
         env_name = str(api_key_env_var or "").strip()
         if env_name:

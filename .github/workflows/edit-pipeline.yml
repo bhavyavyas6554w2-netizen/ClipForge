@@ -16,6 +16,9 @@ on:
         default: true
         type: boolean
 
+permissions:
+  contents: read
+
 concurrency:
   group: clipforge-edit-window
   cancel-in-progress: false
@@ -31,27 +34,61 @@ jobs:
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_PORT: ${{ secrets.VPS_PORT }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
           VPS_WORK_DIR: ${{ secrets.VPS_WORK_DIR }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE_WINDOW: ${{ inputs.force_window }}
         run: |
           set -euo pipefail
+          umask 077
           if [ -z "$VPS_HOST" ] || [ -z "$VPS_USER" ] || [ -z "$VPS_SSH_KEY" ]; then
             echo "Missing VPS_HOST, VPS_USER, or VPS_SSH_KEY secret." >&2
             exit 1
           fi
+          PORT="${VPS_PORT:-22}"
+          if ! [[ "$PORT" =~ ^[0-9]+$ ]]; then
+            echo "Invalid VPS_PORT value." >&2
+            exit 1
+          fi
           mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_key
           chmod 600 ~/.ssh/vps_key
-          ssh-keyscan -p "${VPS_PORT:-22}" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
 
-          FLAGS=""
-          if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS="$FLAGS --dry-run"; fi
-          if [ "${FORCE_WINDOW:-false}" = "true" ]; then FLAGS="$FLAGS --force-window"; fi
+          STRICT_OPT="accept-new"
+          if [ -n "${VPS_KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+            chmod 600 ~/.ssh/known_hosts
+            STRICT_OPT="yes"
+          else
+            ssh-keyscan -p "$PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          fi
 
-          ssh -i ~/.ssh/vps_key -p "${VPS_PORT:-22}" -o StrictHostKeyChecking=accept-new \
-            "$VPS_USER@$VPS_HOST" \
-            "cd '${VPS_WORK_DIR:-~/ClipForge}' && bash scripts/vps_runner.sh edit $FLAGS"
+          TARGET_DIR="${VPS_WORK_DIR:-ClipForge}"
+          if [ "${TARGET_DIR#~/}" != "$TARGET_DIR" ]; then
+            TARGET_DIR="${TARGET_DIR#~/}"
+          elif [ "$TARGET_DIR" = "~" ]; then
+            TARGET_DIR="."
+          fi
+
+          FLAGS=()
+          if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS+=(--dry-run); fi
+          if [ "${FORCE_WINDOW:-false}" = "true" ]; then FLAGS+=(--force-window); fi
+
+          REMOTE_CMD=$(printf 'cd -- %q && exec bash scripts/vps_runner.sh edit' "$TARGET_DIR")
+          for flag in "${FLAGS[@]}"; do
+            REMOTE_CMD+=" $(printf '%q' "$flag")"
+          done
+
+          ssh -i ~/.ssh/vps_key -p "$PORT" \
+            -o BatchMode=yes \
+            -o "StrictHostKeyChecking=${STRICT_OPT}" \
+            -o UserKnownHostsFile=~/.ssh/known_hosts \
+            "${VPS_USER}@${VPS_HOST}" "$REMOTE_CMD"
+
+      - name: Clean up SSH key material
+        if: always()
+        run: rm -rf ~/.ssh/vps_key ~/.ssh/known_hosts
 
   edit-on-github:
     if: ${{ vars.CLIPFORGE_USE_VPS != 'true' }}
@@ -59,17 +96,17 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python 3.12 & Node.js
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
           cache: "pip"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Install FFmpeg & dependencies
         run: |
@@ -86,14 +123,18 @@ jobs:
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
         run: |
           set -euo pipefail
+          umask 077
           if [ -n "$GOOGLE_DRIVE_CREDENTIALS_JSON" ]; then
             printf '%s' "$GOOGLE_DRIVE_CREDENTIALS_JSON" > credentials.json
+            chmod 600 credentials.json
           fi
           if [ -n "$GOOGLE_TOKEN_JSON" ]; then
             printf '%s' "$GOOGLE_TOKEN_JSON" > token.json
+            chmod 600 token.json
           fi
           if [ -n "$YT_COOKIES_TXT" ]; then
             printf '%s' "$YT_COOKIES_TXT" > cookies.txt
+            chmod 600 cookies.txt
           fi
 
       - name: Run 5 AM edit window
@@ -108,10 +149,10 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE_WINDOW: ${{ inputs.force_window }}
         run: |
-          FLAGS=""
-          if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS="$FLAGS --dry-run"; fi
-          if [ "${FORCE_WINDOW:-false}" = "true" ]; then FLAGS="$FLAGS --force-window"; fi
-          python -m clipforge.cli run-edit-window $FLAGS
+          FLAGS=()
+          if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS+=(--dry-run); fi
+          if [ "${FORCE_WINDOW:-false}" = "true" ]; then FLAGS+=(--force-window); fi
+          python -m clipforge.cli run-edit-window "${FLAGS[@]}"
 
       - name: Clean up credential files
         if: always()

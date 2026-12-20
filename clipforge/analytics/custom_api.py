@@ -10,6 +10,7 @@ import requests
 
 from clipforge.analytics.models import ConnectedSourceStatus
 from clipforge.config import CustomPlatformConfig, is_valid_env_var_name
+from clipforge.security import redact_secrets, validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -98,6 +99,7 @@ def fetch_custom_platform_analytics(
     headers: dict[str, str] = {}
     auth_type = (an.auth_type or "bearer").strip().lower()
     env_var = (an.api_key_env_var or "").strip()
+    token = ""
     if auth_type != "none":
         if env_var and not is_valid_env_var_name(env_var):
             return (
@@ -131,12 +133,13 @@ def fetch_custom_platform_analytics(
         method = "GET"
 
     try:
+        endpoint_url = validate_http_url(an.endpoint_url)
         req_kwargs: dict[str, Any] = {"headers": headers, "timeout": 30}
         if method == "POST":
             req_kwargs["json"] = {"days": days}
         else:
             req_kwargs["params"] = {"days": days}
-        resp = _send_analytics_request(http, method, an.endpoint_url, **req_kwargs)
+        resp = _send_analytics_request(http, method, endpoint_url, **req_kwargs)
         resp.raise_for_status()
         payload = resp.json()
 
@@ -165,14 +168,15 @@ def fetch_custom_platform_analytics(
             },
         )
     except Exception as exc:
-        logger.warning("Custom analytics fetch failed for '%s': %s", platform_cfg.id, exc)
+        safe_err = redact_secrets(str(exc), [token])
+        logger.warning("Custom analytics fetch failed for '%s': %s", platform_cfg.id, safe_err)
         return (
             ConnectedSourceStatus(
                 connected=False,
                 status="error",
                 account_name=platform_cfg.name,
                 account_id=platform_cfg.id,
-                error=str(exc),
+                error=safe_err,
             ),
             {},
         )

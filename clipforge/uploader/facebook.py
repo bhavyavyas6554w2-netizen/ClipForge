@@ -9,6 +9,7 @@ from typing import Any
 import requests
 
 from clipforge.config import UploaderConfig
+from clipforge.security import redact_secrets, validate_http_url
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -70,11 +71,13 @@ def upload_to_facebook_reels(
     token = uploader_cfg.facebook_access_token
     fb_page = uploader_cfg.facebook_page_id
     reels_endpoint = f"{GRAPH_BASE_URL}/{api_ver}/{fb_page}/video_reels"
+    auth_headers = {"Authorization": f"Bearer {token}"}
 
     try:
         start_resp = http.post(
             reels_endpoint,
-            data={"upload_phase": "start", "access_token": token},
+            headers=auth_headers,
+            data={"upload_phase": "start"},
             timeout=timeout,
         )
         start_resp.raise_for_status()
@@ -88,8 +91,9 @@ def upload_to_facebook_reels(
                 success=False,
                 dry_run=False,
                 status="api_error",
-                error=f"Facebook upload_phase=start returned invalid payload: {start_data}",
+                error=f"Facebook upload_phase=start returned invalid payload: {redact_secrets(str(start_data), [token])}",
             )
+        upload_url = validate_http_url(upload_url)
 
         with video_path.open("rb") as fh:
             upload_resp = http.post(
@@ -106,12 +110,12 @@ def upload_to_facebook_reels(
 
         finish_resp = http.post(
             reels_endpoint,
+            headers=auth_headers,
             data={
                 "upload_phase": "finish",
                 "video_id": video_id,
                 "video_state": "PUBLISHED",
                 "description": metadata.description,
-                "access_token": token,
             },
             timeout=timeout,
         )
@@ -126,16 +130,17 @@ def upload_to_facebook_reels(
             remote_id=video_id,
             remote_url=f"https://www.facebook.com/reel/{video_id}",
             status="uploaded" if ok else "api_error",
-            error=None if ok else f"Facebook finish failed: {finish_data}",
+            error=None if ok else f"Facebook finish failed: {redact_secrets(str(finish_data), [token])}",
             details={"finish_response": finish_data},
         )
     except Exception as exc:
-        logger.error("Facebook Reels upload failed for %s: %s", metadata.clip_id, exc)
+        safe_err = redact_secrets(str(exc), [token])
+        logger.error("Facebook Reels upload failed for %s: %s", metadata.clip_id, safe_err)
         return PlatformUploadResult(
             platform="facebook",
             clip_id=metadata.clip_id,
             success=False,
             dry_run=False,
             status="failed",
-            error=str(exc),
+            error=safe_err,
         )

@@ -123,7 +123,21 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     setSyncing(true);
     try {
       const cleanBase = apiUrl.trim().replace(/\/+$/, '');
-      const resp = await fetch(`${cleanBase}/api/analytics?range=${dateRange}`);
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(cleanBase);
+      } catch {
+        throw new Error('Bridge URL must be a valid http(s) URL (e.g. http://127.0.0.1:8765).');
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        throw new Error('Only http:// or https:// Bridge URLs are allowed.');
+      }
+      if (parsedUrl.username || parsedUrl.password) {
+        throw new Error('Bridge URL must not include embedded credentials.');
+      }
+      const resp = await fetch(
+        `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}/api/analytics?range=${encodeURIComponent(dateRange)}`,
+      );
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }

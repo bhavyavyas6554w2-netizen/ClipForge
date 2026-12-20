@@ -22,6 +22,8 @@ from typing import Any, Sequence
 
 import requests
 
+from clipforge.security import build_sanitized_subprocess_env, validate_http_url
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_POT_SERVER_URL = "http://127.0.0.1:4416"
@@ -215,10 +217,13 @@ def _install_bgutil_server_deps(server_dir: Path) -> bool:
     if deno_exe:
         deno_ver = _probe_js_runtime_version(deno_exe, r"^deno (\S+)")
         if deno_ver is not None and deno_ver >= (2, 4, 3):
-            env = os.environ.copy()
-            env["DENO_NO_PROMPT"] = "1"
-            env["DENO_NO_UPDATE_CHECK"] = "1"
-            env["FORCE_COLOR"] = "false"
+            env = build_sanitized_subprocess_env(
+                {
+                    "DENO_NO_PROMPT": "1",
+                    "DENO_NO_UPDATE_CHECK": "1",
+                    "FORCE_COLOR": "false",
+                }
+            )
             logger.info("Bootstrapping bgutil PO token provider via Deno (%s)...", deno_exe)
             res = subprocess.run(
                 [deno_exe, "install", "--allow-scripts=npm:canvas", "--frozen"],
@@ -254,9 +259,11 @@ def _install_bgutil_server_deps(server_dir: Path) -> bool:
     node_ver = _probe_js_runtime_version(node_exe, r"^v?(\S+)") if node_exe else None
     if node_exe and npm_exe and npx_exe and node_ver is not None and node_ver >= (22, 0, 0):
         logger.info("Bootstrapping bgutil PO token provider via Node.js %s...", node_ver)
+        clean_node_env = build_sanitized_subprocess_env()
         ci_res = subprocess.run(
             [npm_exe, "ci", "--no-audit", "--no-fund"],
             cwd=server_dir,
+            env=clean_node_env,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -266,6 +273,7 @@ def _install_bgutil_server_deps(server_dir: Path) -> bool:
             tsc_res = subprocess.run(
                 [npx_exe, "tsc"],
                 cwd=server_dir,
+                env=clean_node_env,
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
@@ -401,7 +409,7 @@ class PoTokenRuntimeManager:
 
         cmd: list[str] | None = None
         cwd = server_dir
-        env = os.environ.copy()
+        env = build_sanitized_subprocess_env()
 
         if deno_exe and deno_ver is not None and deno_ver >= (2, 4, 3) and (server_dir / "src" / "main.ts").is_file():
             node_mods = server_dir / "node_modules"
@@ -480,6 +488,11 @@ class PoTokenRuntimeManager:
 
         expected_major = _major_version(plugin_version)
         clean_url = (server_url or DEFAULT_POT_SERVER_URL).strip().rstrip("/") or DEFAULT_POT_SERVER_URL
+        try:
+            clean_url = validate_http_url(clean_url).rstrip("/")
+        except ValueError as exc:
+            logger.warning("Ignoring invalid PO token server_url '%s': %s", clean_url, exc)
+            return {}
 
         with self._lock:
             # 1. Reuse already-running external server (e.g. Docker sidecar or VPS service)

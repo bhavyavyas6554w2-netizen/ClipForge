@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import logging
+import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import requests
 
 from clipforge.config import ChannelConfig, DownloadConfig, ScannerConfig
 from clipforge.scanner.downloader import extract_youtube_metadata_resilient
+from clipforge.security import redact_secrets, validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -165,7 +167,10 @@ def evaluate_video_language(
 
 def build_rss_url(channel_id: str) -> str:
     """Return the official YouTube Atom RSS feed URL for a channel ID."""
-    return YOUTUBE_RSS_TEMPLATE.format(channel_id=channel_id.strip())
+    clean_id = channel_id.strip()
+    if not clean_id or any(ch.isspace() for ch in clean_id):
+        raise ValueError(f"Invalid YouTube channel_id: {channel_id!r}")
+    return YOUTUBE_RSS_TEMPLATE.format(channel_id=quote(clean_id, safe="-_"))
 
 
 def _parse_iso_datetime(value: str | None) -> datetime | None:
@@ -182,6 +187,8 @@ def _parse_iso_datetime(value: str | None) -> datetime | None:
 
 def parse_rss_xml(xml_text: str, max_entries: int = 15) -> list[RssEntry]:
     """Parse YouTube Atom XML feed text into RssEntry objects."""
+    if re.search(r"<!(?:DOCTYPE|ENTITY)\b", xml_text, re.IGNORECASE):
+        raise ValueError("Unsafe XML document declaration rejected in RSS feed.")
     root = ET.fromstring(xml_text)
     entries: list[RssEntry] = []
 
@@ -289,19 +296,27 @@ def _resolve_kick_slug(channel: ChannelConfig) -> str:
 
 
 def _resolve_source_url(channel: ChannelConfig) -> str:
-    if channel.source_url and channel.source_url.strip():
-        return channel.source_url.strip()
     plat = (channel.platform or "youtube").strip().lower()
+    raw_source = (channel.source_url or "").strip()
+    if raw_source:
+        if "://" in raw_source or raw_source.startswith("-"):
+            return validate_http_url(raw_source)
+        slug = raw_source.lstrip("@")
+        if plat == "kick":
+            return f"https://kick.com/{quote(slug, safe='-_.')}/videos"
+        if plat == "twitch":
+            return f"https://www.twitch.tv/{quote(slug, safe='-_.')}/videos?filter=archives&sort=time"
+        return validate_http_url(raw_source)
     slug = (
         channel.channel_id.strip()
         or (channel.handle or "").strip().lstrip("@")
         or channel.name.strip()
-    )
+    ).lstrip("@")
     if plat == "kick":
-        return f"https://kick.com/{_resolve_kick_slug(channel)}/videos"
+        return f"https://kick.com/{quote(_resolve_kick_slug(channel), safe='-_.')}/videos"
     if plat == "twitch":
-        return f"https://www.twitch.tv/{slug}/videos?filter=archives&sort=time"
-    return slug
+        return f"https://www.twitch.tv/{quote(slug, safe='-_.')}/videos?filter=archives&sort=time"
+    return validate_http_url(slug)
 
 
 def _resolve_effective_timestamp(
@@ -425,16 +440,17 @@ def _scan_ytdlp_channel_source(
     cutoff: datetime,
     download_config: DownloadConfig | None = None,
 ) -> list[ScannedVideo]:
+    safe_source_url = validate_http_url(source_url)
     flat_entries = (
         _extract_ytdlp_flat_entries(
-            source_url,
+            safe_source_url,
             max_entries=scanner_config.max_rss_entries,
             cookies_file=cookies_file,
             download_config=download_config,
         )
         if download_config is not None
         else _extract_ytdlp_flat_entries(
-            source_url,
+            safe_source_url,
             max_entries=scanner_config.max_rss_entries,
             cookies_file=cookies_file,
         )
@@ -473,7 +489,7 @@ def _scan_ytdlp_channel_source(
                 vid_id,
                 vid_title,
                 channel.name,
-                exc,
+                redact_secrets(str(exc)),
             )
             continue
 
@@ -689,7 +705,7 @@ def scan_channel(
                 entry.video_id,
                 entry.title,
                 channel.name,
-                exc,
+                redact_secrets(str(exc)),
             )
             continue
 

@@ -1,0 +1,251 @@
+"""Security regression tests for secret redaction, SSRF, path traversal, CORS, and CI secret scanning."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+import requests
+
+from clipforge.analytics.facebook import fetch_facebook_analytics
+from clipforge.analytics.instagram import fetch_instagram_analytics
+from clipforge.analytics.server import build_analytics_handler
+from clipforge.config import GmailAlertConfig, UploaderConfig
+from clipforge.scanner.youtube_scanner import parse_rss_xml
+from clipforge.scheduler.alerts import send_gmail_alert
+from clipforge.security import (
+    build_sanitized_subprocess_env,
+    ensure_within_dir,
+    redact_secrets,
+    sanitize_filename_component,
+    validate_http_url,
+    write_private_text,
+)
+from clipforge.uploader.instagram import upload_to_instagram_reels
+from clipforge.uploader.models import UploadMetadata
+from scripts.secret_scan import is_forbidden_tracked_path, scan_repository
+
+
+def test_redact_secrets_masks_tokens_urls_and_headers() -> None:
+    fake_ig = "EAA" + "Bcdef1234567890ABCDEF"
+    fake_sk = "sk-" + "abcdef1234567890abcdef"
+    fake_ghp = "ghp_" + "1234567890abcdefghij1234567890"
+    sample = (
+        f"HTTPError for https://user:pw99@graph.facebook.com/v21.0/123?access_token={fake_ig} "
+        f"Authorization: Bearer {fake_sk} "
+        f"{fake_ghp} fake_pass_xyz"
+    )
+    masked = redact_secrets(sample, extra_secrets=["fake_pass_xyz"])
+    assert "pw99" not in masked
+    assert fake_ig not in masked
+    assert fake_sk not in masked
+    assert fake_ghp not in masked
+    assert "fake_pass_xyz" not in masked
+    assert "[REDACTED]" in masked
+
+
+def test_path_and_filename_sanitization_blocks_traversal_and_flags(tmp_path: Path) -> None:
+    assert sanitize_filename_component("../../etc/passwd") == "passwd"
+    assert sanitize_filename_component("--exec=evil.mp4") == "exec_evil.mp4"
+    assert sanitize_filename_component("..") == "item"
+    assert sanitize_filename_component("..\\sub\\my..clip.mp4", allow_spaces=True) == "my_clip.mp4"
+
+    safe_file = ensure_within_dir(tmp_path / "nested" / "clip.mp4", tmp_path)
+    assert safe_file == (tmp_path / "nested" / "clip.mp4").resolve(strict=False)
+
+    with pytest.raises(ValueError):
+        ensure_within_dir(tmp_path / ".." / "escape.mp4", tmp_path)
+    with pytest.raises(ValueError):
+        ensure_within_dir(tmp_path, tmp_path)
+
+
+def test_validate_http_url_rejects_unsafe_schemes_and_ssrf_targets() -> None:
+    assert validate_http_url("https://api.example.com/v1/upload") == "https://api.example.com/v1/upload"
+    assert validate_http_url("http://127.0.0.1:4416") == "http://127.0.0.1:4416"
+
+    for bad in [
+        "",
+        "-v",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://user:pass@example.com/api",
+        "https://example.com/\r\nX-Test: 1",
+    ]:
+        with pytest.raises(ValueError):
+            validate_http_url(bad)
+
+    with pytest.raises(ValueError):
+        validate_http_url("http://169.254.169.254/latest/meta-data", allow_private_ips=False)
+    with pytest.raises(ValueError):
+        validate_http_url("http://localhost:8080/admin", allow_localhost=False)
+
+
+def test_build_sanitized_subprocess_env_strips_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FREELLM_API_KEY", "secret-llm")
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", "secret-ig")
+    monkeypatch.setenv("GMAIL_APP_PASSWORD", "secret-gmail")
+    monkeypatch.setenv("YT_COOKIES_FILE", "cookies.txt")
+    monkeypatch.setenv("VPS_SSH_KEY", "PRIVATE KEY")
+    monkeypatch.setenv("CLIPFORGE_PUBLIC_TEST_FLAG", "safe-val")
+
+    clean_env = build_sanitized_subprocess_env({"DENO_NO_PROMPT": "1"})
+    assert "FREELLM_API_KEY" not in clean_env
+    assert "INSTAGRAM_ACCESS_TOKEN" not in clean_env
+    assert "GMAIL_APP_PASSWORD" not in clean_env
+    assert "YT_COOKIES_FILE" not in clean_env
+    assert "VPS_SSH_KEY" not in clean_env
+    assert clean_env["CLIPFORGE_PUBLIC_TEST_FLAG"] == "safe-val"
+    assert clean_env["DENO_NO_PROMPT"] == "1"
+
+
+def test_write_private_text_writes_content(tmp_path: Path) -> None:
+    out = write_private_text(tmp_path / "sec" / "token.json", '{"refresh_token": "abc"}')
+    assert out.is_file()
+    assert json.loads(out.read_text(encoding="utf-8"))["refresh_token"] == "abc"
+    if os.name != "nt":
+        assert (out.stat().st_mode & 0o777) == 0o600
+
+
+def test_analytics_server_cors_ssrf_and_body_limits(tmp_path: Path) -> None:
+    subs_file = tmp_path / "secret_user_dir" / "campaign_submissions.json"
+    cfg_file = tmp_path / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "campaigns": {"submissions_file": str(subs_file)},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), build_analytics_handler(cfg_file))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}"
+
+    try:
+        # Allowed local origin is echoed; evil origin gets no ACAO header and never '*'
+        req_local = urllib.request.Request(f"{base}/api/health", headers={"Origin": "http://localhost:5173"})
+        with urllib.request.urlopen(req_local, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Access-Control-Allow-Origin") == "http://localhost:5173"
+
+        req_evil = urllib.request.Request(f"{base}/api/health", headers={"Origin": "https://evil.example"})
+        with urllib.request.urlopen(req_evil, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("Access-Control-Allow-Origin") is None
+
+        # Arbitrary ?feed= SSRF / file read override is rejected
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            urllib.request.urlopen(f"{base}/api/campaigns/discover?feed=file:///etc/passwd", timeout=5)
+        assert exc_info.value.code == 400
+
+        # Submissions endpoint does not expose local filesystem directories
+        with urllib.request.urlopen(f"{base}/api/campaigns/submissions", timeout=5) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            assert payload["submissions_file"] == "campaign_submissions.json"
+
+        # Oversized POST body rejected with 413
+        oversize_req = urllib.request.Request(
+            f"{base}/api/campaigns/submissions/status",
+            data=b"x" * (65 * 1024),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as post_exc:
+            urllib.request.urlopen(oversize_req, timeout=5)
+        assert post_exc.value.code == 413
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_uploaders_analytics_and_alerts_redact_tokens_on_error(tmp_path: Path) -> None:
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"mp4")
+    secret_ig = "EAA" + "SuperSecretIGToken99999"
+    secret_fb = "EAA" + "SuperSecretFBToken88888"
+    secret_gmail = "gmail-app-pw-9999"
+
+    ig_sess = MagicMock()
+    ig_sess.post.side_effect = requests.HTTPError(
+        f"400 Client Error for url: https://graph.facebook.com/v21.0/1/media?access_token={secret_ig}"
+    )
+    ig_res = upload_to_instagram_reels(
+        clip,
+        UploadMetadata(clip_id="c1", title="T", description="D", video_url="https://cdn.example.com/c.mp4"),
+        UploaderConfig(instagram_access_token=secret_ig, instagram_ig_user_id="1"),
+        session=ig_sess,
+        dry_run=False,
+    )
+    assert ig_res.success is False
+    assert secret_ig not in (ig_res.error or "")
+
+    ig_an_sess = MagicMock()
+    ig_an_sess.get.side_effect = RuntimeError(f"failed with access_token={secret_ig}")
+    st_ig, _ = fetch_instagram_analytics(
+        UploaderConfig(instagram_access_token=secret_ig, instagram_ig_user_id="1"),
+        http_session=ig_an_sess,
+    )
+    assert secret_ig not in (st_ig.error or "")
+
+    fb_an_sess = MagicMock()
+    fb_an_sess.get.side_effect = RuntimeError(f"failed with access_token={secret_fb}")
+    st_fb, _ = fetch_facebook_analytics(
+        UploaderConfig(facebook_access_token=secret_fb, facebook_page_id="2"),
+        http_session=fb_an_sess,
+    )
+    assert secret_fb not in (st_fb.error or "")
+
+    def bad_smtp(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError(f"AUTH PLAIN failed for pw={secret_gmail}")
+
+    alert_res = send_gmail_alert(
+        GmailAlertConfig(email="bot@example.com", app_password=secret_gmail),
+        "Aged clip backlog warning",
+        aged_count=1,
+        dry_run=False,
+        smtp_factory=bad_smtp,
+    )
+    assert secret_gmail not in (alert_res.error or "")
+
+
+def test_parse_rss_xml_rejects_doctype() -> None:
+    with pytest.raises(ValueError, match="Unsafe XML"):
+        parse_rss_xml('<?xml version="1.0"?><!DOCTYPE feed [<!ENTITY xxe "bad">]><feed/>')
+
+
+def test_secret_scan_passes_repo_and_detects_violations(tmp_path: Path) -> None:
+    # Live repository passes cleanly
+    assert scan_repository(Path(__file__).resolve().parent.parent) == []
+
+    # Credential file detection
+    assert is_forbidden_tracked_path(".env") is True
+    assert is_forbidden_tracked_path(".env.production") is True
+    assert is_forbidden_tracked_path(".env.example") is False
+    assert is_forbidden_tracked_path("credentials.json") is True
+    assert is_forbidden_tracked_path("token.json") is True
+    assert is_forbidden_tracked_path("cookies.txt") is True
+    assert is_forbidden_tracked_path("vps.pem") is True
+
+    # Leak detection in standalone folder without git
+    (tmp_path / "ok.py").write_text("API_KEY = 'YOUR_KEY_HERE'\n", encoding="utf-8")
+    assert scan_repository(tmp_path) == []
+
+    (tmp_path / "leak.py").write_text(
+        "TOKEN = '" + "AIza" + "SyD-fakeGoogleApiKey1234567890abcd'\n",
+        encoding="utf-8",
+    )
+    findings = scan_repository(tmp_path)
+    assert len(findings) == 1
+    assert "Google API Key" in findings[0]
+    assert "1234567890abcd" not in findings[0]

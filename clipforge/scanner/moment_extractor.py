@@ -30,6 +30,7 @@ from clipforge.campaigns.models import CampaignBrief
 from clipforge.campaigns.policy_judge import extract_brief_keywords, find_banned_keyword_matches
 from clipforge.config import FreeLLMConfig, MomentsConfig
 from clipforge.scanner.chunker import get_video_duration
+from clipforge.security import redact_secrets, validate_http_url
 from clipforge.scanner.dedup import (
     ClipHistoryEntry,
     infer_chunk_offset_seconds,
@@ -759,8 +760,9 @@ def score_candidates_with_freellm(
         user_payload["banned_keywords"] = list(eff_banned)
 
     try:
+        validated_url = validate_http_url(url)
         resp = requests.post(
-            url,
+            validated_url,
             headers={
                 "Authorization": f"Bearer {freellm_cfg.api_key}",
                 "Content-Type": "application/json",
@@ -785,7 +787,10 @@ def score_candidates_with_freellm(
             if cid:
                 by_id[cid] = item
     except Exception as exc:
-        logger.warning("FreeLLMAPI scoring failed (%s); falling back to heuristic scoring.", exc)
+        logger.warning(
+            "FreeLLMAPI scoring failed (%s); falling back to heuristic scoring.",
+            redact_secrets(str(exc), [freellm_cfg.api_key]),
+        )
         return [
             _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
             for c in candidates

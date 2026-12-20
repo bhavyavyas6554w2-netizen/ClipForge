@@ -14,6 +14,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 from clipforge.config import UploaderConfig
+from clipforge.security import redact_secrets, write_private_text
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -42,8 +43,7 @@ def load_youtube_credentials(
     if creds and creds.expired and creds.refresh_token:
         logger.info("Refreshing expired YouTube OAuth token: %s", token_path)
         creds.refresh(Request())
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(creds.to_json(), encoding="utf-8")
+        write_private_text(token_path, creds.to_json())
         return creds
 
     if not secrets_path.is_file():
@@ -65,8 +65,7 @@ def load_youtube_credentials(
 
     flow = InstalledAppFlow.from_client_secrets_file(str(secrets_path), effective_scopes)
     creds = flow.run_local_server(port=0)
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(creds.to_json(), encoding="utf-8")
+    write_private_text(token_path, creds.to_json())
     return creds
 
 
@@ -176,14 +175,15 @@ def upload_to_youtube_shorts(
             details={"privacy_status": uploader_cfg.youtube_privacy_status},
         )
     except Exception as exc:
-        logger.error("YouTube upload failed for %s: %s", metadata.clip_id, exc)
+        safe_err = redact_secrets(str(exc))
+        logger.error("YouTube upload failed for %s: %s", metadata.clip_id, safe_err)
         return PlatformUploadResult(
             platform="youtube",
             clip_id=metadata.clip_id,
             success=False,
             dry_run=False,
             status="failed",
-            error=str(exc),
+            error=safe_err,
         )
     finally:
         fd = getattr(media, "_fd", None)

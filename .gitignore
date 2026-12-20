@@ -4,15 +4,26 @@
 !.env.example
 web/.env*
 !web/.env.example
+landing/.env*
+!landing/.env.example
 credentials.json
 credentials*.json
+client_secret*.json
+client_secrets*.json
+*service_account*.json
 token.json
 token*.json
 youtube_token.json
-client_secret*.json
 cookies.txt
+*.cookies.txt
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+.ssh/
+id_rsa*
+id_ed25519*
 
 # Virtual environment
 .venv/

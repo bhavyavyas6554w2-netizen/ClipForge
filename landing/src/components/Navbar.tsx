@@ -97,7 +97,7 @@ export function Navbar({ onScrollToSection }: NavbarProps) {
           <a
             href="https://github.com/bhavyavyas6554w2-netizen/ClipForge"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             className="cf-cta-primary inline-flex cursor-pointer items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold"
           >
             <GitHubIcon className="h-3.5 w-3.5" />
@@ -333,7 +333,7 @@ export function Navbar({ onScrollToSection }: NavbarProps) {
             <a
               href="https://github.com/bhavyavyas6554w2-netizen/ClipForge"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
               onClick={() => setMobileOpen(false)}
               className="cf-cta-primary mt-2 inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg px-4 py-2.5 text-xs font-semibold"
             >

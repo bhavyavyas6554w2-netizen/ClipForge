@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -21,6 +22,13 @@ from clipforge.config import (
     ScannerConfig,
 )
 from clipforge.scanner.pot_provider import prepare_pot_extractor_args, resolve_js_runtimes
+from clipforge.security import (
+    chmod_owner_only,
+    ensure_within_dir,
+    redact_secrets,
+    sanitize_filename_component,
+    validate_http_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -250,8 +258,14 @@ def temporary_cookiefile_copy(cookies_file: Path | None) -> Iterator[Path | None
         return
 
     with tempfile.TemporaryDirectory(prefix="clipforge_cookies_") as tmp_dir:
+        if os.name != "nt":
+            try:
+                os.chmod(tmp_dir, 0o700)
+            except OSError:
+                pass
         tmp_cookie = Path(tmp_dir) / "cookies.txt"
         shutil.copyfile(cookies_file, tmp_cookie)
+        chmod_owner_only(tmp_cookie)
         yield tmp_cookie
 
 
@@ -491,6 +505,7 @@ def extract_youtube_metadata_resilient(
     playlistend: int | None = None,
 ) -> dict[str, Any]:
     """Extract yt-dlp metadata using cookie-less + PO token clients before optional cookie fallback."""
+    url = validate_http_url(url)
     cfg = download_config or DownloadConfig(
         output_dir=Path("temp/downloads"),
         chunks_dir=Path("temp/chunks"),
@@ -518,6 +533,7 @@ def extract_youtube_metadata_resilient(
             "skip_download": True,
             "extract_flat": extract_flat,
             "noplaylist": not bool(extract_flat),
+            "restrictfilenames": True,
             "js_runtimes": js_runtimes,
             "logger": capture_logger,
         }
@@ -546,8 +562,9 @@ def extract_youtube_metadata_resilient(
                 )
             )
         except Exception as exc:
+            safe_exc = redact_secrets(str(exc))
             category = classify_ytdlp_error(
-                str(exc),
+                safe_exc,
                 warnings=capture_logger.warnings + capture_logger.errors,
                 used_cookies=use_cookies,
             )
@@ -557,14 +574,14 @@ def extract_youtube_metadata_resilient(
                 client,
                 use_cookies,
                 category,
-                exc,
+                safe_exc,
             )
             attempts.append(
                 DownloadAttemptRecord(
                     client=client,
                     used_cookies=use_cookies,
                     category=category,
-                    message=str(exc),
+                    message=safe_exc,
                     warnings=tuple(capture_logger.warnings),
                 )
             )
@@ -588,13 +605,10 @@ def download_video(
     scanner_config: ScannerConfig | None = None,
 ) -> Path:
     """Download a video or VOD (YouTube, Kick, Twitch, custom URL) as MP4 and return the path."""
-    safe_channel_id = (
-        re.sub(r"[^a-zA-Z0-9._-]+", "_", channel_id.strip()).strip("_")
-        if channel_id
-        else ""
-    )
+    url = validate_http_url(url)
+    safe_channel_id = sanitize_filename_component(channel_id, fallback="") if channel_id else ""
     target_dir = (
-        download_config.output_dir / safe_channel_id
+        ensure_within_dir(download_config.output_dir / safe_channel_id, download_config.output_dir)
         if safe_channel_id
         else download_config.output_dir
     )
@@ -637,6 +651,7 @@ def download_video(
             "js_runtimes": js_runtimes,
             "outtmpl": str(target_dir / "%(id)s.%(ext)s"),
             "noplaylist": True,
+            "restrictfilenames": True,
             "retries": 3,
             "fragment_retries": 3,
             "overwrites": overwrite,
@@ -660,16 +675,17 @@ def download_video(
                     if not info:
                         raise RuntimeError(f"yt-dlp returned no metadata for {url}")
 
-                    video_id = str(info.get("id") or "video")
-                    expected_mp4 = target_dir / f"{video_id}.{download_config.merge_output_format}"
+                    video_id = sanitize_filename_component(str(info.get("id") or "video"), fallback="video")
+                    safe_ext = sanitize_filename_component(download_config.merge_output_format, fallback="mp4")
+                    expected_mp4 = ensure_within_dir(target_dir / f"{video_id}.{safe_ext}", target_dir)
 
                     if expected_mp4.is_file() and expected_mp4.stat().st_size > 0 and not overwrite:
                         logger.info("Using existing download: %s", expected_mp4)
                         return expected_mp4
 
                     info = ydl.extract_info(url, download=True)
-                    prepared = Path(ydl.prepare_filename(info))
-                    merged = prepared.with_suffix(f".{download_config.merge_output_format}")
+                    prepared = ensure_within_dir(Path(ydl.prepare_filename(info)), target_dir)
+                    merged = ensure_within_dir(prepared.with_suffix(f".{safe_ext}"), target_dir)
 
                     if merged.is_file() and merged.stat().st_size > 0:
                         return merged
@@ -684,8 +700,9 @@ def download_video(
         except FileNotFoundError:
             raise
         except Exception as exc:
+            safe_exc = redact_secrets(str(exc))
             category = classify_ytdlp_error(
-                str(exc),
+                safe_exc,
                 warnings=capture_logger.warnings + capture_logger.errors,
                 used_cookies=use_cookies,
             )
@@ -697,14 +714,14 @@ def download_video(
                 client or "default",
                 use_cookies,
                 category,
-                exc,
+                safe_exc,
             )
             attempts.append(
                 DownloadAttemptRecord(
                     client=client,
                     used_cookies=use_cookies,
                     category=category,
-                    message=str(exc),
+                    message=safe_exc,
                     warnings=tuple(capture_logger.warnings),
                 )
             )

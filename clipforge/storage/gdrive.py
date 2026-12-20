@@ -19,6 +19,7 @@ from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
 
 from clipforge.config import DriveConfig
 from clipforge.scanner.moment_extractor import ExtractedClip
+from clipforge.security import write_private_text
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +125,7 @@ def load_drive_credentials(
     if creds and creds.expired and creds.refresh_token:
         logger.info("Refreshing expired Google Drive OAuth token: %s", token_path)
         creds.refresh(Request())
-        token_path.parent.mkdir(parents=True, exist_ok=True)
-        token_path.write_text(creds.to_json(), encoding="utf-8")
+        write_private_text(token_path, creds.to_json())
         return creds
 
     if not creds_path.is_file():
@@ -141,8 +141,7 @@ def load_drive_credentials(
 
     flow = InstalledAppFlow.from_client_secrets_file(str(creds_path), effective_scopes)
     creds = flow.run_local_server(port=0)
-    token_path.parent.mkdir(parents=True, exist_ok=True)
-    token_path.write_text(creds.to_json(), encoding="utf-8")
+    write_private_text(token_path, creds.to_json())
     return creds
 
 

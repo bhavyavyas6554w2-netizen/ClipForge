@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from clipforge.config import GmailAlertConfig
+from clipforge.security import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -178,7 +179,8 @@ def send_gmail_alert(
             recipient=to_addr,
         )
     except Exception as exc:
-        logger.error("Failed to send Gmail alert: %s", exc)
+        safe_err = redact_secrets(str(exc), [gmail_cfg.app_password, gmail_cfg.email])
+        logger.error("Failed to send Gmail alert: %s", safe_err)
         return GmailAlertResult(
             sent=False,
             dry_run=False,
@@ -186,5 +188,5 @@ def send_gmail_alert(
             message=message,
             status="failed",
             recipient=to_addr,
-            error=str(exc),
+            error=safe_err,
         )

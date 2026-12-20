@@ -8,8 +8,10 @@ from typing import Any
 
 import requests
 
+from clipforge.analytics.instagram import _graph_get_kwargs
 from clipforge.analytics.models import ConnectedSourceStatus
 from clipforge.config import UploaderConfig
+from clipforge.security import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -21,14 +23,16 @@ def _safe_graph_get(
     url: str,
     params: dict[str, Any],
     timeout: int,
+    token: str = "",
 ) -> dict[str, Any]:
     try:
-        resp = http.get(url, params=params, timeout=timeout)
+        kwargs = _graph_get_kwargs(http, token, params, timeout) if token else {"params": params, "timeout": timeout}
+        resp = http.get(url, **kwargs)
         resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}
     except Exception as exc:
-        logger.debug("Facebook Graph API GET %s skipped: %s", url, exc)
+        logger.debug("Facebook Graph API GET %s skipped: %s", redact_secrets(url, [token]), redact_secrets(str(exc), [token]))
         return {}
 
 
@@ -67,14 +71,13 @@ def fetch_facebook_analytics(
     base = f"{GRAPH_BASE_URL}/{api_ver}/{page_id}"
 
     try:
-        page_resp = http.get(
-            base,
-            params={
-                "fields": "id,name,followers_count,fan_count",
-                "access_token": token,
-            },
-            timeout=timeout,
+        req_kwargs = _graph_get_kwargs(
+            http,
+            token,
+            {"fields": "id,name,followers_count,fan_count"},
+            timeout,
         )
+        page_resp = http.get(base, **req_kwargs)
         page_resp.raise_for_status()
         page_info = page_resp.json() or {}
     except Exception as exc:
@@ -83,7 +86,7 @@ def fetch_facebook_analytics(
                 connected=False,
                 status="api_error",
                 account_id=page_id,
-                error=str(exc),
+                error=redact_secrets(str(exc), [token]),
             ),
             None,
         )
@@ -103,9 +106,9 @@ def fetch_facebook_analytics(
             "period": "day",
             "since": since_ts,
             "until": until_ts,
-            "access_token": token,
         },
         timeout,
+        token=token,
     )
 
     reels_resp = _safe_graph_get(
@@ -114,9 +117,9 @@ def fetch_facebook_analytics(
         {
             "fields": "id,description,created_time,length,permalink_url",
             "limit": 20,
-            "access_token": token,
         },
         timeout,
+        token=token,
     )
 
     reels_items: list[dict[str, Any]] = []
@@ -133,9 +136,9 @@ def fetch_facebook_analytics(
                     "total_video_60s_views,total_video_view_total_time,"
                     "total_video_avg_time_watched,total_video_reactions_by_type_total"
                 ),
-                "access_token": token,
             },
             timeout,
+            token=token,
         )
         reels_items.append(
             {

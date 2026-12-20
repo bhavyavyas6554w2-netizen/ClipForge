@@ -10,6 +10,7 @@ from googleapiclient.discovery import build
 
 from clipforge.analytics.models import ConnectedSourceStatus
 from clipforge.config import UploaderConfig
+from clipforge.security import redact_secrets
 from clipforge.uploader.youtube import load_youtube_credentials
 
 logger = logging.getLogger(__name__)
@@ -97,7 +98,7 @@ def fetch_youtube_analytics(
                 connected=False,
                 status="not_configured",
                 scopes=list(YOUTUBE_ANALYTICS_SCOPES),
-                error=str(exc),
+                error=redact_secrets(str(exc)),
             ),
             None,
         )
@@ -266,13 +267,14 @@ def fetch_youtube_analytics(
         }
         return status, payload
     except Exception as exc:
-        logger.warning("YouTube Analytics fetch failed: %s", exc)
+        safe_err = redact_secrets(str(exc))
+        logger.warning("YouTube Analytics fetch failed: %s", safe_err)
         return (
             ConnectedSourceStatus(
                 connected=False,
                 status="api_error",
                 scopes=list(YOUTUBE_ANALYTICS_SCOPES),
-                error=str(exc),
+                error=safe_err,
             ),
             None,
         )

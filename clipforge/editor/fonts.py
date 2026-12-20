@@ -11,7 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from urllib.parse import urlsplit
+
 import requests
+
+from clipforge.security import validate_http_url
 from fontTools.ttLib import TTFont
 
 logger = logging.getLogger(__name__)
@@ -324,7 +328,16 @@ def _download_google_font_ttf(family: str, weight: int, dest_path: Path) -> Path
             ttf_urls = re.findall(r"https://[^\s'\")]+\.(?:ttf|otf)", css_resp.text)
             if not ttf_urls:
                 continue
-            font_resp = requests.get(ttf_urls[0], timeout=20)
+            font_url = validate_http_url(
+                ttf_urls[0],
+                allow_localhost=False,
+                allow_private_ips=False,
+                require_https=True,
+            )
+            host = (urlsplit(font_url).hostname or "").lower()
+            if host != "fonts.gstatic.com" and not host.endswith(".gstatic.com"):
+                continue
+            font_resp = requests.get(font_url, timeout=20)
             font_resp.raise_for_status()
             if not is_valid_font_bytes(font_resp.content):
                 continue

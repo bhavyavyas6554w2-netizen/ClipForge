@@ -12,16 +12,50 @@
 ClipForge is distributed as a **public GitHub template repository**. Whenever you deploy your own automation pipeline:
 
 1. **Always create a private repository** when clicking **"Use this template"**. Never run your live automation workflows, logs, or account configurations from a public fork or public repo.
-2. **Never commit secrets or session artifacts** to Git, issues, or pull requests:
-   - `.env` (or `.env.*` other than `.env.example`)
-   - `credentials.json` (Google Drive / YouTube OAuth client secrets or Service Account JSON)
-   - `token.json` and `youtube_token.json` (OAuth refresh/access tokens)
-   - `cookies.txt` (Netscape browser cookies for `yt-dlp`)
-   - `*.pem`, `*.key` (SSH keys for VPS offload)
-3. **Store credentials only in secure secret stores**:
-   - **GitHub Actions:** Store OAuth JSON (`GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON`), Gmail App Passwords (`GMAIL_APP_PASSWORD`), Meta Graph API tokens (`INSTAGRAM_ACCESS_TOKEN`, `FACEBOOK_ACCESS_TOKEN`), LLM keys (`FREELLM_API_KEY`), and VPS SSH keys (`VPS_SSH_KEY`) strictly in **Settings → Secrets and variables → Actions**.
-   - **External VPS:** Store secrets only in a restricted `.env` file (e.g., `chmod 600 .env`) and secure OAuth JSON files outside public web roots.
-4. **Rotate leaked credentials immediately:** If an OAuth token, Gmail App Password, Meta access token, or `cookies.txt` is ever exposed, revoke and regenerate it at the provider immediately.
+2. **Never commit secrets or session artifacts** to Git, issues, PRs, or `VITE_*` frontend variables:
+   - `.env`, `.env.*`, `web/.env*`, `landing/.env*` (only `.env.example` belongs in Git)
+   - `credentials.json`, `credentials*.json`, `client_secret*.json`, `*service_account*.json`
+   - `token.json`, `token*.json`, `youtube_token.json`
+   - `cookies.txt`, `*.cookies.txt`
+   - `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `id_rsa*`, `id_ed25519*`
+   - `temp/` working state, rendered `.mp4` outputs, or local media/logs
+
+### Repository Files vs. GitHub Actions Secrets / Variables
+
+| Configuration Item | Safe in Repo (`config.json` / `.env.example`)? | Must Stay in `.env` / GitHub Secrets? |
+| --- | --- | --- |
+| Public source YouTube handles / IDs, UI presets, fonts, schedule hours | Yes (`config.json`) | No |
+| Env variable **names** (`api_key_env_var`, `discovery_api_key_env_var`) | Yes (identifier only) | **Raw token value** stays in Secrets |
+| Google OAuth JSON & Tokens (`GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON`, `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON`) | Never | **Yes (GitHub Secrets / `chmod 600`)** |
+| Meta Graph API Tokens & IDs (`INSTAGRAM_ACCESS_TOKEN`, `FACEBOOK_ACCESS_TOKEN`) | Never | **Yes (GitHub Secrets)** |
+| LLM API Keys (`FREELLM_API_KEY`) & Campaign API Keys (`CAMPAIGN_DISCOVERY_API_KEY`) | Never | **Yes (GitHub Secrets)** |
+| Gmail SMTP (`GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO`) | Never | **Yes (GitHub Secrets)** |
+| YouTube Cookies (`YT_COOKIES_TXT` / `cookies.txt`) | Never | **Yes (GitHub Secrets / `chmod 600`)** |
+| VPS SSH Key & Host (`VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`, `VPS_HOST`, `VPS_USER`, `VPS_WORK_DIR`) | Never | **Yes (GitHub Secrets)** |
+| Non-secret feature toggles (`CLIPFORGE_USE_VPS`, `CLIPFORGE_TIMEZONE`) | GitHub Actions Variables (`vars.*`) | No |
+
+3. **VPS & Local Hardening Guidelines:**
+   - Restrict local credential and `.env` file permissions (`chmod 600 .env credentials.json token.json youtube_token.json cookies.txt`). ClipForge automatically sets `0600` on generated token and temporary cookie files on POSIX systems.
+   - Pin your VPS host fingerprint in `secrets.VPS_KNOWN_HOSTS` (generated via `ssh-keyscan -H <host>`) to enforce strict host-key verification on GitHub-to-VPS SSH jobs.
+   - Keep `clipforge analytics-serve` bound strictly to `127.0.0.1` (default). Never expose the local Studio HTTP bridge directly to the public internet without a reverse proxy and authentication; CORS is restricted to loopback origins (`localhost` / `127.0.0.1`).
+   - Do **not** set `VITE_*` secrets in `web/` or `landing/` — Vite bundles `VITE_*` variables statically into client-side JavaScript.
+
+## Automated CI Guardrails
+
+ClipForge runs `scripts/secret_scan.py` in `.github/workflows/ci.yml` on every push and pull request to fail builds automatically if any API key, OAuth token, private key, local user path, or credential file is tracked or introduced. Enable **GitHub Secret Scanning** and **Push Protection** in repository security settings as an additional layer of defense.
+
+## Incident Response & Git History Scrubbing
+
+If any credential is ever committed (even briefly):
+1. **Revoke & rotate the credential immediately** at the provider (Google Cloud Console, YouTube/Meta Developer Portal, Gmail App Passwords, LLM provider, or regenerate VPS SSH keys).
+2. **Purge it from Git history** (note: force-push rewrites commit SHAs for all collaborators):
+   ```bash
+   pip install git-filter-repo
+   git filter-repo --invert-paths --path <leaked-file>
+   # or replace leaked literal strings:
+   # git filter-repo --replace-text expressions.txt
+   git push --force --all
+   ```
 
 ## Reporting a Vulnerability
 

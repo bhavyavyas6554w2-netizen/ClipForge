@@ -1,0 +1,41 @@
+name: Notify Private Repo Sync
+
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send repository_dispatch to private deployment repo
+        env:
+          PRIVATE_SYNC_TOKEN: ${{ secrets.PRIVATE_SYNC_TOKEN }}
+          PRIVATE_SYNC_REPO: ${{ secrets.PRIVATE_SYNC_REPO }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PRIVATE_SYNC_TOKEN:-}" ] || [ -z "${PRIVATE_SYNC_REPO:-}" ]; then
+            echo "PRIVATE_SYNC_TOKEN or PRIVATE_SYNC_REPO not configured; skipping instant sync notification."
+            exit 0
+          fi
+          if [[ ! "$PRIVATE_SYNC_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Invalid PRIVATE_SYNC_REPO format '$PRIVATE_SYNC_REPO' (expected owner/repo)." >&2
+            exit 1
+          fi
+          if [[ "${PRIVATE_SYNC_REPO,,}" == "${GITHUB_REPOSITORY,,}" ]]; then
+            echo "PRIVATE_SYNC_REPO matches current repository (${GITHUB_REPOSITORY}); skipping self-dispatch."
+            exit 0
+          fi
+
+          curl -fsSL -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${PRIVATE_SYNC_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/${PRIVATE_SYNC_REPO}/dispatches" \
+            -d '{"event_type":"upstream-clipforge-updated"}'
+
+          echo "Dispatched upstream-clipforge-updated to ${PRIVATE_SYNC_REPO}."

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,12 +33,16 @@ def _try_synthesize_speech_wav(text: str, wav_path: Path) -> bool:
     ps_script = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-        f"$s.SetOutputToWaveFile('{str(wav_path).replace(chr(39), chr(39)*2)}'); "
-        f"$s.Speak('{text.replace(chr(39), chr(39)*2)}'); "
+        "$s.SetOutputToWaveFile($env:CLIPFORGE_TTS_WAV); "
+        "$s.Speak($env:CLIPFORGE_TTS_TEXT); "
         "$s.Dispose()"
     )
+    proc_env = os.environ.copy()
+    proc_env["CLIPFORGE_TTS_WAV"] = str(wav_path)
+    proc_env["CLIPFORGE_TTS_TEXT"] = text
     proc = subprocess.run(
         ["powershell", "-NoProfile", "-Command", ps_script],
+        env=proc_env,
         capture_output=True,
         text=True,
         check=False,

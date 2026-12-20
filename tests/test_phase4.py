@@ -565,7 +565,7 @@ def test_custom_platform_uploader_multipart_json_dry_run_and_secret_hygiene(
             enabled=True,
             endpoint_url="https://api.mysocial.test/v1/upload",
             auth_type="bearer",
-            api_key_env_var="ghp_rawSecretTokenValue123456",
+            api_key_env_var="ghp_test_fixture",  # secret-scan: allow
         ),
     )
     bad_res = upload_to_custom_platform(clip, meta, bad_plat, dry_run=False)

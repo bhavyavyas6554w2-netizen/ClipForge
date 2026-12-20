@@ -21,6 +21,11 @@ from clipforge.campaigns import (
 )
 from clipforge.config import AppConfig, ChannelConfig, ScheduleConfig
 from clipforge.editor import edit_clip, probe_video_info
+from clipforge.security import (
+    ensure_within_dir,
+    redact_secrets,
+    sanitize_filename_component,
+)
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
@@ -309,7 +314,7 @@ def list_queued_clips_from_drive(
             try:
                 sidecar = drive_client.read_json_file(meta_file.id)
             except Exception as exc:
-                logger.warning("Failed reading Drive sidecar %s: %s", meta_file.name, exc)
+                logger.warning("Failed reading Drive sidecar %s: %s", meta_file.name, redact_secrets(str(exc)))
 
         clip_id = str(vf.app_properties.get("clip_id") or sidecar.get("clip_id") or base)
         created_dt = (
@@ -502,12 +507,14 @@ def move_overflow_clips_to_pclips(
             moved += 1
         elif clip.local_video_path and local_pclips_dir is not None:
             local_pclips_dir.mkdir(parents=True, exist_ok=True)
-            dest_mp4 = local_pclips_dir / clip.local_video_path.name
+            safe_mp4_name = sanitize_filename_component(clip.local_video_path.name, fallback="clip.mp4", allow_spaces=True)
+            dest_mp4 = ensure_within_dir(local_pclips_dir / safe_mp4_name, local_pclips_dir)
             shutil.move(str(clip.local_video_path), str(dest_mp4))
             if clip.local_metadata_path and clip.local_metadata_path.is_file():
                 meta_payload = dict(clip.sidecar)
                 meta_payload["queued_at"] = stamp
-                dest_meta = local_pclips_dir / clip.local_metadata_path.name
+                safe_meta_name = sanitize_filename_component(clip.local_metadata_path.name, fallback="clip.json", allow_spaces=True)
+                dest_meta = ensure_within_dir(local_pclips_dir / safe_meta_name, local_pclips_dir)
                 dest_meta.write_text(json.dumps(meta_payload, indent=2, ensure_ascii=False), encoding="utf-8")
                 clip.local_metadata_path.unlink(missing_ok=True)
             moved += 1
@@ -539,12 +546,15 @@ def _mark_clip_uploaded(
             )
     elif clip.local_video_path and local_uploaded_dir is not None:
         local_uploaded_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(clip.local_video_path), str(local_uploaded_dir / clip.local_video_path.name))
+        safe_mp4_name = sanitize_filename_component(clip.local_video_path.name, fallback="clip.mp4", allow_spaces=True)
+        dest_mp4 = ensure_within_dir(local_uploaded_dir / safe_mp4_name, local_uploaded_dir)
+        shutil.move(str(clip.local_video_path), str(dest_mp4))
         if clip.local_metadata_path and clip.local_metadata_path.is_file():
             payload = dict(clip.sidecar)
             payload["upload_status"] = "uploaded"
             payload["uploaded_at"] = datetime.now(timezone.utc).isoformat()
-            dest_meta = local_uploaded_dir / clip.local_metadata_path.name
+            safe_meta_name = sanitize_filename_component(clip.local_metadata_path.name, fallback="clip.json", allow_spaces=True)
+            dest_meta = ensure_within_dir(local_uploaded_dir / safe_meta_name, local_uploaded_dir)
             dest_meta.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
             clip.local_metadata_path.unlink(missing_ok=True)
 
@@ -682,7 +692,9 @@ def _execute_clip_upload_with_policy_gate(
 
     if drive_client is not None and clip.drive_video_file_id:
         with tempfile.TemporaryDirectory(prefix="clipforge_upload_") as tmp_dir_str:
-            local_mp4 = Path(tmp_dir_str) / clip.filename
+            tmp_dir = Path(tmp_dir_str)
+            safe_name = sanitize_filename_component(clip.filename, fallback="clip.mp4", allow_spaces=True)
+            local_mp4 = ensure_within_dir(tmp_dir / safe_name, tmp_dir)
             drive_client.download_file(clip.drive_video_file_id, local_mp4)
             return _run_for_path(local_mp4)
 
@@ -1268,12 +1280,13 @@ def run_edit_window(
         if upload_drive and client is not None and clip_rec.drive_file_id:
             with tempfile.TemporaryDirectory(prefix="clipforge_editwin_") as tmp_dir_str:
                 tmp_dir = Path(tmp_dir_str)
-                raw_mp4 = tmp_dir / clip_rec.filename
+                safe_name = sanitize_filename_component(clip_rec.filename, fallback="clip.mp4", allow_spaces=True)
+                raw_mp4 = ensure_within_dir(tmp_dir / safe_name, tmp_dir)
                 client.download_file(clip_rec.drive_file_id, raw_mp4)
                 raw_meta: Path | None = None
                 sidecar_data: dict[str, Any] = {}
                 if clip_rec.metadata_file_id:
-                    raw_meta = tmp_dir / f"{raw_mp4.stem}.json"
+                    raw_meta = ensure_within_dir(tmp_dir / f"{raw_mp4.stem}.json", tmp_dir)
                     client.download_file(clip_rec.metadata_file_id, raw_meta)
                     try:
                         sidecar_data = json.loads(raw_meta.read_text(encoding="utf-8"))

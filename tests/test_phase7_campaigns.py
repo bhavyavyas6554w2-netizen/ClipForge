@@ -107,7 +107,7 @@ def test_load_config_campaigns_defaults_and_active_briefs(
                 "campaigns": {
                     "enabled": True,
                     "discovery_feed_url": "https://feeds.example.com/campaigns.json",
-                    "discovery_api_key_env_var": "sk-raw-secret-accident",
+                    "discovery_api_key_env_var": "sk-test-fixture",  # secret-scan: allow
                     "filters": {
                         "min_cpm_usd": 2.0,
                         "min_remaining_budget_usd": 1000,

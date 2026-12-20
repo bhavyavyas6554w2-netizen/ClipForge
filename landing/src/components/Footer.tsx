@@ -136,7 +136,7 @@ export function Footer({
                     <a
                       href={link.href}
                       target={link.href.startsWith('http') ? '_blank' : undefined}
-                      rel={link.href.startsWith('http') ? 'noreferrer' : undefined}
+                      rel={link.href.startsWith('http') ? 'noopener noreferrer' : undefined}
                       className="text-xs text-[var(--cf-ink-soft)] transition hover:text-[var(--cf-ink)]"
                     >
                       {link.label}

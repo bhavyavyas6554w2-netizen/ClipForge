@@ -10,6 +10,7 @@ from typing import Any
 import requests
 
 from clipforge.config import CustomPlatformConfig, is_valid_env_var_name
+from clipforge.security import redact_secrets, validate_http_url
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -56,6 +57,7 @@ def upload_to_custom_platform(
     auth_type = (up.auth_type or "bearer").strip().lower()
     env_var = (up.api_key_env_var or "").strip()
     headers = dict(up.extra_headers)
+    token = ""
 
     if auth_type != "none":
         if env_var and not is_valid_env_var_name(env_var):
@@ -114,6 +116,7 @@ def upload_to_custom_platform(
     payload_mode = (up.payload_mode or "multipart_file").strip().lower()
 
     try:
+        endpoint_url = validate_http_url(up.endpoint_url)
         if payload_mode == "json_video_url":
             if not metadata.video_url:
                 return PlatformUploadResult(
@@ -124,19 +127,20 @@ def upload_to_custom_platform(
                     status="missing_video_url",
                     error="json_video_url mode requires metadata.video_url (or --video-url / PUBLIC_VIDEO_BASE_URL).",
                 )
+            safe_video_url = validate_http_url(metadata.video_url)
             json_body: dict[str, Any] = {
                 "clip_id": metadata.clip_id,
                 "title": metadata.title,
                 "description": metadata.description,
                 "tags": list(metadata.tags),
                 "channel_name": metadata.channel_name,
-                "video_url": metadata.video_url,
+                "video_url": safe_video_url,
                 **up.extra_fields,
             }
             resp = _send_http_request(
                 http,
                 method,
-                up.endpoint_url,
+                endpoint_url,
                 json=json_body,
                 headers=headers,
                 timeout=request_timeout_seconds,
@@ -165,7 +169,7 @@ def upload_to_custom_platform(
                 resp = _send_http_request(
                     http,
                     method,
-                    up.endpoint_url,
+                    endpoint_url,
                     data=form_data,
                     files={field_name: (video_path.name, fh, "video/mp4")},
                     headers=headers,
@@ -196,12 +200,13 @@ def upload_to_custom_platform(
             details={"platform_name": platform_cfg.name, "response": resp_data},
         )
     except Exception as exc:
-        logger.error("Custom platform '%s' upload failed: %s", plat_id, exc)
+        safe_err = redact_secrets(str(exc), [token])
+        logger.error("Custom platform '%s' upload failed: %s", plat_id, safe_err)
         return PlatformUploadResult(
             platform=plat_id,
             clip_id=metadata.clip_id,
             success=False,
             dry_run=False,
             status="error",
-            error=str(exc),
+            error=safe_err,
         )

@@ -33,7 +33,7 @@ dependencies = [
     "deno>=2.9.8",
     "bgutil-ytdlp-pot-provider>=2.0.2",
     "python-dotenv>=1.0.1",
-    "requests>=2.32.3",
+    "requests>=2.32.4",
     "faster-whisper>=1.1.0",
     "librosa>=0.10.2",
     "google-api-python-client>=2.150.0",
@@ -41,8 +41,8 @@ dependencies = [
     "google-auth-oauthlib>=1.2.1",
     "mediapipe>=0.10.14",
     "opencv-python>=4.10.0",
-    "Pillow>=10.0.0",
-    "fonttools>=4.53.0",
+    "Pillow>=10.3.0",
+    "fonttools>=4.60.2",
 ]
 
 [project.urls]

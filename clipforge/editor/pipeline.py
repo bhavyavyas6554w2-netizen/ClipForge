@@ -13,6 +13,7 @@ from typing import Any
 
 from clipforge.campaigns.models import CampaignBrief
 from clipforge.config import DriveConfig, EditorConfig
+from clipforge.security import ensure_within_dir, sanitize_filename_component
 from clipforge.editor.branding import (
     create_end_card_png,
     create_watermark_png,
@@ -264,8 +265,9 @@ def edit_clip(
 
     dest_dir = Path(output_dir or editor_cfg.output_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
-    out_mp4 = dest_dir / f"{clip_id}_edited.mp4"
-    out_meta = dest_dir / f"{clip_id}_edited.json"
+    safe_clip_stem = sanitize_filename_component(clip_id, fallback="clip")
+    out_mp4 = ensure_within_dir(dest_dir / f"{safe_clip_stem}_edited.mp4", dest_dir)
+    out_meta = ensure_within_dir(dest_dir / f"{safe_clip_stem}_edited.json", dest_dir)
 
     with tempfile.TemporaryDirectory(prefix="clipforge_edit_") as tmp_dir_str:
         work_dir = Path(tmp_dir_str)
@@ -572,11 +574,12 @@ def edit_clip_from_drive(
 
     with tempfile.TemporaryDirectory(prefix="clipforge_drive_edit_") as tmp_dir_str:
         tmp_dir = Path(tmp_dir_str)
-        raw_mp4 = tmp_dir / f"{drive_file_id}.mp4"
+        safe_drive_stem = sanitize_filename_component(drive_file_id, fallback="drive_clip")
+        raw_mp4 = ensure_within_dir(tmp_dir / f"{safe_drive_stem}.mp4", tmp_dir)
         client.download_file(drive_file_id, raw_mp4)
         raw_meta: Path | None = None
         if metadata_file_id:
-            raw_meta = tmp_dir / f"{drive_file_id}.json"
+            raw_meta = ensure_within_dir(tmp_dir / f"{safe_drive_stem}.json", tmp_dir)
             client.download_file(metadata_file_id, raw_meta)
 
         return edit_clip(

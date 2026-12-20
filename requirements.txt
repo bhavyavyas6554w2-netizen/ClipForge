@@ -3,7 +3,7 @@ yt-dlp[default]>=2026.12.12
 deno>=2.9.8
 bgutil-ytdlp-pot-provider>=2.0.2
 python-dotenv>=1.0.1
-requests>=2.32.3
+requests>=2.32.4
 pytest>=8.3.0
 
 # Phase 2 dependencies
@@ -16,5 +16,5 @@ google-auth-oauthlib>=1.2.1
 # Phase 3 dependencies
 mediapipe>=0.10.14
 opencv-python>=4.10.0
-Pillow>=10.0.0
-fonttools>=4.53.0
+Pillow>=10.3.0
+fonttools>=4.60.2

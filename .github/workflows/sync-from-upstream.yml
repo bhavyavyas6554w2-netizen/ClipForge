@@ -1,0 +1,117 @@
+name: Sync Updates from Upstream ClipForge
+
+on:
+  schedule:
+    # Daily sync at 09:00 UTC
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream_repo:
+        description: "Upstream GitHub repository (owner/repo) to sync from"
+        required: false
+        default: "bhavyavyas6554w2-netizen/ClipForge"
+        type: string
+  repository_dispatch:
+    types: [upstream-clipforge-updated]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: clipforge-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-from-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check upstream self-skip guard
+        id: guard
+        env:
+          UPSTREAM_REPO: ${{ inputs.upstream_repo || vars.UPSTREAM_REPO || 'bhavyavyas6554w2-netizen/ClipForge' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$UPSTREAM_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "Invalid UPSTREAM_REPO format: '$UPSTREAM_REPO' (expected owner/repo)." >&2
+            exit 1
+          fi
+          echo "upstream_repo=$UPSTREAM_REPO" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REPOSITORY,,}" == "${UPSTREAM_REPO,,}" ]]; then
+            echo "Running on upstream repository itself (${GITHUB_REPOSITORY}); skipping downstream sync."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout local repository
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+
+      - name: Sync code & merge new config defaults from upstream
+        if: steps.guard.outputs.skip != 'true'
+        env:
+          UPSTREAM_REPO: ${{ steps.guard.outputs.upstream_repo }}
+        run: |
+          set -euo pipefail
+          if ! command -v rsync >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends rsync
+          fi
+
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          echo "Cloning upstream https://github.com/${UPSTREAM_REPO}.git (main)..."
+          git clone --depth 1 --single-branch --branch main \
+            "https://github.com/${UPSTREAM_REPO}.git" "$TMP_DIR/upstream"
+
+          # Sync core code & app directories only; never touch .github/workflows/, config.json, temp/, or credentials.
+          for dir in clipforge web landing scripts tests; do
+            if [ -d "$TMP_DIR/upstream/$dir" ]; then
+              mkdir -p "$dir"
+              rsync -a --delete \
+                --exclude='__pycache__/' \
+                --exclude='*.pyc' \
+                --exclude='node_modules/' \
+                --exclude='dist/' \
+                --exclude='.env' \
+                --exclude='.env.*' \
+                "$TMP_DIR/upstream/$dir/" "$dir/"
+            fi
+          done
+
+          # Sync shared root files (explicitly excluding config.json, workflows, and secret/runtime files).
+          for file in requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore; do
+            if [ -f "$TMP_DIR/upstream/$file" ]; then
+              rsync -a "$TMP_DIR/upstream/$file" "$file"
+            fi
+          done
+
+          # Deep-merge only newly added upstream keys into local config.json without overwriting user values.
+          python3 scripts/merge_config_defaults.py \
+            --upstream "$TMP_DIR/upstream/config.json" \
+            --local config.json
+
+      - name: Commit and push synced updates
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          set -euo pipefail
+          if [ -z "$(git status --porcelain)" ]; then
+            echo "Already up to date with upstream ClipForge."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A -- \
+            clipforge web landing scripts tests \
+            requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore config.json
+
+          if git diff --cached --quiet; then
+            echo "No synced changes to commit."
+            exit 0
+          fi
+
+          git commit -m "chore: auto-sync latest updates from upstream ClipForge"
+          git push origin HEAD:main
