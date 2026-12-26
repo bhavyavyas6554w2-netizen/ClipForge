@@ -1132,5 +1132,15 @@ export function createDefaultConfig(): ClipForgeConfig {
       submissions_file: 'temp/campaign_submissions.json',
       active_campaigns: [],
     },
+    healer: {
+      enabled: true,
+      mode: 'hybrid',
+      max_attempts_per_error: 2,
+      max_auto_push_files: 3,
+      max_auto_push_changed_lines: 120,
+      rerun_failed_workflow: true,
+      notify_gmail_on_fix: true,
+      notify_gmail_on_escalation: true,
+    },
   };
 }

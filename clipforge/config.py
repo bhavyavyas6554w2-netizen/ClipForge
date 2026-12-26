@@ -40,6 +40,7 @@ SUPPORTED_MUSIC_VOLUME_MODES = ("auto", "manual")
 SUPPORTED_MUSIC_MOODS = ("hype", "gaming", "chill", "suspense", "cinematic", "comedy")
 SUPPORTED_MUSIC_ENERGIES = ("high", "medium", "low")
 SUPPORTED_STORAGE_MODES = ("auto", "lite_15gb", "high_capacity")
+SUPPORTED_HEALER_MODES = ("hybrid", "auto_push", "pr", "dry_run")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -487,6 +488,21 @@ class CustomPlatformConfig:
 
 
 @dataclass(frozen=True)
+class HealerConfig:
+    """Configuration for built-in self-healing AI bug fixer (ClipForge Fix)."""
+
+    enabled: bool = True
+    mode: str = "hybrid"
+    max_attempts_per_error: int = 2
+    max_auto_push_files: int = 3
+    max_auto_push_changed_lines: int = 120
+    rerun_failed_workflow: bool = True
+    notify_gmail_on_fix: bool = True
+    notify_gmail_on_escalation: bool = True
+    state_file: Path = PROJECT_ROOT / "temp" / "healer_state.json"
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Top-level application configuration."""
 
@@ -505,6 +521,7 @@ class AppConfig:
     gmail_alert: GmailAlertConfig | None = None
     custom_platforms: list[CustomPlatformConfig] = field(default_factory=list)
     campaigns: CampaignsConfig = field(default_factory=CampaignsConfig)
+    healer: HealerConfig = field(default_factory=HealerConfig)
     raw: dict[str, Any] = field(default_factory=dict)
 
     def get_channel(self, identifier: str) -> ChannelConfig | None:
@@ -1152,6 +1169,28 @@ def load_config(
         ),
     )
 
+    healer_raw = data.get("healer") or {}
+    if not isinstance(healer_raw, dict):
+        healer_raw = {}
+    raw_healer_mode = str(healer_raw.get("mode") or "hybrid").strip().lower()
+    healer_mode = raw_healer_mode if raw_healer_mode in SUPPORTED_HEALER_MODES else "hybrid"
+    healer = HealerConfig(
+        enabled=bool(healer_raw.get("enabled", True)),
+        mode=healer_mode,
+        max_attempts_per_error=max(1, int(healer_raw.get("max_attempts_per_error", 2))),
+        max_auto_push_files=max(1, int(healer_raw.get("max_auto_push_files", 3))),
+        max_auto_push_changed_lines=max(
+            1, int(healer_raw.get("max_auto_push_changed_lines", 120))
+        ),
+        rerun_failed_workflow=bool(healer_raw.get("rerun_failed_workflow", True)),
+        notify_gmail_on_fix=bool(healer_raw.get("notify_gmail_on_fix", True)),
+        notify_gmail_on_escalation=bool(healer_raw.get("notify_gmail_on_escalation", True)),
+        state_file=_resolve_path(
+            str(healer_raw.get("state_file") or "temp/healer_state.json"),
+            base_dir,
+        ),
+    )
+
     return AppConfig(
         brand_name=brand_name,
         channels=channels,
@@ -1168,5 +1207,6 @@ def load_config(
         gmail_alert=gmail_alert,
         custom_platforms=custom_platforms,
         campaigns=campaigns,
+        healer=healer,
         raw=data,
     )

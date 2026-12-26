@@ -12,6 +12,7 @@ import type {
   CustomPlatformConfig,
   FacecamLayout,
   FacecamPosition,
+  HealerMode,
   MusicEnergy,
   MusicMood,
   MusicPoolStrategy,
@@ -211,6 +212,15 @@ function normalizePoTokenMode(raw: unknown): PoTokenMode {
 }
 
 const STORAGE_MODE_SET = new Set<StorageMode>(['auto', 'lite_15gb', 'high_capacity']);
+const HEALER_MODE_SET = new Set<HealerMode>(['hybrid', 'auto_push', 'pr', 'dry_run']);
+
+function normalizeHealerMode(raw: unknown): HealerMode {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as HealerMode;
+    if (HEALER_MODE_SET.has(k)) return k;
+  }
+  return 'hybrid';
+}
 
 function normalizeStorageMode(raw: unknown): StorageMode {
   if (typeof raw === 'string') {
@@ -585,6 +595,7 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
   const uploaderRaw = asRecord(data.uploader);
   const campaignsRaw = asRecord(data.campaigns);
   const campFiltersRaw = asRecord(campaignsRaw.filters);
+  const healerRaw = asRecord(data.healer);
 
   const normalizedMusicTracks: MusicTrackConfig[] = Array.isArray(musicRaw.tracks)
     ? musicRaw.tracks
@@ -1187,6 +1198,37 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       ),
       active_campaigns: activeCampaigns,
     },
+    healer: {
+      enabled: asBool(healerRaw.enabled, defaults.healer.enabled),
+      mode: normalizeHealerMode(healerRaw.mode ?? defaults.healer.mode),
+      max_attempts_per_error: Math.max(
+        1,
+        asInt(healerRaw.max_attempts_per_error, defaults.healer.max_attempts_per_error),
+      ),
+      max_auto_push_files: Math.max(
+        1,
+        asInt(healerRaw.max_auto_push_files, defaults.healer.max_auto_push_files),
+      ),
+      max_auto_push_changed_lines: Math.max(
+        1,
+        asInt(
+          healerRaw.max_auto_push_changed_lines,
+          defaults.healer.max_auto_push_changed_lines,
+        ),
+      ),
+      rerun_failed_workflow: asBool(
+        healerRaw.rerun_failed_workflow,
+        defaults.healer.rerun_failed_workflow,
+      ),
+      notify_gmail_on_fix: asBool(
+        healerRaw.notify_gmail_on_fix,
+        defaults.healer.notify_gmail_on_fix,
+      ),
+      notify_gmail_on_escalation: asBool(
+        healerRaw.notify_gmail_on_escalation,
+        defaults.healer.notify_gmail_on_escalation,
+      ),
+    },
   };
 
   return { config: normalized, warnings };
@@ -1544,6 +1586,19 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
           enabled: Boolean(c.enabled),
         };
       }),
+    },
+    healer: {
+      enabled: Boolean(cfg.healer.enabled),
+      mode: normalizeHealerMode(cfg.healer.mode),
+      max_attempts_per_error: Math.max(1, Math.round(cfg.healer.max_attempts_per_error)),
+      max_auto_push_files: Math.max(1, Math.round(cfg.healer.max_auto_push_files)),
+      max_auto_push_changed_lines: Math.max(
+        1,
+        Math.round(cfg.healer.max_auto_push_changed_lines),
+      ),
+      rerun_failed_workflow: Boolean(cfg.healer.rerun_failed_workflow),
+      notify_gmail_on_fix: Boolean(cfg.healer.notify_gmail_on_fix),
+      notify_gmail_on_escalation: Boolean(cfg.healer.notify_gmail_on_escalation),
     },
   };
 }

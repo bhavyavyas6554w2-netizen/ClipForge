@@ -407,6 +407,19 @@ export interface CustomPlatformConfig {
   analytics: CustomPlatformAnalyticsConfig;
 }
 
+export type HealerMode = 'hybrid' | 'auto_push' | 'pr' | 'dry_run';
+
+export interface HealerConfig {
+  enabled: boolean;
+  mode: HealerMode;
+  max_attempts_per_error: number;
+  max_auto_push_files: number;
+  max_auto_push_changed_lines: number;
+  rerun_failed_workflow: boolean;
+  notify_gmail_on_fix: boolean;
+  notify_gmail_on_escalation: boolean;
+}
+
 export interface ClipForgeConfig {
   brand_name: string;
   channels: ChannelConfig[];
@@ -421,6 +434,7 @@ export interface ClipForgeConfig {
   uploader: UploaderConfig;
   custom_platforms: CustomPlatformConfig[];
   campaigns: CampaignsConfig;
+  healer: HealerConfig;
 }
 
 export type StudioSectionId =

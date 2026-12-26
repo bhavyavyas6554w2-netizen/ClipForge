@@ -24,6 +24,7 @@ STATE_FILENAMES: dict[str, str] = {
     "scheduler_state": "scheduler_state.json",
     "ingestion_state": "ingestion_state.json",
     "campaign_submissions": "campaign_submissions.json",
+    "healer_state": "healer_state.json",
 }
 
 

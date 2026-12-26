@@ -312,6 +312,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | [`.github/workflows/manual-clip.yml`](.github/workflows/manual-clip.yml) | On-demand `workflow_dispatch` | Clips & edits a single video URL (including 1.5h-sectioned 6h–24h VODs with cleanup), 3-day artifact & Drive `Cclips/` |
 | [`.github/workflows/upload-scheduler.yml`](.github/workflows/upload-scheduler.yml) | `0,10,20,30,40,50 7 * * *` + manual dispatch | Executes one 10-min slot (`schedule-slot`) or full day (`schedule-day`) with Drive state sync & quota-aware deletion |
 | [`.github/workflows/backlog-alert.yml`](.github/workflows/backlog-alert.yml) | Daily `08:00 UTC` + manual dispatch | Checks `Pclips/` for clips `>= 7` days old and sends Gmail alert |
+| [`.github/workflows/clipforge-fix.yml`](.github/workflows/clipforge-fix.yml) | `workflow_run` on pipeline failure + manual dispatch | Self-healing AI bug fixer (`ClipForge Fix`): diagnoses failed runs, patches allowlisted code, runs `pytest` + `secret_scan`, and auto-pushes or opens a PR |
 | [`.github/workflows/sync-from-upstream.yml`](.github/workflows/sync-from-upstream.yml) | Daily `09:00 UTC` + manual / `repository_dispatch` | Syncs core code & merges new `config.json` defaults from upstream without overwriting private settings |
 | [`.github/workflows/notify-private-sync.yml`](.github/workflows/notify-private-sync.yml) | Push to `main` (optional) | Triggers instant `repository_dispatch` sync in a private deployment repo when sync secrets are configured |
 | [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml) | Push to `main` touching `landing/**` | Builds `landing/` and deploys to GitHub Pages (automatically skipped on private repos) |
@@ -337,6 +338,16 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |
 | **External VPS Offload** | `VPS_HOST`, `VPS_USER`, `VPS_PORT`, `VPS_SSH_KEY`, `VPS_WORK_DIR` | SSH connection details when `CLIPFORGE_USE_VPS == 'true'` |
 | **Instant Auto-Sync (Optional)** | `PRIVATE_SYNC_TOKEN`, `PRIVATE_SYNC_REPO` | Fine-grained PAT (`Contents: Read & write`) and target `owner/repo` on the upstream repo for instant `repository_dispatch` sync |
+| **Workflow Self-Healing (Optional)** | `HEALER_PAT` | Optional PAT with `workflow` scope only if you want `ClipForge Fix` to auto-PR edits inside `.github/workflows/` (standard code fixes work zero-config via default `GITHUB_TOKEN`) |
+
+### Built-In Self-Healing CI (`ClipForge Fix`)
+
+When you click **Use this template** to create your private repository, [`.github/workflows/clipforge-fix.yml`](.github/workflows/clipforge-fix.yml) enables self-healing CI out of the box using GitHub Actions' built-in `GITHUB_TOKEN` (no extra PAT required for standard Python/`config.json` fixes):
+
+- **Automatic Trigger (Private Repos Only):** Watches failures from `edit-pipeline.yml`, `upload-scheduler.yml`, `manual-clip.yml`, and `backlog-alert.yml` on `main` (skipped on the public template repo unless triggered manually via `workflow_dispatch`; exits `0` cleanly if no AI API key secret is configured yet).
+- **Auth & Secret Safety:** Logs are scrubbed via `clipforge/security.py` before reaching any LLM. Missing credentials, expired OAuth tokens (`invalid_grant`, `401/403`), or YouTube cookie/CAPTCHA checks are classified as `auth_or_config_error` — code patching is skipped and an actionable Gmail alert is sent instead (never automating logins or scraping cookies).
+- **Guardrails & Verification Gate:** Protected paths (`.env*`, `reeeee/`, `*keys.txt`, `credentials*`, `token*`, `cookies*`, `scripts/secret_scan.py`, `clipforge/security.py`, `clipforge/healer/`, `clipforge-fix.yml`) are hard-blocked. Candidate patches must pass `py_compile`, full `pytest -v`, and `scripts/secret_scan.py` (with 1 retry before reverting).
+- **Hybrid Rollout & Loop Lock:** Safe diffs (`<= 3` files, `<= 120` changed lines, no workflow edits) auto-commit (`[clipforge-fix]`) and re-trigger the failed workflow; larger diffs open a Pull Request (`clipforge-fix/run-<id>`). A 24-hour loop lock (`max_attempts_per_error: 2` in `config.json` → `"healer"`) prevents infinite retries and escalates to Gmail.
 
 ### Auto-Sync Your Private Repo
 

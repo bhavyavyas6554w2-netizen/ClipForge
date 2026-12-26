@@ -476,6 +476,30 @@ def main(argv: list[str] | None = None) -> int:
         help="Immediately unlink downloaded source/chunk files and uploaded local outputs to conserve runner disk",
     )
 
+    # Built-in Self-Healing CI Bug Fixer (ClipForge Fix)
+    heal_parser = subparsers.add_parser(
+        "heal-run",
+        help="Diagnose and self-heal a failed GitHub Actions workflow run",
+    )
+    heal_parser.add_argument(
+        "--repo",
+        required=True,
+        type=str,
+        help="GitHub repository slug (owner/repo)",
+    )
+    heal_parser.add_argument(
+        "--run-id",
+        required=True,
+        type=int,
+        help="Failed GitHub Actions workflow run ID",
+    )
+    heal_parser.add_argument(
+        "--mode",
+        choices=["hybrid", "pr", "auto_push", "dry_run"],
+        default=None,
+        help="Override healer rollout mode from config.json",
+    )
+
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
     cfg = load_config(args.config)
@@ -1164,6 +1188,35 @@ def main(argv: list[str] | None = None) -> int:
         ):
             return 1
         return 0
+
+    if args.command == "heal-run":
+        from clipforge.healer.agent import heal_failed_run
+
+        try:
+            report = heal_failed_run(
+                cfg=cfg,
+                repo=args.repo,
+                run_id=args.run_id,
+                mode_override=args.mode,
+                repo_root=Path(args.config).resolve().parent,
+            )
+        except Exception as exc:
+            print(json.dumps({"status": "error", "error": str(exc)}, indent=2), file=sys.stderr)
+            return 1
+        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        if report.status in {
+            "auto_pushed",
+            "pr_opened",
+            "dry_run_passed",
+            "rerun_transient",
+            "no_ai_configured",
+            "disabled",
+            "escalated_auth_error",
+            "loop_locked",
+            "rollout_fallback_alert",
+        }:
+            return 0
+        return 1
 
     return 1
 

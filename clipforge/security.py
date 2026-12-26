@@ -89,6 +89,8 @@ _SENSITIVE_ENV_EXACT = {
     "VPS_USER",
     "VPS_SSH_KEY",
     "VPS_WORK_DIR",
+    "GITHUB_TOKEN",
+    "HEALER_PAT",
     "Authorization",
     "AUTHORIZATION",
 }

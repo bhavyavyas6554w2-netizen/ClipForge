@@ -130,6 +130,7 @@ def send_gmail_alert(
     smtp_factory: Callable[..., Any] | None = None,
     dry_run: bool = False,
     timeout_seconds: int = 20,
+    subject: str | None = None,
 ) -> GmailAlertResult:
     """Send a Gmail SMTP email alert (or simulate in dry-run mode)."""
     recipient = gmail_cfg.recipient_email if gmail_cfg else None
@@ -160,7 +161,7 @@ def send_gmail_alert(
     to_addr = gmail_cfg.recipient_email or gmail_cfg.email
 
     email_msg = EmailMessage()
-    email_msg["Subject"] = f"[{brand_name}] Backlog Alert: {aged_count} aged clip(s) in Pclips/"
+    email_msg["Subject"] = subject or f"[{brand_name}] Backlog Alert: {aged_count} aged clip(s) in Pclips/"
     email_msg["From"] = gmail_cfg.email
     email_msg["To"] = to_addr
     email_msg.set_content(message)
