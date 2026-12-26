@@ -20,7 +20,6 @@ import {
   RefreshCw,
   Scissors,
   ShieldCheck,
-  Smartphone,
   Smile,
   Sparkles,
   Subtitles,
@@ -43,7 +42,7 @@ import {
   type GitHubConnectionConfig,
   type ManualWorkflowRun,
 } from '../../utils/manualClip';
-import { PANEL_SWITCH_TRANSITION, SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../utils/motion';
+import { PANEL_SWITCH_TRANSITION, TACTILE_TAP } from '../../utils/motion';
 import { ShortsPreviewCanvas } from '../ShortsPreviewCanvas';
 import { BrandingPanel } from '../panels/BrandingPanel';
 import { FacecamPanel } from '../panels/FacecamPanel';
@@ -55,6 +54,7 @@ interface ManualViewProps {
   config: ClipForgeConfig;
   onChange: (updater: (prev: ClipForgeConfig) => ClipForgeConfig) => void;
   onNotify?: (kind: 'success' | 'warning' | 'error', text: string) => void;
+  onPreviewLabelChange?: (label: string) => void;
 }
 
 type ManualStyleTab = 'subtitles' | 'facecam' | 'branding';
@@ -84,7 +84,7 @@ function formatRunTimestamp(iso: string): string {
   return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
+export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }: ManualViewProps) {
   const [videoUrl, setVideoUrl] = useState('');
   const [thumbFailedUrl, setThumbFailedUrl] = useState<string | null>(null);
   const [maxClips, setMaxClips] = useState(3);
@@ -93,7 +93,6 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
   const [uploadToDrive, setUploadToDrive] = useState(true);
   const [autoUploadYouTube, setAutoUploadYouTube] = useState(false);
   const [styleTab, setStyleTab] = useState<ManualStyleTab>('subtitles');
-  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [showCliPreview, setShowCliPreview] = useState(false);
   const [copiedCli, setCopiedCli] = useState(false);
 
@@ -109,6 +108,7 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
   const [runs, setRuns] = useState<ManualWorkflowRun[]>([]);
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState<string | null>(null);
+  const [trackerOpen, setTrackerOpen] = useState(false);
 
   const urlCheck = useMemo(() => validateManualVideoUrl(videoUrl), [videoUrl]);
   const thumbFailed = Boolean(urlCheck.thumbnailUrl && thumbFailedUrl === urlCheck.thumbnailUrl);
@@ -152,6 +152,10 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
     : urlCheck.hostname
       ? urlCheck.hostname.replace(/^www\./, '')
       : 'Manual Clip';
+
+  useEffect(() => {
+    onPreviewLabelChange?.(previewLabel);
+  }, [onPreviewLabelChange, previewLabel]);
 
   const refreshRuns = useCallback(
     async (connToUse: GitHubConnectionConfig, silent = false) => {
@@ -290,6 +294,7 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
         'success',
         `Dispatched manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Polling run status...`,
       );
+      setTrackerOpen(true);
       window.setTimeout(() => {
         void refreshRuns(ghConn);
       }, 1600);
@@ -302,74 +307,8 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
     }
   };
 
-  const styleTabLabel =
-    styleTab === 'subtitles' ? 'Subtitles' : styleTab === 'facecam' ? 'Facecam' : 'Branding';
-
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start lg:gap-6 lg:overflow-hidden">
-      {/* Mobile Sticky 9:16 Live Preview Drawer (< lg) */}
-      <div className="sticky top-[62px] z-30 w-full shrink-0 lg:hidden">
-        <div className="cf-glass-panel overflow-hidden rounded-[22px]">
-          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="cf-recessed-surface flex h-8 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[9px] font-bold text-foreground">
-                9:16
-              </span>
-              <div className="min-w-0">
-                <div className="truncate text-xs font-semibold text-foreground">
-                  {config.editor.subtitles.font} · {styleTabLabel}
-                </div>
-                <div className="truncate font-mono text-[10px] text-muted-foreground tabular-nums">
-                  {maxClips} clip{maxClips === 1 ? '' : 's'} · {minDuration}–{maxDuration}s · No Music
-                </div>
-              </div>
-            </div>
-
-            <motion.button
-              type="button"
-              data-testid="manual-mobile-preview-toggle"
-              whileTap={TACTILE_TAP}
-              onClick={() => setMobilePreviewOpen((o) => !o)}
-              className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                mobilePreviewOpen
-                  ? 'border-transparent bg-primary text-primary-foreground'
-                  : 'border-border bg-accent text-foreground'
-              }`}
-            >
-              <Smartphone className="h-3.5 w-3.5" />
-              <span>{mobilePreviewOpen ? 'Hide Preview' : 'Preview 9:16'}</span>
-              {mobilePreviewOpen ? (
-                <ChevronUp className="h-3.5 w-3.5" />
-              ) : (
-                <ChevronDown className="h-3.5 w-3.5" />
-              )}
-            </motion.button>
-          </div>
-
-          <AnimatePresence initial={false}>
-            {mobilePreviewOpen && (
-              <motion.div
-                key="manual-mobile-preview-drawer"
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={SOFT_LAYOUT_SPRING}
-                className="overflow-hidden border-t border-border/60"
-              >
-                <div className="cf-scroll flex max-h-[68dvh] justify-center overflow-y-auto px-3 py-4">
-                  <ShortsPreviewCanvas
-                    config={config}
-                    onChange={onChange}
-                    hideMusicBadge
-                    sourceLabelOverride={previewLabel}
-                  />
-                </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </div>
-
+    <div className="mx-auto flex min-h-0 w-full max-w-[1680px] flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_344px] xl:grid-cols-[minmax(0,1fr)_364px] lg:items-stretch lg:gap-5 lg:overflow-hidden lg:px-3 lg:pt-2 lg:pb-1">
       {/* Left/Center Scrollable Workspace (Source URL, Clip Controls, Streamlined Style Panels) */}
       <section className="cf-scroll min-h-0 w-full flex-1 lg:h-full lg:overflow-y-auto lg:pr-2">
         <div className="mx-auto w-full max-w-3xl space-y-5 pb-6 lg:pb-10">
@@ -624,9 +563,18 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
         </div>
       </section>
 
-      {/* Right Rail: Live 9:16 Preview (Desktop) + Cloud Run & Action Bar + Live Status Tracker */}
-      <aside className="cf-scroll flex w-full shrink-0 flex-col gap-4 pb-6 lg:h-full lg:overflow-y-auto lg:pr-1 lg:pb-8">
-        <div className="hidden justify-center lg:flex">
+      {/* Right Rail: Height-Adaptive 9:16 Preview (Desktop) + Compact Cloud Run & Collapsible Live Tracker */}
+      <aside
+        data-testid="manual-right-rail"
+        className={`flex w-full shrink-0 flex-col gap-3 pb-6 lg:h-full lg:min-h-0 lg:gap-2 lg:pb-0 ${
+          trackerOpen || showCliPreview ? 'cf-scroll lg:overflow-y-auto lg:pr-1' : 'lg:overflow-hidden'
+        }`}
+      >
+        <div
+          className={`hidden min-h-0 w-full flex-1 justify-center lg:flex ${
+            trackerOpen || showCliPreview ? 'lg:min-h-[340px]' : ''
+          }`}
+        >
           <ShortsPreviewCanvas
             config={config}
             onChange={onChange}
@@ -635,24 +583,33 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
           />
         </div>
 
-        {/* Cloud Run & Action Bar */}
-        <StudioCard
-          title="Cloud Run & Export"
-          badge={isGitHubConnected ? ghConn.repo : 'Local / CLI'}
-          rightSlot={
+        {/* Compact Cloud Run & Export Card */}
+        <section
+          data-testid="manual-cloud-card"
+          className="cf-glass-panel shrink-0 rounded-[20px] p-3"
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <h2 className="truncate text-[13.5px] font-semibold tracking-[-0.01em] text-foreground">
+                Cloud Run &amp; Export
+              </h2>
+              <span className="hidden items-center rounded-full border border-border bg-accent/80 px-2 py-0.5 font-mono text-[10px] font-medium text-foreground xl:inline-flex">
+                {isGitHubConnected ? ghConn.repo : 'Local / CLI'}
+              </span>
+            </div>
             <motion.button
               type="button"
               data-testid="manual-github-connect-btn"
               whileTap={TACTILE_TAP}
               onClick={openGitHubModal}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1 text-[10.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
               <KeyRound className="h-3 w-3" />
               <span>{isGitHubConnected ? 'GitHub Settings' : 'Connect GitHub'}</span>
             </motion.button>
-          }
-        >
-          <div className="space-y-3">
+          </div>
+
+          <div className="space-y-1.5">
             <motion.button
               type="button"
               data-testid="manual-generate-cloud-btn"
@@ -660,14 +617,14 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
               disabled={!urlCheck.valid || dispatching}
               onClick={() => void handleGenerateCloud()}
               style={urlCheck.valid ? { boxShadow: 'var(--cf-active-glow)' } : undefined}
-              className={`inline-flex w-full items-center justify-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold transition-all sm:text-[13px] ${
+              className={`inline-flex w-full items-center justify-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition-all ${
                 urlCheck.valid && !dispatching
                   ? 'cursor-pointer bg-primary text-primary-foreground hover:opacity-90'
                   : 'cursor-not-allowed border border-border bg-accent text-muted-foreground opacity-60'
               }`}
             >
               {dispatching ? (
-                <Loader2 className="h-4 w-4 animate-spin" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
                 <Play className="h-3.5 w-3.5" />
               )}
@@ -680,13 +637,13 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
               </span>
             </motion.button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <motion.button
                 type="button"
                 data-testid="manual-copy-cli-btn"
                 whileTap={TACTILE_TAP}
                 onClick={() => void handleCopyCli()}
-                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-accent/80 px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+                className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-accent/80 px-3 py-1.5 text-[11.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
               >
                 {copiedCli ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
                 <span>{copiedCli ? 'Copied CLI' : 'Copy CLI Command'}</span>
@@ -697,114 +654,151 @@ export function ManualView({ config, onChange, onNotify }: ManualViewProps) {
                 onClick={() => setShowCliPreview((s) => !s)}
                 aria-label="Toggle CLI command preview"
                 title="Inspect local CLI command"
-                className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent/80 text-muted-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
+                className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent/80 text-muted-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
               >
                 <Terminal className="h-3.5 w-3.5" />
               </button>
             </div>
 
             {showCliPreview && (
-              <pre className="cf-recessed-surface cf-scroll max-h-28 overflow-x-auto rounded-2xl p-3 font-mono text-[10.5px] leading-relaxed text-[var(--cf-text-secondary)]">
+              <pre className="cf-recessed-surface cf-scroll max-h-24 overflow-x-auto rounded-xl p-2.5 font-mono text-[10px] leading-relaxed text-[var(--cf-text-secondary)]">
                 {cliCommand}
               </pre>
             )}
 
-            <p className="text-[11px] leading-[15px] text-muted-foreground">
+            <p className="truncate text-[10.5px] leading-[14px] text-muted-foreground">
               {isGitHubConnected
-                ? `Dispatches manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Artifacts kept 3 days.`
-                : 'No GitHub token needed for local CLI runs. Connect a Fine-Grained PAT for 1-click cloud runs.'}
+                ? `Dispatches manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Artifacts kept 3d.`
+                : 'No GitHub token needed for CLI. Connect Fine-Grained PAT for cloud runs.'}
             </p>
           </div>
-        </StudioCard>
+        </section>
 
-        {/* Live Run Status Tracker */}
-        <StudioCard
-          title="Live Run Tracker"
-          badge={hasActiveRun ? 'Running' : runs.length > 0 ? `${runs.length} recent` : undefined}
-          rightSlot={
-            isGitHubConnected ? (
+        {/* Collapsible Live Run Tracker Drawer */}
+        <section
+          data-testid="manual-tracker-card"
+          className="cf-glass-panel shrink-0 rounded-[18px] px-3 py-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              data-testid="manual-tracker-toggle"
+              aria-expanded={trackerOpen}
+              onClick={() => setTrackerOpen((o) => !o)}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left"
+            >
+              <span className="truncate text-[12.5px] font-semibold text-foreground">
+                Live Run Tracker
+              </span>
+              <span className="inline-flex shrink-0 items-center rounded-full border border-border bg-accent/80 px-2 py-0.5 font-mono text-[10px] font-medium text-foreground">
+                {hasActiveRun
+                  ? 'Running'
+                  : runs.length > 0
+                    ? `${runs.length} recent`
+                    : isGitHubConnected
+                      ? 'Ready'
+                      : 'Local'}
+              </span>
+              {trackerOpen ? (
+                <ChevronUp className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              )}
+            </button>
+
+            {isGitHubConnected && (
               <button
                 type="button"
                 data-testid="manual-refresh-runs-btn"
-                onClick={() => void refreshRuns(ghConn)}
+                onClick={() => {
+                  setTrackerOpen(true);
+                  void refreshRuns(ghConn);
+                }}
                 disabled={runsLoading}
                 aria-label="Refresh workflow runs"
-                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
+                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
               >
-                <RefreshCw className={`h-3.5 w-3.5 ${runsLoading ? 'animate-spin' : ''}`} />
+                <RefreshCw className={`h-3 w-3 ${runsLoading ? 'animate-spin' : ''}`} />
               </button>
-            ) : undefined
-          }
-        >
-          {!isGitHubConnected ? (
-            <div className="cf-recessed-surface flex items-center gap-2.5 rounded-2xl p-3.5 text-xs text-muted-foreground">
-              <Cloud className="h-4 w-4 shrink-0 text-foreground" />
-              <span>
-                Connect your private GitHub repo to track live Queued → In Progress → Completed runs and download clip artifacts here.
-              </span>
-            </div>
-          ) : runsError ? (
-            <div className="cf-recessed-surface flex items-start gap-2 rounded-2xl border-[var(--cf-outline-strong)]/40 p-3 text-xs text-foreground">
-              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>{runsError}</span>
-            </div>
-          ) : runs.length === 0 ? (
-            <div className="cf-recessed-surface rounded-2xl p-3.5 text-xs text-muted-foreground">
-              {runsLoading
-                ? 'Loading recent manual-clip.yml runs...'
-                : 'No manual-clip.yml runs found yet for this repository.'}
-            </div>
-          ) : (
-            <div className="space-y-2.5" data-testid="manual-runs-list">
-              {runs.map((run) => {
-                const badge = formatRunStatus(run);
-                return (
-                  <div
-                    key={run.id}
-                    className="cf-recessed-surface flex items-center justify-between gap-2.5 rounded-2xl px-3.5 py-2.5"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[11px] font-semibold text-foreground tabular-nums">
-                          #{run.run_number || run.id}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-medium ${
-                            badge.tone === 'active'
-                              ? 'bg-primary text-primary-foreground'
-                              : badge.tone === 'success'
-                                ? 'border border-[var(--cf-outline-strong)] bg-accent text-foreground'
-                                : 'border border-border bg-background text-muted-foreground'
-                          }`}
-                        >
-                          {badge.tone === 'active' && (
-                            <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                          )}
-                          {badge.label}
-                        </span>
-                      </div>
-                      <div className="truncate font-mono text-[10px] text-muted-foreground">
-                        {run.head_branch} · {formatRunTimestamp(run.created_at)}
-                      </div>
-                    </div>
+            )}
+          </div>
 
-                    {run.html_url && (
-                      <a
-                        href={run.html_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+          {trackerOpen && (
+            <div className="mt-2 border-t border-border/60 pt-2">
+              {!isGitHubConnected ? (
+                <div className="cf-recessed-surface flex items-center gap-2 rounded-xl p-2.5 text-[11px] text-muted-foreground">
+                  <Cloud className="h-3.5 w-3.5 shrink-0 text-foreground" />
+                  <span>
+                    Connect your private GitHub repo to track live runs and download clip artifacts here.
+                  </span>
+                </div>
+              ) : runsError ? (
+                <div className="cf-recessed-surface flex items-start gap-2 rounded-xl border-[var(--cf-outline-strong)]/40 p-2.5 text-[11px] text-foreground">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{runsError}</span>
+                </div>
+              ) : runs.length === 0 ? (
+                <div className="cf-recessed-surface rounded-xl p-2.5 text-[11px] text-muted-foreground">
+                  {runsLoading
+                    ? 'Loading recent manual-clip.yml runs...'
+                    : 'No manual-clip.yml runs found yet for this repository.'}
+                </div>
+              ) : (
+                <div
+                  className="cf-scroll max-h-36 space-y-2 overflow-y-auto pr-0.5"
+                  data-testid="manual-runs-list"
+                >
+                  {runs.map((run) => {
+                    const badge = formatRunStatus(run);
+                    return (
+                      <div
+                        key={run.id}
+                        className="cf-recessed-surface flex items-center justify-between gap-2 rounded-xl px-3 py-2"
                       >
-                        <span>Artifacts</span>
-                        <ExternalLink className="h-3 w-3" />
-                      </a>
-                    )}
-                  </div>
-                );
-              })}
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono text-[10.5px] font-semibold text-foreground tabular-nums">
+                              #{run.run_number || run.id}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[9.5px] font-medium ${
+                                badge.tone === 'active'
+                                  ? 'bg-primary text-primary-foreground'
+                                  : badge.tone === 'success'
+                                    ? 'border border-[var(--cf-outline-strong)] bg-accent text-foreground'
+                                    : 'border border-border bg-background text-muted-foreground'
+                              }`}
+                            >
+                              {badge.tone === 'active' && (
+                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                              )}
+                              {badge.label}
+                            </span>
+                          </div>
+                          <div className="truncate font-mono text-[9.5px] text-muted-foreground">
+                            {run.head_branch} · {formatRunTimestamp(run.created_at)}
+                          </div>
+                        </div>
+
+                        {run.html_url && (
+                          <a
+                            href={run.html_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border bg-accent px-2 py-0.5 text-[10.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+                          >
+                            <span>Artifacts</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
-        </StudioCard>
+        </section>
       </aside>
 
       {/* Client-Side GitHub Cloud Connection Modal */}

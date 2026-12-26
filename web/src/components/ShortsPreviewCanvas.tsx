@@ -60,9 +60,24 @@ export function ShortsPreviewCanvas({
   const [wordTick, setWordTick] = useState(0);
   const [dragState, setDragState] = useState<ActiveDrag | null>(null);
   const [isCenterSnapped, setIsCenterSnapped] = useState(false);
+  const [canvasWidth, setCanvasWidth] = useState(273);
 
   const canvasRef = useRef<HTMLDivElement>(null);
   const modePillId = useId();
+
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!el) return;
+    const syncWidth = () => {
+      const w = el.getBoundingClientRect().width;
+      if (w > 24) setCanvasWidth(w);
+    };
+    syncWidth();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(syncWidth);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const { editor } = config;
   const { facecam, subtitles, branding, music } = editor;
@@ -128,9 +143,8 @@ export function ShortsPreviewCanvas({
     [subtitles.font],
   );
 
-  // Inner canvas visual width (~273px inside p-1.5 bezel on 285px frame) scaled proportionally from 1080px
-  const PREVIEW_W = 273;
-  const scale = PREVIEW_W / Math.max(360, editor.target_width || 1080);
+  // Scale fonts and radii proportionally to the live rendered 9:16 canvas width
+  const scale = canvasWidth / Math.max(360, editor.target_width || 1080);
 
   const isSplit =
     facecam.enabled &&
@@ -486,23 +500,24 @@ export function ShortsPreviewCanvas({
   return (
     <aside
       aria-label="9:16 Live Video Preview"
-      className="relative flex h-full w-full max-w-[320px] flex-col items-center justify-center gap-3 py-1 select-none"
+      data-testid="preview-column"
+      className="relative flex h-full min-h-0 w-full max-w-[330px] flex-col items-center justify-between gap-1.5 py-0.5 select-none"
     >
       {/* Subtle Radial Monochrome Ambient Backlight */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute inset-0 flex items-center justify-center"
       >
-        <div className="h-[520px] w-80 rounded-full bg-primary/5 blur-3xl dark:bg-primary/[0.07]" />
+        <div className="h-[460px] w-72 rounded-full bg-primary/5 blur-3xl dark:bg-primary/[0.07]" />
       </div>
 
       {/* Top Bar Above Player: [ 9:16 Clip | End Card ] + Safe Zones Toggle */}
-      <div className="relative z-10 flex w-[min(285px,calc(100vw-44px))] items-center justify-between gap-2">
-        <div className="cf-glass-panel inline-flex items-center rounded-full p-1">
+      <div className="relative z-10 flex w-full max-w-[300px] shrink-0 items-center justify-between gap-1.5">
+        <div className="cf-glass-panel inline-flex items-center rounded-full p-0.5">
           <button
             type="button"
             onClick={() => setPreviewMode('clip')}
-            className={`relative cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
               previewMode === 'clip'
                 ? 'text-primary-foreground'
                 : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -520,7 +535,7 @@ export function ShortsPreviewCanvas({
           <button
             type="button"
             onClick={() => setPreviewMode('endcard')}
-            className={`relative cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+            className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
               previewMode === 'endcard'
                 ? 'text-primary-foreground'
                 : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -543,28 +558,37 @@ export function ShortsPreviewCanvas({
           onClick={() => setShowSafeZones((s) => !s)}
           aria-label="Toggle Safe Zones"
           title="Toggle YouTube Shorts / Reels safe zone guides"
-          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-medium backdrop-blur-xl transition-all ${
+          className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium backdrop-blur-xl transition-all ${
             showSafeZones
               ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground shadow-sm'
               : 'border-border bg-card/80 text-[var(--cf-text-secondary)] hover:text-foreground'
           }`}
         >
-          <Grid3X3 className="h-3.5 w-3.5" />
+          <Grid3X3 className="h-3 w-3" />
           <span>Safe Zones</span>
           {showSafeZones ? <Eye className="h-3 w-3 opacity-75" /> : <EyeOff className="h-3 w-3 opacity-75" />}
         </motion.button>
       </div>
 
-      {/* Centered Floating 9:16 Vertical Video Frame */}
-      <div className="cf-glass-panel relative z-10 aspect-[9/16] w-[min(285px,calc(100vw-44px))] rounded-[28px] border-[var(--cf-outline-strong)]/40 p-1.5 shadow-[0_32px_80px_rgba(0,0,0,0.22)] dark:shadow-[0_36px_90px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.2)]">
+      {/* Height-Adaptive Phone Stage Wrapper (scales 9:16 frame proportionally to fit 600px–1080px height) */}
+      <div
+        data-testid="preview-phone-stage"
+        style={{ containerType: 'size' }}
+        className="relative z-10 flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden"
+      >
         <div
-          ref={canvasRef}
-          data-testid="shorts-preview-canvas"
-          onPointerMove={handleCanvasPointerMove}
-          onPointerUp={endDrag}
-          onPointerCancel={endDrag}
-          className="relative h-full w-full overflow-hidden rounded-[22px] bg-[#0A0A0A]"
+          data-testid="preview-phone-frame"
+          style={{ width: 'min(316px, 100cqw, calc(100cqh * 9 / 16))' }}
+          className="cf-glass-panel relative aspect-[9/16] max-h-full max-w-full rounded-[26px] border-[var(--cf-outline-strong)]/40 p-1.5 shadow-[0_32px_80px_rgba(0,0,0,0.22)] dark:shadow-[0_36px_90px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.2)]"
         >
+          <div
+            ref={canvasRef}
+            data-testid="shorts-preview-canvas"
+            onPointerMove={handleCanvasPointerMove}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            className="relative h-full w-full overflow-hidden rounded-[20px] bg-[#0A0A0A]"
+          >
           {previewMode === 'endcard' ? (
             /* Monochrome Outro End Card Preview */
             <div className="relative flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#0A0A0A] via-[#121212] to-[#1A1A1A] px-5 text-center">
@@ -811,19 +835,19 @@ export function ShortsPreviewCanvas({
               {/* Shorts Safe-Zone HUD Guides */}
               {showSafeZones && (
                 <div className="pointer-events-none absolute inset-0 z-25">
-                  <div className="absolute inset-0 border-x-[14px] border-t-[50px] border-b-[88px] border-white/10">
+                  <div className="absolute inset-0 px-[5%] pt-[9.5%] pb-[16.5%]">
                     <div className="h-full w-full border border-dashed border-white/35" />
                   </div>
-                  <div className="absolute right-2 bottom-20 flex flex-col items-center gap-2.5 opacity-45">
-                    <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
-                    <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
-                    <div className="h-6 w-6 rounded-full border border-white/50 bg-black/40" />
+                  <div className="absolute right-2 bottom-[17%] flex flex-col items-center gap-2 opacity-45">
+                    <div className="h-5 w-5 rounded-full border border-white/50 bg-black/40" />
+                    <div className="h-5 w-5 rounded-full border border-white/50 bg-black/40" />
+                    <div className="h-5 w-5 rounded-full border border-white/50 bg-black/40" />
                   </div>
-                  <div className="absolute right-10 bottom-3 left-3 space-y-1 opacity-55">
+                  <div className="absolute right-10 bottom-2.5 left-3 space-y-1 opacity-55">
                     <div className="text-[9px] font-semibold text-white/90">
                       @{activeChannel.replace(/\s+/g, '')} • #{config.brand_name || 'ClipForge'}
                     </div>
-                    <div className="h-1.5 w-32 rounded-full bg-white/30" />
+                    <div className="h-1.5 w-28 rounded-full bg-white/30" />
                   </div>
                 </div>
               )}
@@ -832,7 +856,7 @@ export function ShortsPreviewCanvas({
               {musicBadgeText && (
                 <div
                   data-testid="preview-music-badge"
-                  className="pointer-events-none absolute bottom-9 left-3 z-30 inline-flex max-w-[218px] items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[10px] font-medium text-white shadow-md backdrop-blur-md"
+                  className="pointer-events-none absolute bottom-8 left-2.5 z-30 inline-flex max-w-[82%] items-center gap-1.5 rounded-full border border-white/20 bg-black/75 px-2.5 py-1 text-[10px] font-medium text-white shadow-md backdrop-blur-md"
                 >
                   <Music className="h-3 w-3 shrink-0 text-white" />
                   <span className="truncate">{musicBadgeText}</span>
@@ -841,19 +865,23 @@ export function ShortsPreviewCanvas({
             </div>
           )}
         </div>
+        </div>
       </div>
 
       {/* Compact macOS-style Frosted Glass Playback Pill */}
-      <div className="cf-glass-panel relative z-10 flex w-[min(285px,calc(100vw-44px))] items-center gap-3 rounded-full px-3 py-2">
+      <div
+        data-testid="preview-scrubber"
+        className="cf-glass-panel relative z-10 flex w-full max-w-[300px] shrink-0 items-center gap-2.5 rounded-full px-2.5 py-1.5"
+      >
         <motion.button
           type="button"
           whileTap={TACTILE_TAP}
           onClick={() => setIsPlaying((p) => !p)}
           title={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
           aria-label={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
-          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90"
+          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90"
         >
-          {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 translate-x-[1px]" />}
+          {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 translate-x-[1px]" />}
         </motion.button>
 
         <div className="flex flex-1 items-center gap-2.5">
@@ -870,13 +898,16 @@ export function ShortsPreviewCanvas({
       </div>
 
       {/* Slim Monochrome Telemetry Line */}
-      <p className="relative z-10 max-w-[290px] text-center font-mono text-[11px] tabular-nums text-muted-foreground">
+      <p
+        data-testid="preview-telemetry"
+        className="relative z-10 w-full max-w-[310px] shrink-0 truncate text-center font-mono text-[10.5px] leading-[14px] tabular-nums text-muted-foreground"
+      >
         {editor.target_width}×{editor.target_height} @ {editor.fps}fps · {subtitles.font} ·{' '}
         {facecamModeLabel}
       </p>
 
       {wmFlipped && branding.enabled && (
-        <div className="cf-recessed-surface relative z-10 max-w-[285px] rounded-full px-3 py-1 text-center text-[10px] text-[var(--cf-text-secondary)]">
+        <div className="cf-recessed-surface relative z-10 max-w-[300px] shrink-0 truncate rounded-full px-2.5 py-0.5 text-center text-[10px] text-[var(--cf-text-secondary)]">
           Watermark auto-flipped to <code>{effectiveWmPos}</code> to clear PiP facecam
         </div>
       )}

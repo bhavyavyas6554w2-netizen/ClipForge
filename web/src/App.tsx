@@ -5,8 +5,6 @@ import {
   BarChart3,
   CalendarClock,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Code2,
   Download,
   GitBranch,
@@ -23,6 +21,7 @@ import {
   Sun,
   Tv,
   Upload,
+  X,
 } from 'lucide-react';
 import { ShortsPreviewCanvas } from './components/ShortsPreviewCanvas';
 import { BrandingPanel } from './components/panels/BrandingPanel';
@@ -44,7 +43,6 @@ import {
 import {
   LIQUID_PILL_SPRING,
   PANEL_SWITCH_TRANSITION,
-  SOFT_LAYOUT_SPRING,
   TACTILE_TAP,
 } from './utils/motion';
 
@@ -133,6 +131,7 @@ export function App() {
   const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'manual' | 'analytics'>('studio');
   const [activeSection, setActiveSection] = useState<StudioTabId>('subtitles');
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
+  const [manualPreviewLabel, setManualPreviewLabel] = useState<string>('Manual Clip');
   const [toast, setToast] = useState<{
     kind: 'success' | 'warning' | 'error';
     text: string;
@@ -160,6 +159,25 @@ export function App() {
       // Ignore storage quota issues
     }
   }, [config]);
+
+  useEffect(() => {
+    if (!mobilePreviewOpen) return;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
+    document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobilePreviewOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobilePreviewOpen]);
 
   const showToast = (kind: 'success' | 'warning' | 'error', text: string) => {
     setToast({ kind, text });
@@ -244,6 +262,7 @@ export function App() {
   const issues = useMemo(() => validateConfig(config), [config]);
   const errorCount = issues.filter((i) => i.severity === 'error').length;
   const showPreviewStage = workspaceMode === 'studio' && PREVIEW_TABS.has(activeSection);
+  const showMobilePreviewBtn = workspaceMode === 'studio' || workspaceMode === 'manual';
 
   const handleImportText = (rawText: string) => {
     try {
@@ -304,74 +323,70 @@ export function App() {
     }
   };
 
-  const mobileFacecamLabel = !config.editor.facecam.enabled
-    ? 'No Facecam'
-    : config.editor.facecam.layout === 'round'
-      ? 'Round PiP'
-      : config.editor.facecam.layout === 'square'
-        ? 'Square PiP'
-        : config.editor.facecam.layout.replace(/_/g, ' ');
-
   const renderSidebarLinks = () => (
-    <div className="flex flex-col gap-1">
-      {groupedNav.map((grp, groupIdx) => (
-        <div key={grp.group} className="flex flex-col gap-1">
-          <span
-            className={`px-3.5 pb-0.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase ${
-              groupIdx === 0 ? 'pt-1' : 'pt-3'
-            }`}
-          >
-            {grp.group}
-          </span>
-          {grp.items.map((item) => {
-            const Icon = item.icon;
-            const active = workspaceMode === 'studio' && activeSection === item.id;
-            return (
-              <motion.button
-                key={item.id}
-                type="button"
-                data-testid={`nav-${item.id}`}
-                whileTap={TACTILE_TAP}
-                transition={LIQUID_PILL_SPRING}
-                onClick={() => handleSelectTab(item.id)}
-                className={`relative inline-flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-full px-3.5 py-2 text-left text-[13px] font-medium transition-colors ${
-                  active
-                    ? 'text-primary-foreground'
-                    : 'text-[var(--cf-text-secondary)] hover:bg-accent/70 hover:text-foreground'
+    <div className="flex h-full min-h-0 flex-col justify-between">
+      <div className="cf-scroll min-h-0 flex-1 overflow-y-auto pr-0.5">
+        <div className="flex flex-col gap-0.5">
+          {groupedNav.map((grp, groupIdx) => (
+            <div key={grp.group} className="flex flex-col gap-0.5">
+              <span
+                className={`px-3 pb-0.5 text-[10px] font-semibold tracking-wider text-muted-foreground uppercase ${
+                  groupIdx === 0 ? 'pt-0.5' : 'pt-2'
                 }`}
               >
-                {active && (
-                  <motion.span
-                    layoutId="studio-rail-active-pill"
+                {grp.group}
+              </span>
+              {grp.items.map((item) => {
+                const Icon = item.icon;
+                const active = workspaceMode === 'studio' && activeSection === item.id;
+                return (
+                  <motion.button
+                    key={item.id}
+                    type="button"
+                    data-testid={`nav-${item.id}`}
+                    whileTap={TACTILE_TAP}
                     transition={LIQUID_PILL_SPRING}
-                    aria-hidden="true"
-                    style={{ boxShadow: 'var(--cf-active-glow)' }}
-                    className="absolute inset-0 rounded-full bg-primary"
-                  />
-                )}
-                <span className="relative z-10 inline-flex items-center gap-2.5 truncate">
-                  <Icon className="h-[17px] w-[17px] shrink-0" />
-                  <span className="truncate">{item.title}</span>
-                </span>
-                {item.badge && (
-                  <span
-                    className={`relative z-10 rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                    onClick={() => handleSelectTab(item.id)}
+                    className={`relative inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-full px-3 py-1.5 text-left text-[12.5px] font-medium transition-colors ${
                       active
-                        ? 'bg-primary-foreground/15 text-primary-foreground'
-                        : 'bg-accent text-muted-foreground'
+                        ? 'text-primary-foreground'
+                        : 'text-[var(--cf-text-secondary)] hover:bg-accent/70 hover:text-foreground'
                     }`}
                   >
-                    {item.badge}
-                  </span>
-                )}
-              </motion.button>
-            );
-          })}
+                    {active && (
+                      <motion.span
+                        layoutId="studio-rail-active-pill"
+                        transition={LIQUID_PILL_SPRING}
+                        aria-hidden="true"
+                        style={{ boxShadow: 'var(--cf-active-glow)' }}
+                        className="absolute inset-0 rounded-full bg-primary"
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-2 truncate">
+                      <Icon className="h-[15px] w-[15px] shrink-0" />
+                      <span className="truncate">{item.title}</span>
+                    </span>
+                    {item.badge && (
+                      <span
+                        className={`relative z-10 rounded-full px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                          active
+                            ? 'bg-primary-foreground/15 text-primary-foreground'
+                            : 'bg-accent text-muted-foreground'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </motion.button>
+                );
+              })}
+            </div>
+          ))}
         </div>
-      ))}
+      </div>
 
-      <div className="mt-3 border-t border-border pt-3">
-        <div className="mb-2 flex items-center justify-between px-2.5 text-[11px]">
+      <div className="mt-2 shrink-0 border-t border-border pt-2">
+        <div className="mb-1.5 flex items-center justify-between px-2 text-[11px]">
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
             <ShieldCheck className="h-3.5 w-3.5 text-foreground" />
             <span>Schema</span>
@@ -387,6 +402,7 @@ export function App() {
         </div>
         <motion.button
           type="button"
+          data-testid="reset-defaults-btn"
           whileTap={TACTILE_TAP}
           onClick={handleResetAll}
           className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-accent/60 px-3 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
@@ -401,8 +417,8 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div
-        className={`flex min-h-screen w-full flex-col gap-3.5 overflow-x-hidden bg-background px-2.5 pt-3 text-foreground sm:px-4 sm:pt-4 lg:h-screen lg:gap-5 lg:overflow-hidden lg:p-6 ${
-          workspaceMode === 'studio' ? 'pb-24' : 'pb-8'
+        className={`flex min-h-dvh w-full flex-col gap-3 overflow-x-clip bg-background px-2 pt-0 text-foreground sm:px-4 lg:h-dvh lg:gap-0 lg:overflow-hidden lg:p-0 ${
+          workspaceMode === 'studio' ? 'pb-24 lg:pb-0' : 'pb-8 lg:pb-0'
         }`}
       >
         {/* Hidden file input for Import config.json */}
@@ -416,146 +432,164 @@ export function App() {
           className="hidden"
         />
 
-        {/* 1. Floating Top Glass Pill Header (Sticky on mobile, permanently fixed on desktop) */}
-        <header className="cf-glass-header sticky top-3 z-40 flex w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-[24px] px-2 py-1.5 sm:flex-nowrap sm:gap-3 sm:rounded-full sm:px-5 sm:py-2 lg:relative lg:top-0">
-          {/* Left: Monochrome Brand Mark */}
-          <div className="flex shrink-0 items-center gap-2 pl-0.5 sm:gap-2.5 sm:pl-1">
-            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm sm:h-8 sm:w-8">
-              <ClipForgeMonogram />
+        {/* 1. Top Glass Header (Sticky top-0 on mobile, flush full-bleed compact bar on desktop) */}
+        <header className="cf-glass-header sticky top-0 z-40 -mx-2 flex w-[calc(100%+1rem)] shrink-0 rounded-b-[20px] border-x-0 border-t-0 px-2 py-1.5 sm:-mx-4 sm:w-[calc(100%+2rem)] sm:px-4 sm:py-2 lg:relative lg:top-0 lg:mx-0 lg:w-full lg:rounded-none lg:border-b lg:border-border lg:px-4 lg:py-1.5">
+          <div className="mx-auto flex w-full max-w-[1680px] flex-nowrap items-center justify-between gap-1 sm:gap-3">
+            {/* Left: Monochrome Brand Mark */}
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
+              <div className="flex h-6 w-6 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm sm:h-8 sm:w-8">
+                <ClipForgeMonogram />
+              </div>
+              <span className="hidden text-[14px] font-semibold tracking-tight text-foreground sm:inline">
+                ClipForge Studio
+              </span>
             </div>
-            <span className="hidden text-[15px] font-semibold tracking-tight text-foreground sm:inline">
-              ClipForge Studio
-            </span>
-          </div>
 
-          {/* Center: Frosted-Glass Pill Segmented Switcher (Studio | Manual | Analytics) */}
-          <nav
-            aria-label="Workspace mode"
-            className="cf-recessed-surface inline-flex shrink-0 items-center rounded-full p-0.5 sm:p-1"
-          >
-            <button
-              type="button"
-              id="mode-studio"
-              onClick={() => setWorkspaceMode('studio')}
-              className={`relative cursor-pointer rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:px-4 sm:py-1.5 sm:text-[13px] ${
-                workspaceMode === 'studio'
-                  ? 'text-primary-foreground'
-                  : 'text-[var(--cf-text-secondary)] hover:text-foreground'
-              }`}
+            {/* Center: Frosted-Glass Pill Segmented Switcher (Studio | Manual | Analytics) */}
+            <nav
+              aria-label="Workspace mode"
+              className="cf-recessed-surface inline-flex shrink-0 items-center rounded-full p-0.5 sm:p-1 lg:p-0.5"
             >
-              {workspaceMode === 'studio' && (
-                <motion.span
-                  layoutId="workspace-mode-pill"
-                  transition={LIQUID_PILL_SPRING}
-                  style={{ boxShadow: 'var(--cf-active-glow)' }}
-                  className="absolute inset-0 rounded-full bg-primary"
-                />
-              )}
-              <span className="relative z-10">Studio</span>
-            </button>
-            <button
-              type="button"
-              id="mode-manual"
-              data-testid="nav-manual"
-              onClick={() => setWorkspaceMode('manual')}
-              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
-                workspaceMode === 'manual'
-                  ? 'text-primary-foreground'
-                  : 'text-[var(--cf-text-secondary)] hover:text-foreground'
-              }`}
-            >
-              {workspaceMode === 'manual' && (
-                <motion.span
-                  layoutId="workspace-mode-pill"
-                  transition={LIQUID_PILL_SPRING}
-                  style={{ boxShadow: 'var(--cf-active-glow)' }}
-                  className="absolute inset-0 rounded-full bg-primary"
-                />
-              )}
-              <Scissors className="relative z-10 hidden h-3.5 w-3.5 sm:inline" />
-              <span className="relative z-10">Manual</span>
-            </button>
-            <button
-              type="button"
-              id="mode-analytics"
-              data-testid="nav-analytics"
-              onClick={() => setWorkspaceMode('analytics')}
-              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
-                workspaceMode === 'analytics'
-                  ? 'text-primary-foreground'
-                  : 'text-[var(--cf-text-secondary)] hover:text-foreground'
-              }`}
-            >
-              {workspaceMode === 'analytics' && (
-                <motion.span
-                  layoutId="workspace-mode-pill"
-                  transition={LIQUID_PILL_SPRING}
-                  style={{ boxShadow: 'var(--cf-active-glow)' }}
-                  className="absolute inset-0 rounded-full bg-primary"
-                />
-              )}
-              <BarChart3 className="relative z-10 hidden h-3.5 w-3.5 sm:inline" />
-              <span className="relative z-10">Analytics</span>
-            </button>
-          </nav>
+              <button
+                type="button"
+                id="mode-studio"
+                onClick={() => setWorkspaceMode('studio')}
+                className={`relative cursor-pointer rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors sm:px-4 sm:py-1.5 sm:text-[13px] lg:px-3.5 lg:py-1 lg:text-[12.5px] ${
+                  workspaceMode === 'studio'
+                    ? 'text-primary-foreground'
+                    : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+                }`}
+              >
+                {workspaceMode === 'studio' && (
+                  <motion.span
+                    layoutId="workspace-mode-pill"
+                    transition={LIQUID_PILL_SPRING}
+                    style={{ boxShadow: 'var(--cf-active-glow)' }}
+                    className="absolute inset-0 rounded-full bg-primary"
+                  />
+                )}
+                <span className="relative z-10">Studio</span>
+              </button>
+              <button
+                type="button"
+                id="mode-manual"
+                data-testid="nav-manual"
+                onClick={() => setWorkspaceMode('manual')}
+                className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] lg:px-3.5 lg:py-1 lg:text-[12.5px] ${
+                  workspaceMode === 'manual'
+                    ? 'text-primary-foreground'
+                    : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+                }`}
+              >
+                {workspaceMode === 'manual' && (
+                  <motion.span
+                    layoutId="workspace-mode-pill"
+                    transition={LIQUID_PILL_SPRING}
+                    style={{ boxShadow: 'var(--cf-active-glow)' }}
+                    className="absolute inset-0 rounded-full bg-primary"
+                  />
+                )}
+                <Scissors className="relative z-10 hidden h-3.5 w-3.5 sm:inline" />
+                <span className="relative z-10">Manual</span>
+              </button>
+              <button
+                type="button"
+                id="mode-analytics"
+                data-testid="nav-analytics"
+                onClick={() => {
+                  setMobilePreviewOpen(false);
+                  setWorkspaceMode('analytics');
+                }}
+                className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] lg:px-3.5 lg:py-1 lg:text-[12.5px] ${
+                  workspaceMode === 'analytics'
+                    ? 'text-primary-foreground'
+                    : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+                }`}
+              >
+                {workspaceMode === 'analytics' && (
+                  <motion.span
+                    layoutId="workspace-mode-pill"
+                    transition={LIQUID_PILL_SPRING}
+                    style={{ boxShadow: 'var(--cf-active-glow)' }}
+                    className="absolute inset-0 rounded-full bg-primary"
+                  />
+                )}
+                <BarChart3 className="relative z-10 hidden h-3.5 w-3.5 sm:inline" />
+                <span className="relative z-10">Analytics</span>
+              </button>
+            </nav>
 
-          {/* Right: Theme Toggle, Ghost Import, Primary Export */}
-          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-            {errorCount > 0 && (
+            {/* Right: Mobile Preview Button (< lg), Theme Toggle, Ghost Import, Primary Export */}
+            <div className="flex shrink-0 items-center gap-1 sm:gap-2">
+              {showMobilePreviewBtn && (
+                <motion.button
+                  type="button"
+                  data-testid="mobile-header-preview-btn"
+                  whileTap={TACTILE_TAP}
+                  onClick={() => setMobilePreviewOpen(true)}
+                  aria-label="Open 9:16 live preview"
+                  className="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-full border border-[var(--cf-outline-strong)] bg-accent px-2 text-[10.5px] font-semibold whitespace-nowrap text-foreground transition-colors hover:bg-primary hover:text-primary-foreground sm:h-8 sm:px-3 sm:text-xs lg:hidden"
+                >
+                  <Smartphone className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
+                  <span>Preview</span>
+                </motion.button>
+              )}
+
+              {errorCount > 0 && (
+                <motion.button
+                  type="button"
+                  whileTap={TACTILE_TAP}
+                  onClick={() => handleSelectTab('json')}
+                  title={`${errorCount} config validation issue(s)`}
+                  className="hidden cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] xl:inline-flex"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  <span>
+                    {errorCount} {errorCount === 1 ? 'issue' : 'issues'}
+                  </span>
+                </motion.button>
+              )}
+
               <motion.button
                 type="button"
+                data-testid="theme-toggle-btn"
                 whileTap={TACTILE_TAP}
-                onClick={() => handleSelectTab('json')}
-                title={`${errorCount} config validation issue(s)`}
-                className="hidden cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1.5 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] xl:inline-flex"
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] sm:h-8 sm:w-8"
               >
-                <AlertTriangle className="h-3.5 w-3.5" />
-                <span>
-                  {errorCount} {errorCount === 1 ? 'issue' : 'issues'}
-                </span>
+                {theme === 'dark' ? (
+                  <Sun className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                ) : (
+                  <Moon className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                )}
               </motion.button>
-            )}
 
-            <motion.button
-              type="button"
-              data-testid="theme-toggle-btn"
-              whileTap={TACTILE_TAP}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] sm:h-9 sm:w-9"
-            >
-              {theme === 'dark' ? (
-                <Sun className="h-3.5 w-3.5 sm:h-[17px] sm:w-[17px]" />
-              ) : (
-                <Moon className="h-3.5 w-3.5 sm:h-[17px] sm:w-[17px]" />
-              )}
-            </motion.button>
+              <motion.button
+                type="button"
+                data-testid="import-config-btn"
+                aria-label="Import config.json"
+                whileTap={TACTILE_TAP}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/60 bg-accent/60 p-0 text-[12px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent sm:h-8 sm:w-auto sm:border-transparent sm:bg-transparent sm:px-3 sm:text-[12.5px] sm:text-[var(--cf-text-secondary)] sm:hover:text-foreground"
+              >
+                <Upload className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Import</span>
+              </motion.button>
 
-            <motion.button
-              type="button"
-              data-testid="import-config-btn"
-              aria-label="Import config.json"
-              whileTap={TACTILE_TAP}
-              onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/60 bg-accent/60 p-0 text-[12px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-auto sm:border-transparent sm:bg-transparent sm:px-3.5 sm:text-[13px] sm:text-[var(--cf-text-secondary)] sm:hover:text-foreground"
-            >
-              <Upload className="h-3.5 w-3.5 shrink-0" />
-              <span className="hidden sm:inline">Import</span>
-            </motion.button>
-
-            <motion.button
-              type="button"
-              data-testid="export-config-btn"
-              aria-label="Export config.json"
-              whileTap={TACTILE_TAP}
-              onClick={handleExport}
-              style={{ boxShadow: 'var(--cf-active-glow)' }}
-              className="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-full bg-primary px-2.5 text-[11px] font-semibold whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 sm:h-9 sm:gap-1.5 sm:px-4 sm:text-[13px]"
-            >
-              <Download className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
-              <span className="hidden sm:inline">Export config.json</span>
-              <span className="sm:hidden">Export</span>
-            </motion.button>
+              <motion.button
+                type="button"
+                data-testid="export-config-btn"
+                aria-label="Export config.json"
+                whileTap={TACTILE_TAP}
+                onClick={handleExport}
+                style={{ boxShadow: 'var(--cf-active-glow)' }}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1 rounded-full bg-primary p-0 text-[10.5px] font-semibold whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3.5 sm:text-[12.5px]"
+              >
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Export config.json</span>
+              </motion.button>
+            </div>
           </div>
         </header>
 
@@ -568,12 +602,12 @@ export function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -8 }}
               transition={PANEL_SWITCH_TRANSITION}
-              className="shrink-0"
+              className="pointer-events-none shrink-0 lg:fixed lg:inset-x-4 lg:top-13 lg:z-50"
             >
               <div
                 role="status"
                 data-testid="studio-toast"
-                className="cf-glass-panel mx-auto flex max-w-4xl items-center justify-between gap-3 rounded-full border-[var(--cf-outline-strong)]/40 px-4 py-2 text-xs text-foreground"
+                className="cf-glass-panel pointer-events-auto mx-auto flex max-w-4xl items-center justify-between gap-3 rounded-full border-[var(--cf-outline-strong)]/40 px-4 py-2 text-xs text-foreground"
               >
                 <span className="inline-flex items-center gap-2">
                   {toast.kind === 'error' || toast.kind === 'warning' ? (
@@ -595,7 +629,7 @@ export function App() {
           )}
         </AnimatePresence>
 
-        {/* Main Locked Workspace Area (Desktop lg+ locked h-screen; mobile scrollable page) */}
+        {/* Main Locked Workspace Area (Desktop lg+ full-bleed 100dvh; mobile scrollable page) */}
         <AnimatePresence mode="wait" initial={false}>
           {workspaceMode === 'analytics' ? (
             <motion.main
@@ -604,9 +638,9 @@ export function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={PANEL_SWITCH_TRANSITION}
-              className="cf-scroll min-h-0 flex-1 lg:overflow-y-auto lg:pr-1"
+              className="cf-scroll min-h-0 w-full flex-1 lg:overflow-y-auto"
             >
-              <div className="mx-auto w-full max-w-[1320px] pb-6 lg:pb-8">
+              <div className="mx-auto w-full max-w-[1680px] pb-6 lg:px-4 lg:py-3">
                 <Suspense fallback={LazyWorkspaceFallback}>
                   <AnalyticsDashboard config={config} onNotify={showToast} />
                 </Suspense>
@@ -619,10 +653,15 @@ export function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={PANEL_SWITCH_TRANSITION}
-              className="flex min-h-0 flex-1 flex-col lg:overflow-hidden"
+              className="flex min-h-0 w-full flex-1 flex-col lg:overflow-hidden"
             >
               <Suspense fallback={LazyWorkspaceFallback}>
-                <ManualView config={config} onChange={setConfig} onNotify={showToast} />
+                <ManualView
+                  config={config}
+                  onChange={setConfig}
+                  onNotify={showToast}
+                  onPreviewLabelChange={setManualPreviewLabel}
+                />
               </Suspense>
             </motion.main>
           ) : (
@@ -632,83 +671,22 @@ export function App() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -6 }}
               transition={PANEL_SWITCH_TRANSITION}
-              className={`flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:items-start lg:gap-6 lg:overflow-hidden ${
+              className={`mx-auto flex min-h-0 w-full max-w-[1680px] flex-1 flex-col gap-4 lg:grid lg:items-stretch lg:gap-4 lg:overflow-hidden lg:px-3 lg:pt-2 lg:pb-1 ${
                 showPreviewStage
-                  ? 'lg:grid-cols-[220px_minmax(0,1fr)_340px]'
-                  : 'lg:grid-cols-[220px_minmax(0,1fr)]'
+                  ? 'lg:grid-cols-[204px_minmax(0,1fr)_330px] xl:grid-cols-[216px_minmax(0,1fr)_348px]'
+                  : 'lg:grid-cols-[204px_minmax(0,1fr)] xl:grid-cols-[216px_minmax(0,1fr)]'
               }`}
             >
-              {/* Mobile Sticky Frosted 9:16 Live Preview Bar + Expandable Drawer (< lg, 4 Editor Tabs) */}
-              {showPreviewStage && (
-                <div className="sticky top-[62px] z-30 w-full shrink-0 lg:hidden">
-                  <div className="cf-glass-panel overflow-hidden rounded-[22px]">
-                    <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span className="cf-recessed-surface flex h-8 w-6 shrink-0 items-center justify-center rounded-md font-mono text-[9px] font-bold text-foreground">
-                          9:16
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-xs font-semibold text-foreground">
-                            {config.editor.subtitles.font} · {mobileFacecamLabel}
-                          </div>
-                          <div className="truncate font-mono text-[10px] text-muted-foreground tabular-nums">
-                            {config.editor.target_width}×{config.editor.target_height} @{' '}
-                            {config.editor.fps}fps
-                          </div>
-                        </div>
-                      </div>
-
-                      <motion.button
-                        type="button"
-                        data-testid="mobile-preview-toggle"
-                        whileTap={TACTILE_TAP}
-                        onClick={() => setMobilePreviewOpen((o) => !o)}
-                        className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ${
-                          mobilePreviewOpen
-                            ? 'border-transparent bg-primary text-primary-foreground'
-                            : 'border-border bg-accent text-foreground'
-                        }`}
-                      >
-                        <Smartphone className="h-3.5 w-3.5" />
-                        <span>{mobilePreviewOpen ? 'Hide Preview' : 'Preview 9:16'}</span>
-                        {mobilePreviewOpen ? (
-                          <ChevronUp className="h-3.5 w-3.5" />
-                        ) : (
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        )}
-                      </motion.button>
-                    </div>
-
-                    <AnimatePresence initial={false}>
-                      {mobilePreviewOpen && (
-                        <motion.div
-                          key="mobile-preview-drawer"
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: 'auto' }}
-                          exit={{ opacity: 0, height: 0 }}
-                          transition={SOFT_LAYOUT_SPRING}
-                          className="overflow-hidden border-t border-border/60"
-                        >
-                          <div className="cf-scroll flex max-h-[68dvh] justify-center overflow-y-auto px-3 py-4">
-                            <ShortsPreviewCanvas config={config} onChange={setConfig} />
-                          </div>
-                        </motion.div>
-                      )}
-                    </AnimatePresence>
-                  </div>
-                </div>
-              )}
-
               {/* 2. Permanently Fixed Left Floating Glass Navigation Rail (lg+) */}
               <aside
                 aria-label="Studio sections"
-                className="cf-glass-panel hidden shrink-0 rounded-[22px] p-2.5 lg:block"
+                className="cf-glass-panel hidden min-h-0 shrink-0 rounded-[22px] p-2.5 lg:flex lg:h-full lg:flex-col"
               >
-                <nav>{renderSidebarLinks()}</nav>
+                <nav className="flex min-h-0 flex-1 flex-col">{renderSidebarLinks()}</nav>
               </aside>
 
               {/* 3. Independently Scrollable Center Configuration Workspace */}
-              <section className="cf-scroll min-h-0 w-full flex-1 lg:h-full lg:overflow-y-auto lg:pr-2">
+              <section className="cf-scroll min-h-0 w-full flex-1 lg:h-full lg:overflow-y-auto lg:pr-1.5">
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
                     key={activeSection}
@@ -716,8 +694,8 @@ export function App() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
                     transition={PANEL_SWITCH_TRANSITION}
-                    className={`w-full pb-4 lg:pb-8 ${
-                      showPreviewStage ? 'mx-auto max-w-2xl' : 'mx-auto max-w-5xl'
+                    className={`w-full pb-4 lg:pb-6 ${
+                      showPreviewStage ? 'mx-auto max-w-3xl' : 'mx-auto max-w-5xl'
                     }`}
                   >
                     {activeSection === 'subtitles' && (
@@ -755,11 +733,76 @@ export function App() {
 
               {/* 4. Permanently Fixed Right 9:16 Live Preview Stage (Desktop lg+, Editor tabs only) */}
               {showPreviewStage && (
-                <div className="hidden w-full shrink-0 justify-center lg:flex lg:h-full">
+                <div className="hidden min-h-0 w-full shrink-0 justify-center lg:flex lg:h-full">
                   <ShortsPreviewCanvas config={config} onChange={setConfig} />
                 </div>
               )}
             </motion.main>
+          )}
+        </AnimatePresence>
+
+        {/* Mobile 9:16 Preview Modal Overlay (< lg, Studio & Manual views, preserves scroll position) */}
+        <AnimatePresence>
+          {mobilePreviewOpen && showMobilePreviewBtn && (
+            <motion.div
+              key="mobile-preview-modal-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              onMouseDown={(e) => {
+                if (e.target === e.currentTarget) setMobilePreviewOpen(false);
+              }}
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 backdrop-blur-md lg:hidden"
+            >
+              <motion.div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Live 9:16 Preview"
+                data-testid="mobile-preview-modal"
+                initial={{ opacity: 0, scale: 0.96, y: 10 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.97, y: 8 }}
+                transition={{ duration: 0.18 }}
+                onClick={(e) => e.stopPropagation()}
+                className="cf-glass-modal flex h-[min(90dvh,720px)] w-full max-w-[366px] flex-col overflow-hidden rounded-[26px] p-3"
+              >
+                <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 pb-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-semibold text-foreground">
+                      Live 9:16 Preview
+                    </span>
+                    {workspaceMode === 'manual' && (
+                      <span className="shrink-0 rounded-full border border-border bg-accent px-2 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
+                        No Music
+                      </span>
+                    )}
+                  </div>
+                  <motion.button
+                    type="button"
+                    data-testid="mobile-preview-close-btn"
+                    whileTap={TACTILE_TAP}
+                    onClick={() => setMobilePreviewOpen(false)}
+                    aria-label="Close preview"
+                    className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>Close</span>
+                  </motion.button>
+                </div>
+
+                <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden pt-2">
+                  <ShortsPreviewCanvas
+                    config={config}
+                    onChange={setConfig}
+                    hideMusicBadge={workspaceMode === 'manual'}
+                    sourceLabelOverride={
+                      workspaceMode === 'manual' ? manualPreviewLabel : undefined
+                    }
+                  />
+                </div>
+              </motion.div>
+            </motion.div>
           )}
         </AnimatePresence>
 
