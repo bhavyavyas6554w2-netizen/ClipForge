@@ -307,8 +307,46 @@ def load_entries_from_drive(
             if f.name.lower().endswith(".json")
             and not (f.name.startswith("top_") and f.name.endswith("_selection.json"))
         ]
+        json_by_stem = {Path(jf.name).stem: jf for jf in json_files}
+
+        # Zero-extra-HTTP-call fast path: parse MP4 appProperties returned directly in files.list()
         parsed_stems: set[str] = set()
-        for jf in json_files:
+        for vf in files:
+            if not vf.name.lower().endswith(".mp4"):
+                continue
+            stem = Path(vf.name).stem
+            if vf.app_properties:
+                parsed = parse_history_entry(
+                    vf.app_properties,
+                    default_clip_name=stem,
+                    default_stage=key,
+                )
+                if parsed is not None:
+                    entries.append(parsed)
+                    parsed_stems.add(stem)
+                    continue
+
+            jf = json_by_stem.get(stem)
+            if jf is not None:
+                try:
+                    data = drive_client.read_json_file(jf.id)
+                except Exception as exc:
+                    logger.debug("Skipping unreadable Drive sidecar %s: %s", jf.name, exc)
+                    continue
+                if isinstance(data, dict):
+                    parsed = parse_history_entry(
+                        data,
+                        default_clip_name=stem,
+                        default_stage=key,
+                    )
+                    if parsed is not None:
+                        entries.append(parsed)
+                        parsed_stems.add(stem)
+
+        # Fallback for any standalone JSON sidecars without a matching MP4 in the listing
+        for stem, jf in json_by_stem.items():
+            if stem in parsed_stems:
+                continue
             try:
                 data = drive_client.read_json_file(jf.id)
             except Exception as exc:
@@ -318,27 +356,12 @@ def load_entries_from_drive(
                 continue
             parsed = parse_history_entry(
                 data,
-                default_clip_name=Path(jf.name).stem,
-                default_stage=key,
-            )
-            if parsed is not None:
-                entries.append(parsed)
-                parsed_stems.add(Path(jf.name).stem)
-
-        # Fallback to MP4 appProperties when a Drive video has no JSON sidecar
-        for vf in files:
-            if not vf.name.lower().endswith(".mp4"):
-                continue
-            stem = Path(vf.name).stem
-            if stem in parsed_stems or not vf.app_properties:
-                continue
-            parsed = parse_history_entry(
-                vf.app_properties,
                 default_clip_name=stem,
                 default_stage=key,
             )
             if parsed is not None:
                 entries.append(parsed)
+                parsed_stems.add(stem)
 
     return entries
 

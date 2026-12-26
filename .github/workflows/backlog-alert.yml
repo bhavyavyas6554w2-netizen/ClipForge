@@ -129,6 +129,7 @@ jobs:
           DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
           DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
           DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
+          DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
           GMAIL_ALERT_EMAIL: ${{ secrets.GMAIL_ALERT_EMAIL }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_ALERT_TO: ${{ secrets.GMAIL_ALERT_TO }}

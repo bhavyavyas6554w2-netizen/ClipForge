@@ -37,8 +37,12 @@ from clipforge.scheduler import (
     run_daily_upload_batch,
     run_edit_window,
     run_next_upload_slot,
+    run_stage1_ingest,
+    stage2_finalize,
+    stage2_plan,
+    stage2_worker,
 )
-from clipforge.storage import GoogleDriveClient
+from clipforge.storage import GoogleDriveClient, StorageQuotaGuard
 from clipforge.uploader import build_upload_metadata, upload_to_platforms
 
 
@@ -137,6 +141,11 @@ def main(argv: list[str] | None = None) -> int:
         type=str,
         default="Aclips",
         help="Stage folder (Aclips, Cclips, Pclips, Music) or folder ID",
+    )
+
+    subparsers.add_parser(
+        "drive-quota",
+        help="Inspect Google Drive storageQuota and resolved adaptive mode (lite_15gb vs high_capacity)",
     )
 
     select_parser = subparsers.add_parser(
@@ -258,6 +267,51 @@ def main(argv: list[str] | None = None) -> int:
     edit_win_parser.add_argument("--force-window", action="store_true", help="Ignore 05:00 start window check")
     edit_win_parser.add_argument("--local-only", action="store_true", help="Skip Google Drive uploads")
     edit_win_parser.add_argument("--dry-run", action="store_true", help="Scan only without downloading or editing")
+
+    stage1_parser = subparsers.add_parser(
+        "stage1-ingest",
+        help="Stage 1: resumable full-video / 1.5h-section ingest -> instant Aclips/ upload -> cleanup",
+    )
+    stage1_parser.add_argument("--force-window", action="store_true", help="Ignore 05:00 start window check")
+    stage1_parser.add_argument("--local-only", action="store_true", help="Skip Google Drive uploads")
+    stage1_parser.add_argument("--dry-run", action="store_true", help="Plan only without downloading or uploading")
+    stage1_parser.add_argument(
+        "--max-wall-minutes",
+        type=float,
+        default=None,
+        help="Soft runtime budget in minutes before saving ingestion_state.json and pausing",
+    )
+
+    stage2_plan_parser = subparsers.add_parser(
+        "stage2-plan",
+        help="Stage 2 Fan-Out: select Top-K Aclips, pre-assign music, and shard across matrix workers",
+    )
+    stage2_plan_parser.add_argument("--run-id", type=str, default=None, help="Run ID identifier")
+    stage2_plan_parser.add_argument("--max-clips", type=int, default=None, help="Override Top-K clip limit")
+    stage2_plan_parser.add_argument("--manifest", type=Path, default=None, help="Optional local plan JSON path")
+    stage2_plan_parser.add_argument(
+        "--github-output",
+        type=Path,
+        default=None,
+        help="Optional GITHUB_OUTPUT file to write matrix outputs",
+    )
+    stage2_plan_parser.add_argument("--dry-run", action="store_true", help="Plan only without pushing to Drive")
+
+    stage2_worker_parser = subparsers.add_parser(
+        "stage2-worker",
+        help="Stage 2 Worker: edit one disjoint Aclips/ shard 1-by-1 -> Cclips/ -> delete Aclips/",
+    )
+    stage2_worker_parser.add_argument("--run-id", required=True, type=str, help="Run ID from stage2-plan")
+    stage2_worker_parser.add_argument("--worker-index", required=True, type=int, help="0-based worker index")
+    stage2_worker_parser.add_argument("--plan-file", type=Path, default=None, help="Optional local plan JSON path")
+    stage2_worker_parser.add_argument("--dry-run", action="store_true", help="Simulate worker shard without edits")
+
+    stage2_fin_parser = subparsers.add_parser(
+        "stage2-finalize",
+        help="Stage 2 Fan-In: merge worker delta_*.json files into Drive _clipforge_state/",
+    )
+    stage2_fin_parser.add_argument("--run-id", required=True, type=str, help="Run ID from stage2-plan")
+    stage2_fin_parser.add_argument("--dry-run", action="store_true", help="Merge dry run without deleting deltas")
 
     # Phase 6 commands (Analytics)
     analytics_sync_parser = subparsers.add_parser(
@@ -414,6 +468,12 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="Local output directory for manual edited clips (default: temp/manual)",
+    )
+    manual_parser.add_argument(
+        "--cleanup-source",
+        action="store_true",
+        default=False,
+        help="Immediately unlink downloaded source/chunk files and uploaded local outputs to conserve runner disk",
     )
 
     args = parser.parse_args(argv)
@@ -608,6 +668,13 @@ def main(argv: list[str] | None = None) -> int:
         drive = GoogleDriveClient.from_config(cfg.drive)
         files = drive.list_files(args.folder)
         print(json.dumps([asdict(f) for f in files], indent=2))
+        return 0
+
+    if args.command == "drive-quota":
+        assert cfg.drive is not None
+        drive = GoogleDriveClient.from_config(cfg.drive)
+        evaluation = StorageQuotaGuard(cfg.storage).inspect_drive(drive, include_aclips=True)
+        print(json.dumps(evaluation.to_dict(), indent=2))
         return 0
 
     if args.command == "select-top":
@@ -921,6 +988,54 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
+    if args.command == "stage1-ingest":
+        wall_mins = (
+            float(args.max_wall_minutes)
+            if args.max_wall_minutes is not None
+            else float(cfg.storage.soft_timeout_minutes if cfg.storage else 270.0)
+        )
+        report = run_stage1_ingest(
+            cfg=cfg,
+            force_window=args.force_window,
+            upload_drive=not args.local_only,
+            dry_run=args.dry_run,
+            max_wall_minutes=wall_mins,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "stage2-plan":
+        report = stage2_plan(
+            cfg=cfg,
+            run_id=args.run_id,
+            max_clips=args.max_clips,
+            manifest_output=args.manifest,
+            github_output_path=args.github_output,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "stage2-worker":
+        report = stage2_worker(
+            cfg=cfg,
+            run_id=args.run_id,
+            worker_index=args.worker_index,
+            plan_file=args.plan_file,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.command == "stage2-finalize":
+        report = stage2_finalize(
+            cfg=cfg,
+            run_id=args.run_id,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+        return 0
+
     if args.command == "analytics-sync":
         snapshot = collect_analytics_snapshot(
             cfg=cfg,
@@ -1038,6 +1153,7 @@ def main(argv: list[str] | None = None) -> int:
                 output_dir=args.output_dir,
                 whisper_model_name=args.whisper_model,
                 privacy_status=args.privacy_status,
+                cleanup_source=bool(args.cleanup_source),
             )
         except (ValueError, json.JSONDecodeError, FileNotFoundError) as exc:
             print(f"Manual clip error: {exc}", file=sys.stderr)

@@ -14,13 +14,14 @@ import gc
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 import librosa
 import numpy as np
@@ -145,6 +146,22 @@ class ExtractedClip:
     end_sec: float | None = None
     campaign_id: str = ""
     campaign_name: str = ""
+    trim_lead_seconds: float = 0.0
+    target_duration_seconds: float | None = None
+    stream_copied: bool = False
+
+
+@dataclass(frozen=True)
+class CutClipResult:
+    """Result of cutting a sub-clip via keyframe-aligned stream copy or re-encode fallback."""
+
+    clip_path: Path
+    requested_start_seconds: float
+    requested_end_seconds: float
+    actual_cut_start_seconds: float
+    actual_duration_seconds: float
+    trim_lead_seconds: float
+    used_stream_copy: bool
 
 
 def _slugify(value: str) -> str:
@@ -391,6 +408,275 @@ def _run_whisper_transcribe(
     return list(segments_iter), info
 
 
+GROQ_TRANSCRIPTION_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+MAX_GROQ_UPLOAD_BYTES = 24 * 1024 * 1024
+GROQ_WINDOW_MAX_SECONDS = 1200.0
+
+
+def _encode_audio_slice_mp3(
+    wav_or_media_path: Path,
+    out_mp3_path: Path,
+    *,
+    start_seconds: float = 0.0,
+    duration_seconds: float | None = None,
+    bitrate: str = "24k",
+) -> Path:
+    """Encode a 16kHz mono low-bitrate MP3 slice safely under Groq's 25 MB upload limit."""
+    out_mp3_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+    ]
+    if start_seconds > 0.0:
+        cmd.extend(["-ss", f"{start_seconds:.3f}"])
+    if duration_seconds is not None and duration_seconds > 0.0:
+        cmd.extend(["-t", f"{duration_seconds:.3f}"])
+    cmd.extend(
+        [
+            "-i",
+            str(wav_or_media_path),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(TARGET_SAMPLE_RATE),
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            bitrate,
+            str(out_mp3_path),
+        ]
+    )
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 or not out_mp3_path.is_file() or out_mp3_path.stat().st_size == 0:
+        raise RuntimeError(
+            f"ffmpeg MP3 audio slice failed for {wav_or_media_path}: {proc.stderr.strip()}"
+        )
+    return out_mp3_path
+
+
+def _parse_groq_verbose_json(
+    payload: dict[str, Any],
+    time_offset_sec: float = 0.0,
+) -> tuple[list[TranscriptSegment], str]:
+    """Parse Groq verbose_json transcription response (top-level or nested words) into TranscriptSegments."""
+    lang = str(payload.get("language") or "unknown").strip() or "unknown"
+    top_words_raw = payload.get("words") if isinstance(payload.get("words"), list) else []
+    top_words: list[TranscriptWord] = []
+    for w in top_words_raw:
+        if not isinstance(w, dict):
+            continue
+        txt = str(w.get("word") or w.get("text") or "").strip()
+        if not txt:
+            continue
+        w_start = round(float(w.get("start", 0.0)) + time_offset_sec, 3)
+        w_end = round(max(w_start + 0.04, float(w.get("end", w_start + 0.1)) + time_offset_sec), 3)
+        top_words.append(
+            TranscriptWord(
+                word=txt,
+                start=w_start,
+                end=w_end,
+                probability=round(float(w.get("probability", 0.95)), 4),
+            )
+        )
+
+    raw_segments = payload.get("segments") if isinstance(payload.get("segments"), list) else []
+    segments: list[TranscriptSegment] = []
+    assigned_word_indices: set[int] = set()
+
+    for seg in raw_segments:
+        if not isinstance(seg, dict):
+            continue
+        s_start = round(float(seg.get("start", 0.0)) + time_offset_sec, 3)
+        s_end = round(max(s_start + 0.05, float(seg.get("end", s_start + 0.2)) + time_offset_sec), 3)
+        seg_text = str(seg.get("text") or "").strip()
+        seg_words: list[TranscriptWord] = []
+
+        if isinstance(seg.get("words"), list) and seg["words"]:
+            for w in seg["words"]:
+                if not isinstance(w, dict):
+                    continue
+                txt = str(w.get("word") or w.get("text") or "").strip()
+                if not txt:
+                    continue
+                ws = round(float(w.get("start", s_start - time_offset_sec)) + time_offset_sec, 3)
+                we = round(max(ws + 0.04, float(w.get("end", ws - time_offset_sec + 0.1)) + time_offset_sec), 3)
+                seg_words.append(
+                    TranscriptWord(
+                        word=txt,
+                        start=ws,
+                        end=we,
+                        probability=round(float(w.get("probability", 0.95)), 4),
+                    )
+                )
+        elif top_words:
+            for idx, tw in enumerate(top_words):
+                if idx in assigned_word_indices:
+                    continue
+                if tw.end >= (s_start - 0.15) and tw.start <= (s_end + 0.15):
+                    seg_words.append(tw)
+                    assigned_word_indices.add(idx)
+
+        if seg_text or seg_words:
+            segments.append(
+                TranscriptSegment(
+                    start=s_start,
+                    end=s_end,
+                    text=seg_text or " ".join(w.word for w in seg_words),
+                    words=seg_words,
+                )
+            )
+
+    if not segments and top_words:
+        segments.append(
+            TranscriptSegment(
+                start=top_words[0].start,
+                end=top_words[-1].end,
+                text=" ".join(w.word for w in top_words),
+                words=top_words,
+            )
+        )
+    elif top_words and len(assigned_word_indices) < len(top_words):
+        leftovers = [tw for idx, tw in enumerate(top_words) if idx not in assigned_word_indices]
+        if leftovers:
+            segments.append(
+                TranscriptSegment(
+                    start=leftovers[0].start,
+                    end=leftovers[-1].end,
+                    text=" ".join(w.word for w in leftovers),
+                    words=leftovers,
+                )
+            )
+
+    segments.sort(key=lambda s: s.start)
+    return segments, lang
+
+
+def transcribe_slice_with_groq(
+    wav_path: Path,
+    *,
+    groq_api_key: str,
+    model: str = "whisper-large-v3-turbo",
+    language: str | None = None,
+    timeout_seconds: int = 120,
+    start_seconds: float = 0.0,
+    duration_seconds: float | None = None,
+    http_post: Any = None,
+) -> tuple[list[TranscriptSegment], str]:
+    """Compress audio slice to 24kbps MP3 (<25 MB) and transcribe via Groq Whisper API."""
+    post_fn = http_post or requests.post
+    with tempfile.TemporaryDirectory(prefix="clipforge_groq_") as tmp_dir:
+        mp3_path = Path(tmp_dir) / "slice.mp3"
+        _encode_audio_slice_mp3(
+            wav_path,
+            mp3_path,
+            start_seconds=start_seconds,
+            duration_seconds=duration_seconds,
+            bitrate="24k",
+        )
+        size_bytes = mp3_path.stat().st_size
+        if size_bytes > MAX_GROQ_UPLOAD_BYTES:
+            # Split oversized slice recursively into 2 halves so every upload stays < 25 MB
+            eff_dur = float(duration_seconds or get_video_duration(wav_path))
+            if eff_dur <= 60.0:
+                raise ValueError(f"MP3 slice ({size_bytes} bytes) exceeds 25 MB Groq limit.")
+            half = eff_dur / 2.0
+            s1, l1 = transcribe_slice_with_groq(
+                wav_path,
+                groq_api_key=groq_api_key,
+                model=model,
+                language=language,
+                timeout_seconds=timeout_seconds,
+                start_seconds=start_seconds,
+                duration_seconds=half,
+                http_post=post_fn,
+            )
+            s2, l2 = transcribe_slice_with_groq(
+                wav_path,
+                groq_api_key=groq_api_key,
+                model=model,
+                language=language,
+                timeout_seconds=timeout_seconds,
+                start_seconds=start_seconds + half,
+                duration_seconds=eff_dur - half,
+                http_post=post_fn,
+            )
+            return s1 + s2, (l1 if l1 != "unknown" else l2)
+
+        data_fields: list[tuple[str, str]] = [
+            ("model", model),
+            ("response_format", "verbose_json"),
+            ("timestamp_granularities[]", "word"),
+            ("timestamp_granularities[]", "segment"),
+        ]
+        if language:
+            data_fields.append(("language", language))
+
+        with mp3_path.open("rb") as fh:
+            resp = post_fn(
+                GROQ_TRANSCRIPTION_URL,
+                headers={"Authorization": f"Bearer {groq_api_key}"},
+                data=data_fields,
+                files={"file": (mp3_path.name, fh, "audio/mpeg")},
+                timeout=timeout_seconds,
+            )
+        resp.raise_for_status()
+        payload = resp.json()
+        if not isinstance(payload, dict):
+            raise ValueError("Groq Whisper API returned non-object JSON payload.")
+        return _parse_groq_verbose_json(payload, time_offset_sec=start_seconds)
+
+
+def build_candidate_transcription_windows(
+    peaks: Sequence[EnergyPeak],
+    chunk_duration: float,
+    moments_cfg: MomentsConfig,
+    *,
+    pad_seconds: float = 5.0,
+    min_probe_windows: int = 4,
+) -> list[tuple[float, float]]:
+    """Build merged candidate audio windows around energy peaks (plus sparse speech probes)."""
+    raw_windows: list[tuple[float, float]] = []
+    for p in peaks:
+        lo = max(0.0, float(p.start) - pad_seconds)
+        hi = min(chunk_duration, float(p.end) + pad_seconds)
+        if hi > lo + 1.0:
+            raw_windows.append((lo, hi))
+
+    probe_span = moments_cfg.target_clip_seconds + (2.0 * pad_seconds)
+    if len(raw_windows) < min_probe_windows and chunk_duration > probe_span:
+        step = chunk_duration / float(min_probe_windows + 1)
+        for idx in range(1, min_probe_windows + 1):
+            center = step * idx
+            lo = max(0.0, center - 0.5 * probe_span)
+            hi = min(chunk_duration, lo + probe_span)
+            raw_windows.append((lo, hi))
+
+    if not raw_windows:
+        return [(0.0, chunk_duration)] if chunk_duration > 0 else []
+
+    raw_windows.sort()
+    merged: list[list[float]] = [[raw_windows[0][0], raw_windows[0][1]]]
+    for lo, hi in raw_windows[1:]:
+        if lo <= merged[-1][1] + 4.0:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+
+    # Split any merged window > GROQ_WINDOW_MAX_SECONDS so each request stays well under 25 MB
+    bounded: list[tuple[float, float]] = []
+    for lo, hi in merged:
+        cur = lo
+        while cur < hi - 0.5:
+            nxt = min(hi, cur + GROQ_WINDOW_MAX_SECONDS)
+            bounded.append((round(cur, 3), round(nxt, 3)))
+            cur = nxt
+    return bounded
+
+
 def transcribe_audio_with_words(
     wav_path: Path,
     moments_cfg: MomentsConfig,
@@ -470,6 +756,117 @@ def transcribe_audio_with_words(
 
     lang = str(getattr(info, "language", None) or "unknown")
     return segments, lang
+
+
+def transcribe_windows_with_words(
+    wav_path: Path,
+    windows: Sequence[tuple[float, float]],
+    moments_cfg: MomentsConfig,
+    *,
+    whisper_model: Any | None = None,
+    groq_api_key: str | None = None,
+    http_post: Any = None,
+) -> tuple[list[TranscriptSegment], str]:
+    """Transcribe selected windows via Groq whisper-large-v3-turbo (when configured) or local faster-whisper."""
+    eff_groq_key = (
+        groq_api_key
+        if groq_api_key is not None
+        else (os.getenv("GROQ_API_KEY", "").strip() or None)
+    )
+    use_groq = bool(moments_cfg.use_groq_whisper and eff_groq_key and whisper_model is None)
+
+    all_segments: list[TranscriptSegment] = []
+    detected_lang = "unknown"
+    cached_local_model = whisper_model
+
+    for w_start, w_end in windows:
+        dur = max(0.1, float(w_end) - float(w_start))
+        if use_groq and eff_groq_key:
+            try:
+                segs, lang = transcribe_slice_with_groq(
+                    wav_path,
+                    groq_api_key=eff_groq_key,
+                    model=moments_cfg.groq_whisper_model,
+                    language=moments_cfg.whisper_language,
+                    timeout_seconds=moments_cfg.groq_whisper_timeout_seconds,
+                    start_seconds=w_start,
+                    duration_seconds=dur,
+                    http_post=http_post,
+                )
+                all_segments.extend(segs)
+                if detected_lang == "unknown" and lang != "unknown":
+                    detected_lang = lang
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "Groq Whisper transcription failed for [%.1fs-%.1fs] (%s); falling back to local faster-whisper.",
+                    w_start,
+                    w_end,
+                    redact_secrets(str(exc), [eff_groq_key]),
+                )
+
+        if cached_local_model is None:
+            eff_model = (moments_cfg.whisper_model or "base").strip() or "base"
+            eff_device = (moments_cfg.whisper_device or "cpu").strip() or "cpu"
+            eff_compute = (moments_cfg.whisper_compute_type or "int8").strip() or "int8"
+            eff_threads = max(1, int(moments_cfg.whisper_cpu_threads or 2))
+            try:
+                cached_local_model = WhisperModel(
+                    eff_model,
+                    device=eff_device,
+                    compute_type=eff_compute,
+                    cpu_threads=eff_threads,
+                )
+            except Exception as exc:
+                if eff_model.lower() != "tiny" and _is_whisper_oom_error(exc):
+                    gc.collect()
+                    cached_local_model = WhisperModel(
+                        "tiny",
+                        device="cpu",
+                        compute_type="int8",
+                        cpu_threads=eff_threads,
+                    )
+                else:
+                    raise
+
+        slice_arr, _ = librosa.load(
+            str(wav_path),
+            sr=TARGET_SAMPLE_RATE,
+            mono=True,
+            offset=float(w_start),
+            duration=dur,
+        )
+        if slice_arr.size == 0:
+            continue
+        local_segs, lang = transcribe_audio_with_words(
+            wav_path=wav_path,
+            moments_cfg=moments_cfg,
+            whisper_model=cached_local_model,
+            audio_array=slice_arr.astype(np.float32, copy=False),
+        )
+        if detected_lang == "unknown" and lang != "unknown":
+            detected_lang = lang
+        for seg in local_segs:
+            shifted_words = [
+                TranscriptWord(
+                    word=w.word,
+                    start=round(w.start + w_start, 3),
+                    end=round(w.end + w_start, 3),
+                    probability=w.probability,
+                )
+                for w in seg.words
+            ]
+            all_segments.append(
+                TranscriptSegment(
+                    start=round(seg.start + w_start, 3),
+                    end=round(seg.end + w_start, 3),
+                    text=seg.text,
+                    words=shifted_words,
+                )
+            )
+
+    all_segments.sort(key=lambda s: s.start)
+    return all_segments, detected_lang
 
 
 def _collect_words_in_window(
@@ -882,6 +1279,186 @@ def score_candidates_with_freellm(
 score_candidates_with_llm = score_candidates_with_freellm
 
 
+_MP4_COPY_VIDEO_CODECS = frozenset({"h264", "hevc", "h265", "mpeg4", "av1", "vp9"})
+_MP4_COPY_AUDIO_CODECS = frozenset({"", "aac", "mp3", "ac3", "eac3", "opus"})
+
+
+def probe_stream_codecs(video_path: Path) -> tuple[str, str]:
+    """Return lowercase (video_codec, audio_codec) using ffprobe."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "stream=codec_type,codec_name",
+        "-of",
+        "json",
+        str(video_path),
+    ]
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        return "", ""
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError:
+        return "", ""
+    vcodec = ""
+    acodec = ""
+    for stream in data.get("streams") or []:
+        ctype = str(stream.get("codec_type") or "").lower()
+        cname = str(stream.get("codec_name") or "").lower()
+        if ctype == "video" and not vcodec:
+            vcodec = cname
+        elif ctype == "audio" and not acodec:
+            acodec = cname
+    return vcodec, acodec
+
+
+def probe_nearest_keyframe_before(
+    video_path: Path,
+    target_seconds: float,
+    search_back_seconds: float = 15.0,
+) -> float | None:
+    """Return the latest video keyframe PTS <= target_seconds within search_back_seconds."""
+    if target_seconds <= 0.05:
+        return 0.0
+    lo = max(0.0, float(target_seconds) - max(1.0, float(search_back_seconds)))
+    hi = float(target_seconds) + 0.1
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-read_intervals",
+        f"{lo:.3f}%{hi:.3f}",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time,flags",
+        "-of",
+        "csv=p=0",
+        str(video_path),
+    ]
+    proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        return None
+    keyframes: list[float] = []
+    for line in proc.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) < 2:
+            continue
+        pts_raw, flags = parts[0], parts[1]
+        if "K" not in flags:
+            continue
+        try:
+            pts = float(pts_raw)
+        except ValueError:
+            continue
+        if pts <= float(target_seconds) + 0.05:
+            keyframes.append(pts)
+    return max(keyframes) if keyframes else None
+
+
+def cut_clip_with_sync(
+    source_video: Path,
+    output_path: Path,
+    start_seconds: float,
+    end_seconds: float,
+    *,
+    reencode: bool = False,
+) -> CutClipResult:
+    """Cut [start_seconds, end_seconds] using keyframe-aligned -c copy (with re-encode fallback)."""
+    if end_seconds <= start_seconds:
+        raise ValueError(f"Invalid clip bounds: start={start_seconds}, end={end_seconds}")
+
+    target_dur = float(end_seconds) - float(start_seconds)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if not reencode:
+        vcodec, acodec = probe_stream_codecs(source_video)
+        can_copy = (not vcodec or vcodec in _MP4_COPY_VIDEO_CODECS) and (
+            acodec in _MP4_COPY_AUDIO_CODECS
+        )
+        if can_copy:
+            kf = probe_nearest_keyframe_before(source_video, start_seconds)
+            cut_start = (
+                kf
+                if (kf is not None and 0.0 <= (start_seconds - kf) <= 15.0)
+                else start_seconds
+            )
+            copy_cmd = [
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-ss",
+                f"{cut_start:.3f}",
+                "-to",
+                f"{end_seconds:.3f}",
+                "-i",
+                str(source_video),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a?",
+                "-c",
+                "copy",
+                "-avoid_negative_ts",
+                "make_zero",
+                "-movflags",
+                "+faststart",
+                str(output_path),
+            ]
+            proc = subprocess.run(copy_cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+            if proc.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 0:
+                try:
+                    actual_dur = get_video_duration(output_path)
+                except Exception:
+                    actual_dur = 0.0
+                if actual_dur >= max(0.5, target_dur * 0.5):
+                    trim_lead = max(0.0, float(start_seconds) - float(cut_start))
+                    dur_excess = max(0.0, actual_dur - target_dur)
+                    if kf is None and dur_excess > trim_lead:
+                        trim_lead = dur_excess
+                    trim_lead = round(min(max(0.0, actual_dur - 0.5), trim_lead), 3)
+                    return CutClipResult(
+                        clip_path=output_path,
+                        requested_start_seconds=round(start_seconds, 3),
+                        requested_end_seconds=round(end_seconds, 3),
+                        actual_cut_start_seconds=round(cut_start, 3),
+                        actual_duration_seconds=round(actual_dur, 3),
+                        trim_lead_seconds=trim_lead,
+                        used_stream_copy=True,
+                    )
+            logger.info(
+                "Stream copy unavailable or incomplete for %s [%.2f-%.2f]; falling back to re-encode.",
+                source_video.name,
+                start_seconds,
+                end_seconds,
+            )
+
+    reenc_path = cut_clip_ffmpeg(
+        source_video=source_video,
+        output_path=output_path,
+        start_seconds=start_seconds,
+        end_seconds=end_seconds,
+        reencode=True,
+    )
+    try:
+        actual_dur = get_video_duration(reenc_path)
+    except Exception:
+        actual_dur = target_dur
+    return CutClipResult(
+        clip_path=reenc_path,
+        requested_start_seconds=round(start_seconds, 3),
+        requested_end_seconds=round(end_seconds, 3),
+        actual_cut_start_seconds=round(start_seconds, 3),
+        actual_duration_seconds=round(actual_dur, 3),
+        trim_lead_seconds=0.0,
+        used_stream_copy=False,
+    )
+
+
 def cut_clip_ffmpeg(
     source_video: Path,
     output_path: Path,
@@ -956,6 +1533,9 @@ def extract_best_moments(
     brief_text: str | None = None,
     banned_keywords: Sequence[str] | None = None,
     ai_cfg: AIConfig | None = None,
+    preloaded_history: Sequence[ClipHistoryEntry] | None = None,
+    on_clip_extracted: Callable[[ExtractedClip], None] | None = None,
+    groq_api_key: str | None = None,
 ) -> list[ExtractedClip]:
     """Run the full Phase 2 best-moment detection & extraction pipeline on one chunk."""
     chunk_path = Path(chunk_path)
@@ -992,15 +1572,19 @@ def extract_best_moments(
         stage_root / "pclips",
         stage_root / "uploaded",
     ]
-    known_history: list[ClipHistoryEntry] = (
-        load_extraction_dedup_history(
-            history_file=history_file,
-            local_stage_dirs=local_stage_dirs,
-            drive_client=drive_client,
+    known_history: list[ClipHistoryEntry]
+    if preloaded_history is not None:
+        known_history = list(preloaded_history) if moments_cfg.deduplicate_clips else []
+    else:
+        known_history = (
+            load_extraction_dedup_history(
+                history_file=history_file,
+                local_stage_dirs=local_stage_dirs,
+                drive_client=drive_client,
+            )
+            if moments_cfg.deduplicate_clips
+            else []
         )
-        if moments_cfg.deduplicate_clips
-        else []
-    )
 
     if moments_cfg.deduplicate_clips and known_history and chunk_duration > 0:
         chunk_start = resolved_offset
@@ -1059,11 +1643,49 @@ def extract_best_moments(
             chunk_duration=chunk_duration,
             moments_cfg=eff_moments_cfg,
         )
-        segments, language = transcribe_audio_with_words(
-            wav_path=wav_path,
-            moments_cfg=eff_moments_cfg,
-            whisper_model=whisper_model,
+        eff_groq_key = (
+            groq_api_key
+            if groq_api_key is not None
+            else (os.getenv("GROQ_API_KEY", "").strip() or None)
         )
+        use_windowed = (
+            bool(eff_moments_cfg.windowed_transcription)
+            and whisper_model is None
+            and chunk_duration > 180.0
+        )
+        if use_windowed:
+            windows = build_candidate_transcription_windows(
+                peaks=peaks,
+                chunk_duration=chunk_duration,
+                moments_cfg=eff_moments_cfg,
+            )
+            segments, language = transcribe_windows_with_words(
+                wav_path=wav_path,
+                windows=windows,
+                moments_cfg=eff_moments_cfg,
+                whisper_model=whisper_model,
+                groq_api_key=eff_groq_key,
+            )
+        elif whisper_model is None and eff_moments_cfg.use_groq_whisper and eff_groq_key:
+            full_windows = build_candidate_transcription_windows(
+                peaks=[],
+                chunk_duration=chunk_duration,
+                moments_cfg=eff_moments_cfg,
+                min_probe_windows=0,
+            )
+            segments, language = transcribe_windows_with_words(
+                wav_path=wav_path,
+                windows=full_windows or [(0.0, chunk_duration)],
+                moments_cfg=eff_moments_cfg,
+                whisper_model=whisper_model,
+                groq_api_key=eff_groq_key,
+            )
+        else:
+            segments, language = transcribe_audio_with_words(
+                wav_path=wav_path,
+                moments_cfg=eff_moments_cfg,
+                whisper_model=whisper_model,
+            )
 
     candidates = build_moment_candidates(
         peaks=peaks,
@@ -1158,7 +1780,7 @@ def extract_best_moments(
         abs_start = round(resolved_offset + cand.start_seconds, 3)
         abs_end = round(resolved_offset + cand.end_seconds, 3)
 
-        cut_clip_ffmpeg(
+        cut_res = cut_clip_with_sync(
             source_video=chunk_path,
             output_path=clip_path,
             start_seconds=cand.start_seconds,
@@ -1166,7 +1788,7 @@ def extract_best_moments(
             reencode=moments_cfg.reencode_clips,
         )
 
-        # Shift word timestamps relative to the extracted clip start (0.0s) for Phase 3 subtitles
+        # Shift word timestamps relative to cand.start_seconds (0.0s after Stage 2 trim_lead_seconds trim)
         relative_words = [
             {
                 "word": w.word,
@@ -1206,6 +1828,9 @@ def extract_best_moments(
             end_sec=abs_end,
             campaign_id=campaign.id if campaign is not None else "",
             campaign_name=campaign.name if campaign is not None else "",
+            trim_lead_seconds=cut_res.trim_lead_seconds,
+            target_duration_seconds=round(cand.duration_seconds, 3),
+            stream_copied=cut_res.used_stream_copy,
         )
 
         payload = asdict(record)
@@ -1234,6 +1859,8 @@ def extract_best_moments(
                 stage="aclips",
             )
         )
+        if on_clip_extracted is not None:
+            on_clip_extracted(record)
 
     if new_history_entries:
         record_clips_in_history(history_file, new_history_entries)

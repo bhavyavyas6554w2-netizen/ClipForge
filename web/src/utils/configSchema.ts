@@ -22,6 +22,7 @@ import type {
   PoTokenMode,
   SocialPlatform,
   SourcePlatform,
+  StorageMode,
   SubtitleAnimation,
   SubtitleFilter,
   SubtitlePosition,
@@ -205,6 +206,16 @@ function normalizePoTokenMode(raw: unknown): PoTokenMode {
   if (typeof raw === 'string') {
     const k = raw.trim().toLowerCase() as PoTokenMode;
     if (PO_TOKEN_MODE_SET.has(k)) return k;
+  }
+  return 'auto';
+}
+
+const STORAGE_MODE_SET = new Set<StorageMode>(['auto', 'lite_15gb', 'high_capacity']);
+
+function normalizeStorageMode(raw: unknown): StorageMode {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as StorageMode;
+    if (STORAGE_MODE_SET.has(k)) return k;
   }
   return 'auto';
 }
@@ -564,6 +575,7 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
   const momentsRaw = asRecord(data.moments);
   const aiRaw = asRecord(data.ai);
   const driveRaw = asRecord(data.drive);
+  const storageRaw = asRecord(data.storage);
   const editorRaw = asRecord(data.editor);
   const facecamRaw = asRecord(editorRaw.facecam);
   const subtitlesRaw = asRecord(editorRaw.subtitles);
@@ -691,6 +703,26 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         60,
         asInt(dlRaw.chunk_duration_seconds, defaults.download.chunk_duration_seconds),
       ),
+      section_duration_seconds: Math.max(
+        300,
+        asInt(dlRaw.section_duration_seconds, defaults.download.section_duration_seconds),
+      ),
+      long_video_threshold_seconds: Math.max(
+        600,
+        asInt(dlRaw.long_video_threshold_seconds, defaults.download.long_video_threshold_seconds),
+      ),
+      full_download_max_hours: Math.max(
+        0.5,
+        asFloat(dlRaw.full_download_max_hours, defaults.download.full_download_max_hours),
+      ),
+      long_video_max_height: Math.max(
+        240,
+        asInt(dlRaw.long_video_max_height, defaults.download.long_video_max_height),
+      ),
+      disk_safety_ratio: Math.min(
+        0.9,
+        Math.max(0.1, asFloat(dlRaw.disk_safety_ratio, defaults.download.disk_safety_ratio)),
+      ),
     },
     moments: {
       clips_dir: asStr(momentsRaw.clips_dir, defaults.moments.clips_dir),
@@ -732,6 +764,29 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         momentsRaw.clip_history_file,
         defaults.moments.clip_history_file,
       ),
+      windowed_transcription: asBool(
+        momentsRaw.windowed_transcription,
+        defaults.moments.windowed_transcription,
+      ),
+      use_groq_whisper: asBool(
+        momentsRaw.use_groq_whisper,
+        defaults.moments.use_groq_whisper,
+      ),
+      groq_whisper_model: asStr(
+        momentsRaw.groq_whisper_model,
+        defaults.moments.groq_whisper_model,
+      ),
+      groq_whisper_timeout_seconds: Math.max(
+        10,
+        asInt(
+          momentsRaw.groq_whisper_timeout_seconds,
+          defaults.moments.groq_whisper_timeout_seconds,
+        ),
+      ),
+      section_overlap_seconds: Math.max(
+        0,
+        asFloat(momentsRaw.section_overlap_seconds, defaults.moments.section_overlap_seconds),
+      ),
     },
     ai: {
       provider: normalizeAIProvider(aiRaw.provider ?? defaults.ai.provider),
@@ -759,7 +814,54 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         driveRaw.music_folder_name,
         asStr(musicRaw.drive_music_folder_name, defaults.drive.music_folder_name),
       ),
+      state_folder_name: asStr(
+        driveRaw.state_folder_name,
+        defaults.drive.state_folder_name,
+      ),
       top_k: Math.max(1, asInt(driveRaw.top_k, defaults.drive.top_k)),
+    },
+    storage: {
+      mode: normalizeStorageMode(storageRaw.mode ?? defaults.storage.mode),
+      safety_buffer_gb: Math.max(
+        0.25,
+        asFloat(storageRaw.safety_buffer_gb, defaults.storage.safety_buffer_gb),
+      ),
+      lite_threshold_gb: Math.max(
+        2.0,
+        asFloat(storageRaw.lite_threshold_gb, defaults.storage.lite_threshold_gb),
+      ),
+      lite_aclips_cap: Math.max(
+        1,
+        asInt(storageRaw.lite_aclips_cap, defaults.storage.lite_aclips_cap),
+      ),
+      high_aclips_cap: Math.max(
+        1,
+        asInt(storageRaw.high_aclips_cap, defaults.storage.high_aclips_cap),
+      ),
+      lite_matrix_workers: Math.min(
+        5,
+        Math.max(1, asInt(storageRaw.lite_matrix_workers, defaults.storage.lite_matrix_workers)),
+      ),
+      high_matrix_workers: Math.min(
+        10,
+        Math.max(1, asInt(storageRaw.high_matrix_workers, defaults.storage.high_matrix_workers)),
+      ),
+      delete_after_upload: asBool(
+        storageRaw.delete_after_upload,
+        defaults.storage.delete_after_upload,
+      ),
+      state_folder_name: asStr(
+        storageRaw.state_folder_name,
+        asStr(driveRaw.state_folder_name, defaults.storage.state_folder_name),
+      ),
+      soft_timeout_minutes: Math.max(
+        30,
+        asInt(storageRaw.soft_timeout_minutes, defaults.storage.soft_timeout_minutes),
+      ),
+      ingestion_state_file: asStr(
+        storageRaw.ingestion_state_file,
+        defaults.storage.ingestion_state_file,
+      ),
     },
     editor: {
       output_dir: asStr(editorRaw.output_dir, defaults.editor.output_dir),
@@ -1194,6 +1296,24 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       merge_output_format: cfg.download.merge_output_format.trim() || 'mp4',
       cookies_file: cfg.download.cookies_file.trim(),
       chunk_duration_seconds: Math.max(60, Math.round(cfg.download.chunk_duration_seconds)),
+      section_duration_seconds: Math.max(
+        300,
+        Math.round(cfg.download.section_duration_seconds),
+      ),
+      long_video_threshold_seconds: Math.max(
+        600,
+        Math.round(cfg.download.long_video_threshold_seconds),
+      ),
+      full_download_max_hours: Number(
+        Math.max(0.5, cfg.download.full_download_max_hours).toFixed(1),
+      ),
+      long_video_max_height: Math.max(
+        240,
+        Math.round(cfg.download.long_video_max_height),
+      ),
+      disk_safety_ratio: Number(
+        Math.min(0.9, Math.max(0.1, cfg.download.disk_safety_ratio)).toFixed(2),
+      ),
     },
     moments: {
       clips_dir: cfg.moments.clips_dir.trim() || 'temp/aclips',
@@ -1219,6 +1339,17 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         Math.min(1.0, Math.max(0.1, cfg.moments.dedup_overlap_ratio)).toFixed(2),
       ),
       clip_history_file: cfg.moments.clip_history_file.trim() || 'temp/clip_history.json',
+      windowed_transcription: Boolean(cfg.moments.windowed_transcription),
+      use_groq_whisper: Boolean(cfg.moments.use_groq_whisper),
+      groq_whisper_model:
+        cfg.moments.groq_whisper_model.trim() || 'whisper-large-v3-turbo',
+      groq_whisper_timeout_seconds: Math.max(
+        10,
+        Math.round(cfg.moments.groq_whisper_timeout_seconds),
+      ),
+      section_overlap_seconds: Number(
+        Math.max(0, cfg.moments.section_overlap_seconds).toFixed(1),
+      ),
     },
     ai: {
       provider: normalizeAIProvider(cfg.ai.provider),
@@ -1234,7 +1365,22 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       cclips_folder_name: cfg.drive.cclips_folder_name.trim() || 'Cclips',
       pclips_folder_name: cfg.drive.pclips_folder_name.trim() || 'Pclips',
       music_folder_name: cfg.drive.music_folder_name.trim() || 'Music',
+      state_folder_name: cfg.drive.state_folder_name.trim() || '_clipforge_state',
       top_k: Math.max(1, Math.round(cfg.drive.top_k)),
+    },
+    storage: {
+      mode: normalizeStorageMode(cfg.storage.mode),
+      safety_buffer_gb: Number(Math.max(0.25, cfg.storage.safety_buffer_gb).toFixed(2)),
+      lite_threshold_gb: Number(Math.max(2.0, cfg.storage.lite_threshold_gb).toFixed(1)),
+      lite_aclips_cap: Math.max(1, Math.round(cfg.storage.lite_aclips_cap)),
+      high_aclips_cap: Math.max(1, Math.round(cfg.storage.high_aclips_cap)),
+      lite_matrix_workers: Math.min(5, Math.max(1, Math.round(cfg.storage.lite_matrix_workers))),
+      high_matrix_workers: Math.min(10, Math.max(1, Math.round(cfg.storage.high_matrix_workers))),
+      delete_after_upload: Boolean(cfg.storage.delete_after_upload),
+      state_folder_name: cfg.storage.state_folder_name.trim() || '_clipforge_state',
+      soft_timeout_minutes: Math.max(30, Math.round(cfg.storage.soft_timeout_minutes)),
+      ingestion_state_file:
+        cfg.storage.ingestion_state_file.trim() || 'temp/ingestion_state.json',
     },
     editor: {
       output_dir: cfg.editor.output_dir.trim() || 'temp/cclips',

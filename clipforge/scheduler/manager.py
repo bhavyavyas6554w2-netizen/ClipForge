@@ -26,9 +26,13 @@ from clipforge.security import (
     sanitize_filename_component,
 )
 from clipforge.scanner import (
+    ClipHistoryEntry,
     download_video,
     extract_best_moments,
     get_video_duration,
+    load_clip_history_file,
+    parse_history_entry,
+    record_clips_in_history,
     scan_channel,
     scan_channels_sequentially,
     select_top_clips_from_drive,
@@ -44,9 +48,21 @@ from clipforge.scheduler.alerts import (
     send_gmail_alert,
 )
 from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
+from clipforge.storage.quota import StorageQuotaGuard
+from clipforge.storage.state_store import DriveStateStore
 from clipforge.uploader import PlatformUploadResult, build_upload_metadata, upload_to_platforms
 
 logger = logging.getLogger(__name__)
+
+UNCONFIGURED_PLATFORM_STATUSES = frozenset(
+    {
+        "missing_credentials",
+        "missing_public_url",
+        "disabled",
+        "credentials_missing",
+        "not_configured",
+    }
+)
 
 # Resolved lazily when needed so scheduler upload/backlog commands do not load OpenCV/MediaPipe.
 edit_clip: Any = None
@@ -83,6 +99,7 @@ class QueuedClip:
     local_video_path: Path | None = None
     local_metadata_path: Path | None = None
     sidecar: dict[str, Any] = field(default_factory=dict)
+    app_properties: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -356,6 +373,7 @@ def list_queued_clips_from_drive(
                 drive_video_file_id=vf.id,
                 drive_metadata_file_id=meta_file.id if meta_file else None,
                 sidecar=sidecar,
+                app_properties=dict(vf.app_properties),
             )
         )
     return clips
@@ -541,16 +559,170 @@ def move_overflow_clips_to_pclips(
     return moved
 
 
+def _parse_uploaded_platforms(clip: QueuedClip) -> set[str]:
+    done: set[str] = set()
+    raw_sidecar = clip.sidecar.get("uploaded_platforms")
+    if isinstance(raw_sidecar, (list, tuple, set)):
+        done.update(str(p).strip().lower() for p in raw_sidecar if str(p).strip())
+    elif isinstance(raw_sidecar, str) and raw_sidecar.strip():
+        done.update(p.strip().lower() for p in raw_sidecar.split(",") if p.strip())
+
+    raw_props = clip.app_properties.get("uploaded_platforms")
+    if isinstance(raw_props, str) and raw_props.strip():
+        done.update(p.strip().lower() for p in raw_props.split(",") if p.strip())
+    return done
+
+
+def _summarize_upload_completion(
+    results: Sequence[PlatformUploadResult],
+    already_done: set[str],
+) -> tuple[bool, bool, list[str]]:
+    succeeded_now = [r for r in results if r.success]
+    active_failures = [
+        r
+        for r in results
+        if not r.success
+        and (r.status or "").strip().lower() not in UNCONFIGURED_PLATFORM_STATUSES
+    ]
+    any_success = bool(succeeded_now)
+    completed = sorted(already_done | {r.platform.strip().lower() for r in succeeded_now})
+    all_configured_succeeded = bool(completed) and (len(active_failures) == 0)
+    return any_success, all_configured_succeeded, completed
+
+
+def _record_partial_platforms(
+    clip: QueuedClip,
+    completed_platforms: Sequence[str],
+    drive_client: GoogleDriveClient | None,
+) -> None:
+    if not completed_platforms:
+        return
+    clean_list = sorted({p.strip().lower() for p in completed_platforms if p.strip()})
+    if drive_client is not None and clip.drive_video_file_id:
+        drive_client.update_app_properties(
+            clip.drive_video_file_id,
+            {"uploaded_platforms": ",".join(clean_list)},
+        )
+    if clip.local_metadata_path and clip.local_metadata_path.is_file():
+        payload = dict(clip.sidecar)
+        payload["uploaded_platforms"] = clean_list
+        payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+        clip.local_metadata_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+
+def _record_uploaded_clip_history(clip: QueuedClip, history_file: Path | None) -> None:
+    if history_file is None:
+        return
+    entry = parse_history_entry(
+        {
+            **clip.sidecar,
+            **clip.app_properties,
+            "clip_name": clip.clip_id,
+            "stage": "uploaded",
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        },
+        default_clip_name=clip.clip_id,
+        default_stage="uploaded",
+    )
+    if entry is None:
+        return
+    existing = load_clip_history_file(history_file)
+    for item in existing:
+        if (
+            item.video_id == entry.video_id
+            and abs(item.start_sec - entry.start_sec) < 0.05
+            and abs(item.end_sec - entry.end_sec) < 0.05
+            and item.stage == "uploaded"
+        ):
+            return
+    record_clips_in_history(history_file, [entry])
+
+
+def _sync_stage3_state_down(cfg: AppConfig, source: str, drive_client: GoogleDriveClient | None) -> DriveStateStore | None:
+    if source != "drive" or drive_client is None:
+        return None
+    assert cfg.schedule is not None and cfg.drive is not None
+    state_store = DriveStateStore(drive_client, cfg.drive.state_folder_name)
+    targets: dict[str, Path] = {"scheduler_state": cfg.schedule.state_file}
+    if cfg.moments and cfg.moments.clip_history_file is not None:
+        targets["clip_history"] = cfg.moments.clip_history_file
+    if cfg.campaigns and cfg.campaigns.enabled:
+        targets["campaign_submissions"] = cfg.campaigns.submissions_file
+    state_store.sync_down_to_paths(targets)
+    return state_store
+
+
+def _sync_stage3_state_up(
+    cfg: AppConfig,
+    state_store: DriveStateStore | None,
+    *,
+    dry_run: bool,
+) -> None:
+    if state_store is None or dry_run:
+        return
+    assert cfg.schedule is not None
+    if cfg.schedule.state_file.is_file():
+        state_store.push_from_path("scheduler_state", cfg.schedule.state_file)
+    if cfg.moments and cfg.moments.clip_history_file is not None and cfg.moments.clip_history_file.is_file():
+        state_store.push_from_path("clip_history", cfg.moments.clip_history_file)
+    if cfg.campaigns and cfg.campaigns.enabled and cfg.campaigns.submissions_file.is_file():
+        state_store.push_from_path("campaign_submissions", cfg.campaigns.submissions_file)
+
+
+def _resolve_upload_deletion_policy(
+    cfg: AppConfig,
+    source: str,
+    drive_client: GoogleDriveClient | None,
+) -> tuple[bool, bool]:
+    guard = StorageQuotaGuard(cfg.storage)
+    if source == "drive" and drive_client is not None:
+        quota_eval = guard.inspect_drive(drive_client, include_aclips=False)
+        return quota_eval.delete_after_upload, quota_eval.permanent_delete
+    mode = (cfg.storage.mode if cfg.storage else "auto").strip().lower()
+    delete_after = bool(cfg.storage.delete_after_upload) if cfg.storage else True
+    permanent = mode == "lite_15gb" or delete_after
+    return delete_after, permanent
+
+
 def _mark_clip_uploaded(
     clip: QueuedClip,
     drive_client: GoogleDriveClient | None,
     local_uploaded_dir: Path | None,
+    *,
+    delete_after_upload: bool = False,
+    permanent_delete: bool = True,
+    clip_history_file: Path | None = None,
+    completed_platforms: Sequence[str] = (),
 ) -> None:
+    _record_uploaded_clip_history(clip, clip_history_file)
+
+    if delete_after_upload:
+        if drive_client is not None and clip.drive_video_file_id:
+            drive_client.delete_clip_pair(
+                clip.drive_video_file_id,
+                clip.drive_metadata_file_id,
+                permanent=permanent_delete,
+            )
+        if clip.local_video_path:
+            clip.local_video_path.unlink(missing_ok=True)
+        if clip.local_metadata_path:
+            clip.local_metadata_path.unlink(missing_ok=True)
+        return
+
     if drive_client is not None and clip.drive_video_file_id:
         uploaded_folder_id = drive_client.ensure_folder("Uploaded")
+        props: dict[str, str] = {
+            "upload_status": "uploaded",
+            "uploaded_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if completed_platforms:
+            props["uploaded_platforms"] = ",".join(sorted({p.strip().lower() for p in completed_platforms}))
         drive_client.update_app_properties(
             clip.drive_video_file_id,
-            {"upload_status": "uploaded", "uploaded_at": datetime.now(timezone.utc).isoformat()},
+            props,
         )
         drive_client.move_file(
             clip.drive_video_file_id,
@@ -572,6 +744,8 @@ def _mark_clip_uploaded(
             payload = dict(clip.sidecar)
             payload["upload_status"] = "uploaded"
             payload["uploaded_at"] = datetime.now(timezone.utc).isoformat()
+            if completed_platforms:
+                payload["uploaded_platforms"] = sorted({p.strip().lower() for p in completed_platforms})
             safe_meta_name = sanitize_filename_component(clip.local_metadata_path.name, fallback="clip.json", allow_spaces=True)
             dest_meta = ensure_within_dir(local_uploaded_dir / safe_meta_name, local_uploaded_dir)
             dest_meta.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -638,6 +812,21 @@ def _execute_clip_upload_with_policy_gate(
         campaign=campaign,
         explicit_platforms=explicit_platforms,
     )
+    already_done = _parse_uploaded_platforms(clip)
+    remaining_platforms = tuple(p for p in effective_platforms if p.strip().lower() not in already_done)
+
+    if not remaining_platforms:
+        skipped_results = [
+            PlatformUploadResult(
+                platform=p.strip().lower(),
+                clip_id=clip.clip_id,
+                success=True,
+                dry_run=dry_run,
+                status="already_uploaded",
+            )
+            for p in effective_platforms
+        ]
+        return skipped_results, None, [], False
 
     def _run_for_path(local_mp4: Path) -> tuple[list[PlatformUploadResult], dict[str, Any] | None, list[dict[str, Any]], bool]:
         meta = build_upload_metadata(
@@ -654,7 +843,7 @@ def _execute_clip_upload_with_policy_gate(
                 "title": meta.title,
                 "description": meta.description,
                 "tags": list(meta.tags),
-                "platforms": list(effective_platforms),
+                "platforms": list(remaining_platforms),
             }
             if duration_s is not None:
                 judge_meta["duration_seconds"] = duration_s
@@ -668,7 +857,7 @@ def _execute_clip_upload_with_policy_gate(
                 freellm_cfg=cfg.freellm,
                 ai_cfg=cfg.ai,
                 min_compliance_score=cfg.campaigns.min_compliance_score,
-                target_platforms=effective_platforms,
+                target_platforms=remaining_platforms,
             )
             if not judgment["passed"]:
                 logger.warning(
@@ -680,16 +869,32 @@ def _execute_clip_upload_with_policy_gate(
                 )
                 return [], judgment, [], True
 
-        results = upload_to_platforms(
+        live_results = upload_to_platforms(
             video_path=local_mp4,
             metadata=meta,
             uploader_cfg=cfg.uploader,
-            platforms=effective_platforms,
+            platforms=remaining_platforms,
             dry_run=dry_run,
             youtube_service=youtube_service,
             http_session=http_session,
             custom_platforms=cfg.custom_platforms,
         )
+        by_plat = {r.platform.strip().lower(): r for r in live_results}
+        results: list[PlatformUploadResult] = []
+        for plat in effective_platforms:
+            key = plat.strip().lower()
+            if key in by_plat:
+                results.append(by_plat[key])
+            elif key in already_done:
+                results.append(
+                    PlatformUploadResult(
+                        platform=key,
+                        clip_id=clip.clip_id,
+                        success=True,
+                        dry_run=dry_run,
+                        status="already_uploaded",
+                    )
+                )
         submissions: list[dict[str, Any]] = []
         if campaign is not None and not dry_run:
             for res in results:
@@ -838,6 +1043,12 @@ def run_next_upload_slot(
             plan_date=day_str,
         )
 
+    if source == "drive" and drive_client is None:
+        assert cfg.drive is not None
+        drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+
+    state_store = _sync_stage3_state_down(cfg, source, drive_client)
+
     state = SchedulerState(cfg.schedule.state_file)
     total_today, fresh_today, backlog_today = state.counts_for_date(day_str)
     if total_today >= cfg.schedule.daily_upload_cap:
@@ -847,10 +1058,6 @@ def run_next_upload_slot(
             plan_date=day_str,
             uploads_today_after=total_today,
         )
-
-    if source == "drive" and drive_client is None:
-        assert cfg.drive is not None
-        drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
 
     cclips, pclips, _, pclips_dir, uploaded_dir = _load_pools(
         cfg=cfg,
@@ -903,21 +1110,46 @@ def run_next_upload_slot(
             compliance=compliance,
         )
 
-    any_success = any(r.success for r in platform_results)
-    executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
-    if any_success and not dry_run:
-        _mark_clip_uploaded(next_item.clip, drive_client=drive_client, local_uploaded_dir=uploaded_dir)
-        state.record_upload(
-            day_str=day_str,
-            clip_id=next_item.clip.clip_id,
-            source_folder=next_item.source_folder,
-            platforms=executed_platforms,
-            dry_run=dry_run,
-        )
+    already_done = _parse_uploaded_platforms(next_item.clip)
+    any_success, all_configured_succeeded, completed_platforms = _summarize_upload_completion(
+        platform_results, already_done
+    )
+    delete_after_upload, permanent_delete = _resolve_upload_deletion_policy(cfg, source, drive_client)
+    clip_history_file = (
+        cfg.moments.clip_history_file
+        if (cfg.moments and cfg.moments.clip_history_file is not None)
+        else (cfg.schedule.state_file.parent / "clip_history.json")
+    )
 
-    uploads_after = total_today + (1 if (any_success and not dry_run) else 0)
+    executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
+    if not dry_run:
+        if all_configured_succeeded:
+            _mark_clip_uploaded(
+                next_item.clip,
+                drive_client=drive_client,
+                local_uploaded_dir=uploaded_dir,
+                delete_after_upload=delete_after_upload,
+                permanent_delete=permanent_delete,
+                clip_history_file=clip_history_file,
+                completed_platforms=completed_platforms,
+            )
+            state.record_upload(
+                day_str=day_str,
+                clip_id=next_item.clip.clip_id,
+                source_folder=next_item.source_folder,
+                platforms=executed_platforms,
+                dry_run=dry_run,
+            )
+        elif any_success:
+            _record_partial_platforms(
+                next_item.clip,
+                completed_platforms=completed_platforms,
+                drive_client=drive_client,
+            )
+
+    uploads_after = total_today + (1 if (all_configured_succeeded and not dry_run) else 0)
     overflow_moved = 0
-    if plan.overflow_to_pclips and any_success and uploads_after >= cfg.schedule.daily_upload_cap:
+    if plan.overflow_to_pclips and all_configured_succeeded and uploads_after >= cfg.schedule.daily_upload_cap:
         overflow_moved = move_overflow_clips_to_pclips(
             overflow_clips=plan.overflow_to_pclips,
             drive_client=drive_client if source == "drive" else None,
@@ -925,6 +1157,8 @@ def run_next_upload_slot(
             queued_at=now_local.astimezone(timezone.utc),
             dry_run=dry_run,
         )
+
+    _sync_stage3_state_up(cfg, state_store, dry_run=dry_run)
 
     alert_res: GmailAlertResult | None = None
     if plan.aged_backlog:
@@ -942,9 +1176,18 @@ def run_next_upload_slot(
             dry_run=dry_run,
         )
 
+    slot_reason = (
+        "dry_run"
+        if dry_run
+        else (
+            "uploaded"
+            if all_configured_succeeded
+            else ("partial_platform_failure" if any_success else "all_platforms_failed")
+        )
+    )
     return SlotExecutionReport(
         executed=True,
-        reason="dry_run" if dry_run else ("uploaded" if any_success else "all_platforms_failed"),
+        reason=slot_reason,
         plan_date=day_str,
         clip_id=next_item.clip.clip_id,
         source_folder=next_item.source_folder,
@@ -999,6 +1242,14 @@ def run_daily_upload_batch(
     if source == "drive" and drive_client is None:
         assert cfg.drive is not None
         drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+
+    state_store = _sync_stage3_state_down(cfg, source, drive_client)
+    delete_after_upload, permanent_delete = _resolve_upload_deletion_policy(cfg, source, drive_client)
+    clip_history_file = (
+        cfg.moments.clip_history_file
+        if (cfg.moments and cfg.moments.clip_history_file is not None)
+        else (cfg.schedule.state_file.parent / "clip_history.json")
+    )
 
     state = SchedulerState(cfg.schedule.state_file)
     total_today, fresh_today, backlog_today = state.counts_for_date(day_str)
@@ -1055,24 +1306,51 @@ def run_daily_upload_batch(
             )
             continue
 
-        any_success = any(r.success for r in platform_results)
+        already_done = _parse_uploaded_platforms(item.clip)
+        any_success, all_configured_succeeded, completed_platforms = _summarize_upload_completion(
+            platform_results, already_done
+        )
         executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
-        if any_success and not dry_run:
-            _mark_clip_uploaded(item.clip, drive_client=drive_client, local_uploaded_dir=uploaded_dir)
-            state.record_upload(
-                day_str=day_str,
-                clip_id=item.clip.clip_id,
-                source_folder=item.source_folder,
-                platforms=executed_platforms,
-                dry_run=dry_run,
-            )
-        if any_success or dry_run:
+        if not dry_run:
+            if all_configured_succeeded:
+                _mark_clip_uploaded(
+                    item.clip,
+                    drive_client=drive_client,
+                    local_uploaded_dir=uploaded_dir,
+                    delete_after_upload=delete_after_upload,
+                    permanent_delete=permanent_delete,
+                    clip_history_file=clip_history_file,
+                    completed_platforms=completed_platforms,
+                )
+                state.record_upload(
+                    day_str=day_str,
+                    clip_id=item.clip.clip_id,
+                    source_folder=item.source_folder,
+                    platforms=executed_platforms,
+                    dry_run=dry_run,
+                )
+            elif any_success:
+                _record_partial_platforms(
+                    item.clip,
+                    completed_platforms=completed_platforms,
+                    drive_client=drive_client,
+                )
+        if all_configured_succeeded or dry_run:
             completed_in_batch += 1
         total_now = total_today + completed_in_batch
+        batch_reason = (
+            "dry_run"
+            if dry_run
+            else (
+                "uploaded"
+                if all_configured_succeeded
+                else ("partial_platform_failure" if any_success else "all_platforms_failed")
+            )
+        )
         slot_reports.append(
             SlotExecutionReport(
                 executed=True,
-                reason="dry_run" if dry_run else ("uploaded" if any_success else "all_platforms_failed"),
+                reason=batch_reason,
                 plan_date=day_str,
                 clip_id=item.clip.clip_id,
                 source_folder=item.source_folder,
@@ -1106,6 +1384,8 @@ def run_daily_upload_batch(
             smtp_factory=smtp_factory,
             dry_run=dry_run,
         )
+
+    _sync_stage3_state_up(cfg, state_store, dry_run=dry_run)
 
     return DailyRunReport(
         plan=plan,
@@ -1361,3 +1641,11 @@ def run_edit_window(
         "top_selected": len(selection.selected),
         "edited_clip_ids": edited_ids,
     }
+
+
+from clipforge.scheduler.pipeline_stages import (  # noqa: E402
+    run_stage1_ingest,
+    stage2_finalize,
+    stage2_plan,
+    stage2_worker,
+)

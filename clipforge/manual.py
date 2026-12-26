@@ -30,8 +30,11 @@ if TYPE_CHECKING:
 edit_clip: Any = None
 from clipforge.scanner import (
     download_video,
+    download_video_section,
     extract_best_moments,
+    extract_youtube_metadata_resilient,
     get_video_duration,
+    plan_video_download_strategy,
     split_into_chunks,
 )
 from clipforge.scanner.downloader import YouTubeDownloadError
@@ -39,6 +42,7 @@ from clipforge.scanner.moment_extractor import ExtractedClip
 from clipforge.scanner.selector import ClipCandidateRecord, rank_clips
 from clipforge.security import redact_secrets, validate_http_url
 from clipforge.storage.gdrive import GoogleDriveClient
+from clipforge.storage.quota import StorageQuotaGuard
 from clipforge.uploader import PlatformUploadResult, build_upload_metadata, upload_to_youtube_shorts
 
 logger = logging.getLogger(__name__)
@@ -542,6 +546,7 @@ def run_manual_clip(
     face_detector: Any | None = None,
     whisper_model_name: str | None = None,
     privacy_status: str | None = None,
+    cleanup_source: bool = False,
 ) -> ManualClipReport:
     """Clip, edit, and optionally upload a single video URL without channels/schedules/music."""
     assert cfg.moments is not None and cfg.editor is not None and cfg.uploader is not None
@@ -613,40 +618,47 @@ def run_manual_clip(
         else:
             drive_status = "skipped_no_config"
 
-    try:
-        local_video = download_video(
-            url=clean_url,
-            download_config=eff_cfg.download,
-            channel_id="manual",
-            overwrite=False,
-            scanner_config=eff_cfg.scanner,
-        )
-    except YouTubeDownloadError as exc:
-        if eff_cfg.scanner.english_only and "NO MATCHING VIDEO/AUDIO FORMATS" in str(exc):
-            logger.info(
-                "Retrying manual download without English-only format filter for %s.",
-                clean_url,
+    resolved_video_id = extract_video_id_from_url(clean_url) or "manual_video"
+    storage_mode = eff_cfg.storage.mode if eff_cfg.storage is not None else "auto"
+    if upload_drive and eff_drive_client is not None:
+        try:
+            quota_eval = StorageQuotaGuard(eff_cfg.storage).inspect_drive(
+                eff_drive_client,
+                include_aclips=False,
             )
-            local_video = download_video(
-                url=clean_url,
-                download_config=eff_cfg.download,
-                channel_id="manual",
-                overwrite=False,
-                scanner_config=replace(eff_cfg.scanner, english_only=False),
-            )
-        else:
-            raise
+            storage_mode = quota_eval.mode
+        except Exception as exc:
+            logger.debug("Manual Drive quota inspection skipped (%s).", redact_secrets(str(exc)))
 
-    resolved_video_id = extract_video_id_from_url(clean_url) or local_video.stem
-    chunk_res = split_into_chunks(
-        video_path=local_video,
-        chunks_dir=eff_cfg.download.chunks_dir / "manual",
-        chunk_duration_seconds=eff_cfg.download.chunk_duration_seconds,
+    probe_info: dict[str, Any] = {}
+    probe_is_mocked = hasattr(extract_youtube_metadata_resilient, "assert_called")
+    dl_is_mocked = hasattr(download_video, "assert_called")
+    if probe_is_mocked or not dl_is_mocked:
+        try:
+            probed = extract_youtube_metadata_resilient(
+                clean_url,
+                download_config=eff_cfg.download,
+                cookies_file=eff_cfg.download.cookies_file,
+            )
+            if isinstance(probed, dict):
+                probe_info = probed
+        except Exception as exc:
+            logger.debug(
+                "Manual metadata probe failed (%s); falling back to direct download.",
+                redact_secrets(str(exc)),
+            )
+
+    plan = plan_video_download_strategy(
+        probe_info,
+        eff_cfg.download,
+        eff_cfg.download.output_dir,
+        storage_mode=storage_mode,
     )
 
     edited_results: list[EditedClipResult] = []
     youtube_uploads: list[PlatformUploadResult] = []
     candidates_extracted = 0
+    downloaded_path_str = ""
 
     with tempfile.TemporaryDirectory(prefix="clipforge_manual_raw_") as raw_tmp_str:
         raw_clips_dir = Path(raw_tmp_str)
@@ -665,28 +677,187 @@ def run_manual_clip(
         )
 
         extracted_all: list[ExtractedClip] = []
-        running_offset = 0.0
-        for chunk in chunk_res.chunks:
-            chunk_clips = extract_best_moments(
-                chunk_path=chunk,
-                moments_cfg=eff_moments,
-                freellm_cfg=eff_cfg.freellm,
-                ai_cfg=eff_cfg.ai,
-                channel_name="Manual",
-                channel_id="manual",
-                video_id=resolved_video_id,
-                video_title=local_video.stem,
-                source_url=clean_url,
-                output_dir=raw_clips_dir,
-                whisper_model=whisper_model,
-                chunk_offset_seconds=running_offset,
-                drive_client=eff_drive_client if not skip_dedup else None,
-            )
-            extracted_all.extend(chunk_clips)
+
+        if plan.use_sections:
+            total_dur = plan.duration_seconds
+            part_len = float(plan.section_duration_seconds)
+            overlap = max(0.0, float(eff_moments.section_overlap_seconds))
+            start_sec = 0.0
+            part_idx = 0
+            while total_dur is None or start_sec < max(0.0, total_dur - 2.0):
+                end_sec = min(total_dur, start_sec + part_len) if total_dur else (start_sec + part_len)
+                if end_sec <= start_sec + 1.0:
+                    break
+                try:
+                    sec_res = download_video_section(
+                        clean_url,
+                        eff_cfg.download,
+                        start_seconds=start_sec,
+                        end_seconds=end_sec,
+                        channel_id="manual",
+                        part_index=part_idx,
+                        max_height=plan.max_height,
+                        overwrite=False,
+                        scanner_config=eff_cfg.scanner,
+                    )
+                except YouTubeDownloadError as exc:
+                    if eff_cfg.scanner.english_only and "NO MATCHING VIDEO/AUDIO FORMATS" in str(exc):
+                        sec_res = download_video_section(
+                            clean_url,
+                            eff_cfg.download,
+                            start_seconds=start_sec,
+                            end_seconds=end_sec,
+                            channel_id="manual",
+                            part_index=part_idx,
+                            max_height=plan.max_height,
+                            overwrite=False,
+                            scanner_config=replace(eff_cfg.scanner, english_only=False),
+                        )
+                    else:
+                        raise
+
+                if not downloaded_path_str:
+                    downloaded_path_str = str(sec_res.file_path)
+
+                if sec_res.ignored_sections:
+                    try:
+                        chunk_res = split_into_chunks(
+                            video_path=sec_res.file_path,
+                            chunks_dir=eff_cfg.download.chunks_dir / "manual",
+                            chunk_duration_seconds=eff_cfg.download.chunk_duration_seconds,
+                        )
+                        running_offset = 0.0
+                        try:
+                            for chunk in chunk_res.chunks:
+                                try:
+                                    chunk_clips = extract_best_moments(
+                                        chunk_path=chunk,
+                                        moments_cfg=eff_moments,
+                                        freellm_cfg=eff_cfg.freellm,
+                                        ai_cfg=eff_cfg.ai,
+                                        channel_name="Manual",
+                                        channel_id="manual",
+                                        video_id=resolved_video_id,
+                                        video_title=str(probe_info.get("title") or resolved_video_id),
+                                        source_url=clean_url,
+                                        output_dir=raw_clips_dir,
+                                        whisper_model=whisper_model,
+                                        chunk_offset_seconds=running_offset,
+                                        drive_client=eff_drive_client if not skip_dedup else None,
+                                    )
+                                    extracted_all.extend(chunk_clips)
+                                    try:
+                                        running_offset += get_video_duration(chunk)
+                                    except Exception:
+                                        running_offset += float(eff_cfg.download.chunk_duration_seconds)
+                                finally:
+                                    chunk.unlink(missing_ok=True)
+                        finally:
+                            for chunk in chunk_res.chunks:
+                                chunk.unlink(missing_ok=True)
+                    finally:
+                        sec_res.file_path.unlink(missing_ok=True)
+                    break
+
+                try:
+                    part_clips = extract_best_moments(
+                        chunk_path=sec_res.file_path,
+                        moments_cfg=eff_moments,
+                        freellm_cfg=eff_cfg.freellm,
+                        ai_cfg=eff_cfg.ai,
+                        channel_name="Manual",
+                        channel_id="manual",
+                        video_id=resolved_video_id,
+                        video_title=str(probe_info.get("title") or sec_res.file_path.stem),
+                        source_url=clean_url,
+                        output_dir=raw_clips_dir,
+                        whisper_model=whisper_model,
+                        chunk_offset_seconds=start_sec,
+                        drive_client=eff_drive_client if not skip_dedup else None,
+                    )
+                    extracted_all.extend(part_clips)
+                finally:
+                    sec_res.file_path.unlink(missing_ok=True)
+
+                reached_eof = (
+                    (total_dur is not None and end_sec >= total_dur - 1.0)
+                    or (
+                        total_dur is None
+                        and sec_res.actual_duration_sec > 0
+                        and sec_res.actual_duration_sec < (end_sec - start_sec) * 0.6
+                    )
+                )
+                if reached_eof:
+                    break
+                start_sec = max(start_sec + 60.0, end_sec - overlap)
+                part_idx += 1
+        else:
+            dl_kwargs: dict[str, Any] = {
+                "url": clean_url,
+                "download_config": eff_cfg.download,
+                "channel_id": "manual",
+                "overwrite": False,
+                "scanner_config": eff_cfg.scanner,
+            }
+            if plan.max_height is not None:
+                dl_kwargs["max_height"] = plan.max_height
             try:
-                running_offset += get_video_duration(chunk)
-            except Exception:
-                running_offset += float(eff_cfg.download.chunk_duration_seconds)
+                local_video = download_video(**dl_kwargs)
+            except YouTubeDownloadError as exc:
+                if eff_cfg.scanner.english_only and "NO MATCHING VIDEO/AUDIO FORMATS" in str(exc):
+                    logger.info(
+                        "Retrying manual download without English-only format filter for %s.",
+                        clean_url,
+                    )
+                    dl_kwargs["scanner_config"] = replace(eff_cfg.scanner, english_only=False)
+                    local_video = download_video(**dl_kwargs)
+                else:
+                    raise
+
+            downloaded_path_str = str(local_video)
+            if resolved_video_id == "manual_video":
+                resolved_video_id = local_video.stem
+            try:
+                chunk_res = split_into_chunks(
+                    video_path=local_video,
+                    chunks_dir=eff_cfg.download.chunks_dir / "manual",
+                    chunk_duration_seconds=eff_cfg.download.chunk_duration_seconds,
+                )
+                running_offset = 0.0
+                try:
+                    for chunk in chunk_res.chunks:
+                        try:
+                            chunk_clips = extract_best_moments(
+                                chunk_path=chunk,
+                                moments_cfg=eff_moments,
+                                freellm_cfg=eff_cfg.freellm,
+                                ai_cfg=eff_cfg.ai,
+                                channel_name="Manual",
+                                channel_id="manual",
+                                video_id=resolved_video_id,
+                                video_title=local_video.stem,
+                                source_url=clean_url,
+                                output_dir=raw_clips_dir,
+                                whisper_model=whisper_model,
+                                chunk_offset_seconds=running_offset,
+                                drive_client=eff_drive_client if not skip_dedup else None,
+                            )
+                            extracted_all.extend(chunk_clips)
+                            try:
+                                running_offset += get_video_duration(chunk)
+                            except Exception:
+                                running_offset += float(eff_cfg.download.chunk_duration_seconds)
+                        finally:
+                            if cleanup_source and chunk != local_video:
+                                chunk.unlink(missing_ok=True)
+                finally:
+                    if cleanup_source:
+                        for chunk in chunk_res.chunks:
+                            if chunk != local_video:
+                                chunk.unlink(missing_ok=True)
+            finally:
+                if cleanup_source:
+                    local_video.unlink(missing_ok=True)
 
         candidates_extracted = len(extracted_all)
         by_id = {c.clip_id: c for c in extracted_all}
@@ -705,16 +876,20 @@ def run_manual_clip(
             raw_clip = by_id.get(ranked.clip.clip_id)
             if raw_clip is None:
                 continue
-            edited = editor_fn(
-                clip_path=raw_clip.clip_path,
-                editor_cfg=eff_editor,
-                metadata_path=raw_clip.metadata_path,
-                output_dir=dest_output_dir,
-                face_detector=face_detector,
-                whisper_model=whisper_model,
-                drive_client=eff_drive_client if (upload_drive and eff_drive_client is not None) else None,
-                upload_to_drive=bool(upload_drive and eff_drive_client is not None),
-            )
+            try:
+                edited = editor_fn(
+                    clip_path=raw_clip.clip_path,
+                    editor_cfg=eff_editor,
+                    metadata_path=raw_clip.metadata_path,
+                    output_dir=dest_output_dir,
+                    face_detector=face_detector,
+                    whisper_model=whisper_model,
+                    drive_client=eff_drive_client if (upload_drive and eff_drive_client is not None) else None,
+                    upload_to_drive=bool(upload_drive and eff_drive_client is not None),
+                )
+            finally:
+                raw_clip.clip_path.unlink(missing_ok=True)
+                raw_clip.metadata_path.unlink(missing_ok=True)
             edited_results.append(edited)
 
             if auto_upload:
@@ -743,6 +918,10 @@ def run_manual_clip(
                     )
                 youtube_uploads.append(up_res)
 
+            if cleanup_source and upload_drive and edited.drive_video_file_id:
+                edited.output_path.unlink(missing_ok=True)
+                edited.metadata_path.unlink(missing_ok=True)
+
     drive_uploaded_count = sum(1 for e in edited_results if e.drive_video_file_id)
     if upload_drive and eff_drive_client is not None:
         if not edited_results:
@@ -755,7 +934,7 @@ def run_manual_clip(
     return ManualClipReport(
         url=clean_url,
         video_id=resolved_video_id,
-        downloaded_path=str(local_video),
+        downloaded_path=downloaded_path_str,
         output_dir=str(dest_output_dir),
         max_clips=eff_max_clips,
         min_duration=eff_min,

@@ -39,6 +39,7 @@ SUPPORTED_MUSIC_POOL_STRATEGIES = ("energy_match", "round_robin", "random_no_rep
 SUPPORTED_MUSIC_VOLUME_MODES = ("auto", "manual")
 SUPPORTED_MUSIC_MOODS = ("hype", "gaming", "chill", "suspense", "cinematic", "comedy")
 SUPPORTED_MUSIC_ENERGIES = ("high", "medium", "low")
+SUPPORTED_STORAGE_MODES = ("auto", "lite_15gb", "high_capacity")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -120,7 +121,7 @@ SUPPORTED_PO_TOKEN_MODES = ("auto", "server", "script", "off")
 
 @dataclass(frozen=True)
 class DownloadConfig:
-    """Configuration for video downloading and 1-hour chunking."""
+    """Configuration for video downloading, sectioning, and 1-hour chunking."""
 
     output_dir: Path
     chunks_dir: Path
@@ -135,6 +136,11 @@ class DownloadConfig:
     merge_output_format: str = "mp4"
     cookies_file: Path | None = None
     chunk_duration_seconds: int = 3600
+    section_duration_seconds: int = 5400
+    long_video_threshold_seconds: int = 7200
+    full_download_max_hours: float = 6.0
+    long_video_max_height: int = 720
+    disk_safety_ratio: float = 0.50
 
 
 @dataclass(frozen=True)
@@ -155,10 +161,15 @@ class MomentsConfig:
     whisper_language: str | None = None
     freellm_model: str = "gpt-4o-mini"
     freellm_timeout_seconds: int = 90
-    reencode_clips: bool = True
+    reencode_clips: bool = False
     deduplicate_clips: bool = True
     dedup_overlap_ratio: float = 0.5
     clip_history_file: Path | None = None
+    windowed_transcription: bool = True
+    use_groq_whisper: bool = True
+    groq_whisper_model: str = "whisper-large-v3-turbo"
+    groq_whisper_timeout_seconds: int = 120
+    section_overlap_seconds: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -178,7 +189,7 @@ class FreeLLMConfig:
 
 @dataclass(frozen=True)
 class DriveConfig:
-    """Configuration for Google Drive stage folders and Top-K selection."""
+    """Configuration for Google Drive stage folders, state store, and Top-K selection."""
 
     credentials_file: Path
     token_file: Path
@@ -186,11 +197,30 @@ class DriveConfig:
     cclips_folder_id: str | None = None
     pclips_folder_id: str | None = None
     music_folder_id: str | None = None
+    state_folder_id: str | None = None
     aclips_folder_name: str = "Aclips"
     cclips_folder_name: str = "Cclips"
     pclips_folder_name: str = "Pclips"
     music_folder_name: str = "Music"
+    state_folder_name: str = "_clipforge_state"
     top_k: int = 6
+
+
+@dataclass(frozen=True)
+class StorageConfig:
+    """Auto-adaptive Drive quota guard and rolling batch configuration."""
+
+    mode: str = "auto"
+    safety_buffer_gb: float = 2.0
+    lite_threshold_gb: float = 30.0
+    lite_aclips_cap: int = 12
+    high_aclips_cap: int = 200
+    lite_matrix_workers: int = 3
+    high_matrix_workers: int = 6
+    delete_after_upload: bool = True
+    state_folder_name: str = "_clipforge_state"
+    soft_timeout_minutes: int = 270
+    ingestion_state_file: Path = PROJECT_ROOT / "temp" / "ingestion_state.json"
 
 
 @dataclass(frozen=True)
@@ -342,8 +372,8 @@ class EditorConfig:
     target_width: int = 1080
     target_height: int = 1920
     fps: int = 30
-    video_crf: int = 20
-    video_preset: str = "fast"
+    video_crf: int = 22
+    video_preset: str = "veryfast"
     audio_bitrate: str = "192k"
     facecam: FacecamConfig = field(default_factory=FacecamConfig)
     subtitles: SubtitlesConfig = field(default_factory=SubtitlesConfig)
@@ -468,6 +498,7 @@ class AppConfig:
     freellm: FreeLLMConfig | None = None
     ai: AIConfig = field(default_factory=AIConfig)
     drive: DriveConfig | None = None
+    storage: StorageConfig = field(default_factory=StorageConfig)
     editor: EditorConfig | None = None
     schedule: ScheduleConfig | None = None
     uploader: UploaderConfig | None = None
@@ -606,6 +637,21 @@ def load_config(
         merge_output_format=str(dl_raw.get("merge_output_format", "mp4")),
         cookies_file=cookies_path,
         chunk_duration_seconds=int(dl_raw.get("chunk_duration_seconds", 3600)),
+        section_duration_seconds=max(
+            300, int(dl_raw.get("section_duration_seconds", 5400))
+        ),
+        long_video_threshold_seconds=max(
+            600, int(dl_raw.get("long_video_threshold_seconds", 7200))
+        ),
+        full_download_max_hours=max(
+            0.5, float(dl_raw.get("full_download_max_hours", 6.0))
+        ),
+        long_video_max_height=max(
+            360, int(dl_raw.get("long_video_max_height", 720))
+        ),
+        disk_safety_ratio=max(
+            0.1, min(0.9, float(dl_raw.get("disk_safety_ratio", 0.50)))
+        ),
     )
 
     moments_raw = data.get("moments", {})
@@ -626,11 +672,23 @@ def load_config(
         whisper_language=str(raw_lang).strip() if raw_lang else None,
         freellm_model=str(moments_raw.get("freellm_model", "gpt-4o-mini")),
         freellm_timeout_seconds=int(moments_raw.get("freellm_timeout_seconds", 90)),
-        reencode_clips=bool(moments_raw.get("reencode_clips", True)),
+        reencode_clips=bool(moments_raw.get("reencode_clips", False)),
         deduplicate_clips=bool(moments_raw.get("deduplicate_clips", True)),
         dedup_overlap_ratio=max(0.1, min(1.0, raw_overlap)),
         clip_history_file=_resolve_path(
             str(moments_raw.get("clip_history_file", "temp/clip_history.json")), base_dir
+        ),
+        windowed_transcription=bool(moments_raw.get("windowed_transcription", True)),
+        use_groq_whisper=bool(moments_raw.get("use_groq_whisper", True)),
+        groq_whisper_model=str(
+            moments_raw.get("groq_whisper_model", "whisper-large-v3-turbo")
+        ).strip()
+        or "whisper-large-v3-turbo",
+        groq_whisper_timeout_seconds=max(
+            15, int(moments_raw.get("groq_whisper_timeout_seconds", 120))
+        ),
+        section_overlap_seconds=max(
+            0.0, min(60.0, float(moments_raw.get("section_overlap_seconds", 15.0)))
         ),
     )
 
@@ -697,6 +755,9 @@ def load_config(
     music_raw = editor_raw.get("music", {}) or {}
 
     drive_raw = data.get("drive", {})
+    storage_raw = data.get("storage") or {}
+    if not isinstance(storage_raw, dict):
+        storage_raw = {}
     creds_env = os.getenv("GOOGLE_DRIVE_CREDENTIALS_FILE", "").strip() or "credentials.json"
     token_env = os.getenv("GOOGLE_TOKEN_FILE", "").strip() or "token.json"
     drive_music_name = str(
@@ -704,6 +765,14 @@ def load_config(
         or music_raw.get("drive_music_folder_name")
         or "Music"
     ).strip() or "Music"
+    state_folder_name = (
+        str(
+            drive_raw.get("state_folder_name")
+            or storage_raw.get("state_folder_name")
+            or "_clipforge_state"
+        ).strip()
+        or "_clipforge_state"
+    )
     drive = DriveConfig(
         credentials_file=_resolve_path(creds_env, base_dir),
         token_file=_resolve_path(token_env, base_dir),
@@ -711,11 +780,35 @@ def load_config(
         cclips_folder_id=os.getenv("DRIVE_CCLIPS_FOLDER_ID", "").strip() or None,
         pclips_folder_id=os.getenv("DRIVE_PCLIPS_FOLDER_ID", "").strip() or None,
         music_folder_id=os.getenv("DRIVE_MUSIC_FOLDER_ID", "").strip() or None,
+        state_folder_id=os.getenv("DRIVE_STATE_FOLDER_ID", "").strip() or None,
         aclips_folder_name=str(drive_raw.get("aclips_folder_name", "Aclips")),
         cclips_folder_name=str(drive_raw.get("cclips_folder_name", "Cclips")),
         pclips_folder_name=str(drive_raw.get("pclips_folder_name", "Pclips")),
         music_folder_name=drive_music_name,
+        state_folder_name=state_folder_name,
         top_k=int(drive_raw.get("top_k", 6)),
+    )
+
+    raw_storage_mode = str(
+        os.getenv("CLIPFORGE_STORAGE_MODE", "").strip()
+        or storage_raw.get("mode", "auto")
+    ).strip().lower()
+    storage_mode = raw_storage_mode if raw_storage_mode in SUPPORTED_STORAGE_MODES else "auto"
+    storage = StorageConfig(
+        mode=storage_mode,
+        safety_buffer_gb=max(0.25, float(storage_raw.get("safety_buffer_gb", 2.0))),
+        lite_threshold_gb=max(2.0, float(storage_raw.get("lite_threshold_gb", 30.0))),
+        lite_aclips_cap=max(1, int(storage_raw.get("lite_aclips_cap", 12))),
+        high_aclips_cap=max(1, int(storage_raw.get("high_aclips_cap", 200))),
+        lite_matrix_workers=max(1, min(5, int(storage_raw.get("lite_matrix_workers", 3)))),
+        high_matrix_workers=max(1, min(10, int(storage_raw.get("high_matrix_workers", 6)))),
+        delete_after_upload=bool(storage_raw.get("delete_after_upload", True)),
+        state_folder_name=state_folder_name,
+        soft_timeout_minutes=max(15, min(350, int(storage_raw.get("soft_timeout_minutes", 270)))),
+        ingestion_state_file=_resolve_path(
+            str(storage_raw.get("ingestion_state_file") or "temp/ingestion_state.json"),
+            base_dir,
+        ),
     )
 
     raw_model_path = str(facecam_raw.get("model_path", "")).strip()
@@ -869,8 +962,8 @@ def load_config(
         target_width=int(editor_raw.get("target_width", 1080)),
         target_height=int(editor_raw.get("target_height", 1920)),
         fps=int(editor_raw.get("fps", 30)),
-        video_crf=int(editor_raw.get("video_crf", 20)),
-        video_preset=str(editor_raw.get("video_preset", "fast")),
+        video_crf=int(editor_raw.get("video_crf", 22)),
+        video_preset=str(editor_raw.get("video_preset", "veryfast")),
         audio_bitrate=str(editor_raw.get("audio_bitrate", "192k")),
         facecam=facecam,
         subtitles=subtitles,
@@ -1068,6 +1161,7 @@ def load_config(
         freellm=freellm,
         ai=ai,
         drive=drive,
+        storage=storage,
         editor=editor,
         schedule=schedule,
         uploader=uploader,

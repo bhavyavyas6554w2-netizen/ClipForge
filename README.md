@@ -51,22 +51,26 @@ ClipForge (`v1.0.0`) ships as three cohesive layers in a single template reposit
 
 ```text
 Google Drive Stage Folders (clipforge/storage/gdrive.py)
- ├── Aclips/    ← Stage 1: Raw extracted best-moment clips + JSON sidecars
- ├── Cclips/    ← Stage 2: Top-6 edited 9:16 Shorts/Reels ready to publish
- ├── Pclips/    ← Backlog overflow (>6/day cap, tracked with queued_at timestamp)
- ├── Uploaded/  ← Archived clips & metadata after successful multi-platform upload
- └── Music/     ← Optional royalty-free background music (.mp3 / .wav) pool
+ ├── Aclips/            ← Stage 1: Raw extracted best-moment clips + JSON sidecars
+ ├── Cclips/            ← Stage 2: Top-K edited 9:16 Shorts/Reels ready to publish
+ ├── Pclips/            ← Backlog overflow (>6/day cap, tracked with queued_at timestamp)
+ ├── _clipforge_state/  ← Drive-backed state (clip_history, music_history, scheduler_state, ingestion_state)
+ ├── Uploaded/          ← Optional archive folder (when storage.delete_after_upload=false)
+ └── Music/             ← Optional royalty-free background music (.mp3 / .wav) pool
 
-Daily Automation Schedule (configurable in config.json / CLIPFORGE_TIMEZONE)
- ├── 05:00  Edit Window (edit-pipeline.yml)
- │          Scan 8 channels (24h RSS) → Download & 1h chunk → Extract moments (Aclips/)
- │          → Select Top-6 overall → 9:16 Auto-Edit (facecam + ASS subs + branding) → Cclips/
+Zero-Runner-Storage Daily Automation Schedule (configurable in config.json / CLIPFORGE_TIMEZONE)
+ ├── 05:00  Stage 1 + Stage 2 Matrix DAG (edit-pipeline.yml)
+ │          stage1-ingest:   Frees ~14-18 GB runner SDKs → 1.5h full-video sections (<=720p for >2h / 15 GB)
+ │                           → Groq Whisper (or faster-whisper) + keyframe -c copy → 1-by-1 Aclips/ upload & local unlink
+ │          stage2-plan:     StorageQuotaGuard (lite_15gb <30 GB vs high_capacity >=30 GB) → Top-K + music pre-assign
+ │          stage2-edit:     Parallel matrix workers (2-3 in 15 GB mode, 5-10 in 1 TB mode) → Cclips/ → delete Aclips/
+ │          stage2-finalize: Merges worker delta JSONs into _clipforge_state/clip_history.json & music_history.json
  │
- ├── 07:00..07:50  Upload Window (upload-scheduler.yml · 10-min cadence · max 6/day)
+ ├── 07:00..07:50  Stage 3 Upload Window (upload-scheduler.yml · 10-min cadence · max 6/day)
  │          07:00  Slot 1 ─┐
  │          07:10  Slot 2  │  50/50 Split: 3 fresh from Cclips/ + 3 oldest from Pclips/
- │          07:20  Slot 3  ├─► Publish sequentially: YouTube Shorts → IG Reels → FB Reels
- │          07:30  Slot 4  │   Archive published clip → Uploaded/
+ │          07:20  Slot 3  ├─► Publish sequentially to all configured platforms (prevents duplicate retries)
+ │          07:30  Slot 4  │   Permanently delete Cclips/ pair (or move → Uploaded/) while keeping clip_history forever
  │          07:40  Slot 5  │   Move excess Cclips/ beyond daily cap → Pclips/
  │          07:50  Slot 6 ─┘
  │
@@ -171,6 +175,7 @@ cp .env.example .env
 | `DRIVE_CCLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Cclips/` folder ID |
 | `DRIVE_PCLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Pclips/` folder ID |
 | `DRIVE_MUSIC_FOLDER_ID` | — | Optional pre-created Google Drive `Music/` folder ID |
+| `DRIVE_STATE_FOLDER_ID` | — | Optional pre-created Google Drive `_clipforge_state/` folder ID |
 | `YOUTUBE_CLIENT_SECRETS_FILE` | `credentials.json` | YouTube Data API v3 OAuth2 client secrets JSON (`youtube.upload` scope) |
 | `YOUTUBE_TOKEN_FILE` | `token.json` | Cached YouTube Data API v3 OAuth2 token JSON |
 | `INSTAGRAM_ACCESS_TOKEN` | — | Meta Graph API access token for Instagram Reels publishing & insights |
@@ -303,13 +308,13 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | Workflow | Trigger / Schedule | Purpose |
 |---|---|---|
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | Push & PR (`main`, `master`) | Runs `pytest -v`, `web/` lint + build, and `landing/` lint + build |
-| [`.github/workflows/edit-pipeline.yml`](.github/workflows/edit-pipeline.yml) | Daily `05:00 UTC` + manual dispatch | Runs `run-edit-window` (on GitHub runner or via SSH to VPS) |
-| [`.github/workflows/manual-clip.yml`](.github/workflows/manual-clip.yml) | On-demand `workflow_dispatch` | Clips & edits a single video URL (`--no-music`), uploads 3-day artifact & optional Drive `Cclips/` |
-| [`.github/workflows/upload-scheduler.yml`](.github/workflows/upload-scheduler.yml) | `0,10,20,30,40,50 7 * * *` + manual dispatch | Executes one 10-min slot (`schedule-slot`) or full day (`schedule-day`) |
+| [`.github/workflows/edit-pipeline.yml`](.github/workflows/edit-pipeline.yml) | Daily `05:00 UTC` + manual dispatch | Zero-runner-storage 3-stage DAG (`stage1-ingest` → `stage2-plan` → `stage2-edit` matrix → `stage2-finalize`) or VPS SSH |
+| [`.github/workflows/manual-clip.yml`](.github/workflows/manual-clip.yml) | On-demand `workflow_dispatch` | Clips & edits a single video URL (including 1.5h-sectioned 6h–24h VODs with cleanup), 3-day artifact & Drive `Cclips/` |
+| [`.github/workflows/upload-scheduler.yml`](.github/workflows/upload-scheduler.yml) | `0,10,20,30,40,50 7 * * *` + manual dispatch | Executes one 10-min slot (`schedule-slot`) or full day (`schedule-day`) with Drive state sync & quota-aware deletion |
 | [`.github/workflows/backlog-alert.yml`](.github/workflows/backlog-alert.yml) | Daily `08:00 UTC` + manual dispatch | Checks `Pclips/` for clips `>= 7` days old and sends Gmail alert |
 | [`.github/workflows/sync-from-upstream.yml`](.github/workflows/sync-from-upstream.yml) | Daily `09:00 UTC` + manual / `repository_dispatch` | Syncs core code & merges new `config.json` defaults from upstream without overwriting private settings |
 | [`.github/workflows/notify-private-sync.yml`](.github/workflows/notify-private-sync.yml) | Push to `main` (optional) | Triggers instant `repository_dispatch` sync in a private deployment repo when sync secrets are configured |
-| [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml) | Push to `main` touching `landing/**` | Builds `landing/` and deploys to GitHub Pages |
+| [`.github/workflows/deploy-landing.yml`](.github/workflows/deploy-landing.yml) | Push to `main` touching `landing/**` | Builds `landing/` and deploys to GitHub Pages (automatically skipped on private repos) |
 
 ### Repository Variables & Secrets (`Settings → Secrets and variables → Actions`)
 
@@ -325,8 +330,8 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 |---|---|---|
 | **Google Drive & YouTube** | `GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON` | Full JSON contents of `credentials.json` and `token.json` |
 | **YouTube Overrides (Optional)** | `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON` | Separate YouTube OAuth secrets/tokens if distinct from Drive |
-| **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID`, `DRIVE_MUSIC_FOLDER_ID` | Pin pre-created stage & music folders in Drive |
-| **AI / LLM Scoring & Judge** | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` | Add any one provider key (`auto` detects it automatically); legacy `FREELLM_*` also supported |
+| **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID`, `DRIVE_MUSIC_FOLDER_ID`, `DRIVE_STATE_FOLDER_ID` | Pin pre-created stage, music, and `_clipforge_state/` folders in Drive |
+| **AI / LLM & Fast Whisper** | `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` | `GROQ_API_KEY` unlocks `whisper-large-v3-turbo` audio transcription (falling back to local `faster-whisper`) + LLM scoring; add any provider key (`auto` detects automatically); legacy `FREELLM_*` also supported |
 | **Cookies (Optional)** | `YT_COOKIES_TXT` | Optional non-mutating `cookies.txt` fallback (PO-token clients run first) |
 | **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |

@@ -17,6 +17,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ github.event.repository.private == false }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -56,6 +57,7 @@ jobs:
           path: landing/dist
 
   deploy:
+    if: ${{ github.event.repository.private == false }}
     needs: build
     runs-on: ubuntu-latest
     permissions:

@@ -192,6 +192,7 @@ def extract_word_timestamps_for_clip(
     existing_words: Sequence[Any] | None = None,
     clip_duration: float | None = None,
     whisper_model: Any | None = None,
+    trim_lead_seconds: float = 0.0,
 ) -> list[SubtitleWord]:
     """Return word-level timestamps from sidecar metadata or faster-whisper (CPU int8, 2 threads)."""
     if existing_words:
@@ -218,20 +219,33 @@ def extract_word_timestamps_for_clip(
             whisper_model=whisper_model,
         )
 
+    lead = max(0.0, float(trim_lead_seconds or 0.0))
     all_words: list[Any] = []
     for seg in segments:
         if seg.words:
-            all_words.extend(seg.words)
+            for w in seg.words:
+                w_text = str(getattr(w, "word", getattr(w, "text", ""))).strip()
+                if not w_text:
+                    continue
+                w_start = float(getattr(w, "start", 0.0)) - lead
+                w_end = float(getattr(w, "end", w_start + 0.2)) - lead
+                if w_end <= 0.02:
+                    continue
+                all_words.append(SubtitleWord(text=w_text, start=max(0.0, w_start), end=w_end))
         elif seg.text.strip():
             # Fallback if model returned segment without word items
             tokens = seg.text.strip().split()
             span = max(0.1, seg.end - seg.start) / max(1, len(tokens))
             for i, tok in enumerate(tokens):
+                w_start = (seg.start + i * span) - lead
+                w_end = (seg.start + (i + 1) * span) - lead
+                if w_end <= 0.02:
+                    continue
                 all_words.append(
                     SubtitleWord(
                         text=tok,
-                        start=seg.start + i * span,
-                        end=seg.start + (i + 1) * span,
+                        start=max(0.0, w_start),
+                        end=w_end,
                     )
                 )
     return coerce_subtitle_words(all_words, max_duration=clip_duration)
@@ -639,6 +653,7 @@ def prepare_subtitles_for_clip(
     canvas_h: int = 1920,
     whisper_model: Any | None = None,
     allow_font_download: bool = True,
+    trim_lead_seconds: float = 0.0,
 ) -> tuple[Path | None, ResolvedFont | None, Path | None, list[SubtitleWord]]:
     """Extract/normalize words, resolve font, and build .ass + optional vignette PNG."""
     if not subtitles_cfg.enabled:
@@ -650,6 +665,7 @@ def prepare_subtitles_for_clip(
         existing_words=existing_words,
         clip_duration=clip_duration,
         whisper_model=whisper_model,
+        trim_lead_seconds=trim_lead_seconds,
     )
     if not words:
         return None, None, None, []

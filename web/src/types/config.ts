@@ -231,6 +231,27 @@ export interface DownloadConfig {
   merge_output_format: string;
   cookies_file: string;
   chunk_duration_seconds: number;
+  section_duration_seconds: number;
+  long_video_threshold_seconds: number;
+  full_download_max_hours: number;
+  long_video_max_height: number;
+  disk_safety_ratio: number;
+}
+
+export type StorageMode = 'auto' | 'lite_15gb' | 'high_capacity';
+
+export interface StorageConfig {
+  mode: StorageMode;
+  safety_buffer_gb: number;
+  lite_threshold_gb: number;
+  lite_aclips_cap: number;
+  high_aclips_cap: number;
+  lite_matrix_workers: number;
+  high_matrix_workers: number;
+  delete_after_upload: boolean;
+  state_folder_name: string;
+  soft_timeout_minutes: number;
+  ingestion_state_file: string;
 }
 
 export interface MomentsConfig {
@@ -252,6 +273,11 @@ export interface MomentsConfig {
   deduplicate_clips: boolean;
   dedup_overlap_ratio: number;
   clip_history_file: string;
+  windowed_transcription: boolean;
+  use_groq_whisper: boolean;
+  groq_whisper_model: string;
+  groq_whisper_timeout_seconds: number;
+  section_overlap_seconds: number;
 }
 
 export interface DriveConfig {
@@ -259,6 +285,7 @@ export interface DriveConfig {
   cclips_folder_name: string;
   pclips_folder_name: string;
   music_folder_name: string;
+  state_folder_name: string;
   top_k: number;
 }
 
@@ -388,6 +415,7 @@ export interface ClipForgeConfig {
   moments: MomentsConfig;
   ai: AIConfig;
   drive: DriveConfig;
+  storage: StorageConfig;
   editor: EditorConfig;
   schedule: ScheduleConfig;
   uploader: UploaderConfig;

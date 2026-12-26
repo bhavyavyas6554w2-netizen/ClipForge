@@ -208,6 +208,8 @@ def edit_clip(
     upload_to_drive: bool = False,
     allow_font_download: bool = True,
     campaign: CampaignBrief | None = None,
+    assigned_music_track_id: str | None = None,
+    record_music_history: bool = True,
 ) -> EditedClipResult:
     """Run Steps 7-10 on one raw clip: facecam layout, word subtitles, branding, and Cclips output."""
     clip_path = Path(clip_path)
@@ -243,7 +245,16 @@ def edit_clip(
         )
     editor_cfg = eff_editor_cfg
 
-    src_w, src_h, src_duration, has_audio = probe_video_info(clip_path)
+    src_w, src_h, raw_duration, has_audio = probe_video_info(clip_path)
+    trim_lead_seconds = max(0.0, float(sidecar.get("trim_lead_seconds") or 0.0))
+    raw_target_dur = sidecar.get("target_duration_seconds")
+    if trim_lead_seconds >= max(0.0, raw_duration - 0.5):
+        trim_lead_seconds = 0.0
+    if raw_target_dur not in (None, ""):
+        eff_duration = min(float(raw_target_dur), max(0.5, raw_duration - trim_lead_seconds))
+    else:
+        eff_duration = max(0.5, raw_duration - trim_lead_seconds)
+    src_duration = eff_duration
     target_w = editor_cfg.target_width
     target_h = editor_cfg.target_height
 
@@ -282,12 +293,19 @@ def edit_clip(
             canvas_h=target_h,
             whisper_model=whisper_model,
             allow_font_download=allow_font_download,
+            trim_lead_seconds=trim_lead_seconds,
         )
 
-        # Normalize source FPS and timestamps BEFORE heavy per-frame overlays/subtitles/blur
+        # Normalize source FPS and timestamps BEFORE heavy per-frame overlays/subtitles/blur.
+        # If Stage 1 used keyframe-aligned -c copy, seek trim_lead_seconds frame-accurately here.
         fps = max(15, int(editor_cfg.fps))
         ffmpeg_inputs: list[Path] = [clip_path]
-        extra_input_flags: list[list[str]] = [[]]
+        input0_flags: list[str] = []
+        if trim_lead_seconds > 0.0:
+            input0_flags = ["-ss", f"{trim_lead_seconds:.3f}", "-t", f"{src_duration:.3f}"]
+        elif raw_target_dur not in (None, "") and raw_duration > (src_duration + 0.5):
+            input0_flags = ["-t", f"{src_duration:.3f}"]
+        extra_input_flags: list[list[str]] = [input0_flags]
 
         face_filters, face_inputs, cur_v, applied_layout = build_facecam_filter_graph(
             source_w=src_w,
@@ -370,6 +388,8 @@ def edit_clip(
                 history_path=history_path,
                 drive_client=drive_client,
                 require_available_file=True,
+                assigned_track_id=assigned_music_track_id,
+                record_history=record_music_history,
             )
             if selected_track is not None:
                 resolved_music = resolve_music_file(
@@ -567,6 +587,8 @@ def edit_clip_from_drive(
     metadata_file_id: str | None = None,
     upload_to_drive: bool = True,
     whisper_model: Any | None = None,
+    assigned_music_track_id: str | None = None,
+    record_music_history: bool = True,
 ) -> EditedClipResult:
     """Download a selected clip from Drive Aclips/, edit it, and save to Drive Cclips/."""
     client = drive_client
@@ -592,4 +614,6 @@ def edit_clip_from_drive(
             whisper_model=whisper_model,
             drive_client=client,
             upload_to_drive=upload_to_drive,
+            assigned_music_track_id=assigned_music_track_id,
+            record_music_history=record_music_history,
         )

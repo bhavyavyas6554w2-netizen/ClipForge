@@ -28,6 +28,12 @@ from clipforge.scheduler.manager import (
     run_edit_window,
     run_next_upload_slot,
 )
+from clipforge.scheduler.pipeline_stages import (
+    run_stage1_ingest,
+    stage2_finalize,
+    stage2_plan,
+    stage2_worker,
+)
 
 __all__ = [
     "AgedBacklogItem",
@@ -53,5 +59,9 @@ __all__ = [
     "run_daily_upload_batch",
     "run_edit_window",
     "run_next_upload_slot",
+    "run_stage1_ingest",
     "send_gmail_alert",
+    "stage2_finalize",
+    "stage2_plan",
+    "stage2_worker",
 ]

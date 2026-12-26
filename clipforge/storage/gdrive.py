@@ -15,7 +15,7 @@ from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBaseUpload
 
 from clipforge.config import DriveConfig
 from clipforge.scanner.moment_extractor import ExtractedClip
@@ -27,6 +27,36 @@ DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024
 AUDIO_FILE_EXTENSIONS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
+
+
+@dataclass(frozen=True)
+class DriveQuotaInfo:
+    """Normalized Google Drive storage quota snapshot from about.get(fields='storageQuota,user')."""
+
+    limit_bytes: int | None
+    usage_bytes: int
+    usage_in_drive_bytes: int
+    usage_in_trash_bytes: int
+    free_bytes: int | None
+    is_unlimited: bool
+    user_email: str = ""
+
+    @property
+    def free_gb(self) -> float | None:
+        return round(self.free_bytes / (1024 ** 3), 3) if self.free_bytes is not None else None
+
+    @property
+    def limit_gb(self) -> float | None:
+        return round(self.limit_bytes / (1024 ** 3), 3) if self.limit_bytes is not None else None
+
+
+def _is_http_status(exc: Exception, status_code: int) -> bool:
+    resp = getattr(exc, "resp", None)
+    status = getattr(resp, "status", None) if resp is not None else None
+    if status == status_code or getattr(exc, "status_code", None) == status_code:
+        return True
+    msg = str(exc)
+    return f"HttpError {status_code}" in msg or f" {status_code} " in msg or f"status {status_code}" in msg.lower()
 
 
 @dataclass(frozen=True)
@@ -182,6 +212,8 @@ class GoogleDriveClient:
             self._folder_cache["pclips"] = config.pclips_folder_id
         if config.music_folder_id:
             self._folder_cache["music"] = config.music_folder_id
+        if config.state_folder_id:
+            self._folder_cache["state"] = config.state_folder_id
 
     @classmethod
     def from_config(
@@ -250,7 +282,7 @@ class GoogleDriveClient:
         return folder_id
 
     def resolve_folder_id(self, stage_or_id: str) -> str:
-        """Resolve 'Aclips'/'Cclips'/'Pclips'/'Uploaded'/'Music' or pass through a folder ID."""
+        """Resolve 'Aclips'/'Cclips'/'Pclips'/'Uploaded'/'Music'/'State' or pass through a folder ID."""
         key = stage_or_id.strip().lower()
         if key in self.STAGE_ALIASES:
             if key not in self._folder_cache:
@@ -265,7 +297,18 @@ class GoogleDriveClient:
             if "music" not in self._folder_cache:
                 self._folder_cache["music"] = self.ensure_folder(self.config.music_folder_name)
             return self._folder_cache["music"]
+        if key in {"state", "_clipforge_state"} or key == self.config.state_folder_name.strip().lower():
+            if "state" not in self._folder_cache:
+                self._folder_cache["state"] = self.ensure_folder(self.config.state_folder_name)
+            return self._folder_cache["state"]
         return stage_or_id.strip()
+
+    def ensure_state_folder(self, folder_name: str | None = None) -> str:
+        """Ensure the Drive _clipforge_state/ folder exists and return its folder ID."""
+        target_name = (folder_name or self.config.state_folder_name or "_clipforge_state").strip() or "_clipforge_state"
+        if target_name.lower() == self.config.state_folder_name.strip().lower():
+            return self.resolve_folder_id("State")
+        return self.ensure_folder(target_name)
 
     def ensure_music_folder(self, folder_name: str | None = None) -> str:
         """Ensure the Drive Music/ folder exists and return its folder ID."""
@@ -274,8 +317,12 @@ class GoogleDriveClient:
             return self.resolve_folder_id("Music")
         return self.ensure_folder(target_name)
 
-    def ensure_stage_folders(self, include_music: bool = False) -> dict[str, str]:
-        """Ensure Aclips/, Cclips/, and Pclips/ (plus optional Music/) exist and return IDs."""
+    def ensure_stage_folders(
+        self,
+        include_music: bool = False,
+        include_state: bool = False,
+    ) -> dict[str, str]:
+        """Ensure Aclips/, Cclips/, and Pclips/ (plus optional Music/ and _clipforge_state/) exist."""
         folders = {
             "Aclips": self.resolve_folder_id("Aclips"),
             "Cclips": self.resolve_folder_id("Cclips"),
@@ -283,7 +330,31 @@ class GoogleDriveClient:
         }
         if include_music:
             folders["Music"] = self.resolve_folder_id("Music")
+        if include_state:
+            folders["State"] = self.resolve_folder_id("State")
         return folders
+
+    def get_storage_quota(self) -> DriveQuotaInfo:
+        """Query Google Drive about.get(fields='storageQuota,user') for quota & free space."""
+        resp = self.service.about().get(fields="storageQuota,user").execute()
+        sq = resp.get("storageQuota") or {}
+        user = resp.get("user") or {}
+        raw_limit = sq.get("limit")
+        limit_bytes = int(raw_limit) if raw_limit not in (None, "") else None
+        usage_bytes = int(sq.get("usage") or 0)
+        usage_drive = int(sq.get("usageInDrive") or 0)
+        usage_trash = int(sq.get("usageInDriveTrash") or 0)
+        is_unlimited = limit_bytes is None
+        free_bytes = None if limit_bytes is None else max(0, limit_bytes - usage_bytes)
+        return DriveQuotaInfo(
+            limit_bytes=limit_bytes,
+            usage_bytes=usage_bytes,
+            usage_in_drive_bytes=usage_drive,
+            usage_in_trash_bytes=usage_trash,
+            free_bytes=free_bytes,
+            is_unlimited=is_unlimited,
+            user_email=str(user.get("emailAddress") or ""),
+        )
 
     def list_music_files(
         self,
@@ -586,6 +657,93 @@ class GoogleDriveClient:
         )
         return DriveFile.from_api(updated)
 
-    def delete_file(self, file_id: str) -> None:
-        """Permanently delete a Drive file by fileId."""
-        self.service.files().delete(fileId=file_id, supportsAllDrives=True).execute()
+    def upload_json_data(
+        self,
+        data: Any,
+        folder: str,
+        filename: str,
+        overwrite: bool = True,
+        app_properties: dict[str, str] | None = None,
+    ) -> DriveFile:
+        """Upload in-memory JSON payload directly to a Drive folder."""
+        folder_id = self.resolve_folder_id(folder)
+        raw_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        buf = io.BytesIO(raw_bytes)
+        media = MediaIoBaseUpload(buf, mimetype="application/json", resumable=False)
+        existing = self.find_file_in_folder(folder_id, filename) if overwrite else None
+        metadata: dict[str, Any] = {"name": filename}
+        if app_properties is not None:
+            metadata["appProperties"] = app_properties
+        fields = (
+            "id, name, mimeType, size, createdTime, modifiedTime, "
+            "parents, appProperties, description"
+        )
+        if existing is not None:
+            updated = (
+                self.service.files()
+                .update(
+                    fileId=existing.id,
+                    body=metadata,
+                    media_body=media,
+                    fields=fields,
+                    supportsAllDrives=True,
+                )
+                .execute()
+            )
+            return DriveFile.from_api(updated)
+        metadata["parents"] = [folder_id]
+        created = (
+            self.service.files()
+            .create(
+                body=metadata,
+                media_body=media,
+                fields=fields,
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        return DriveFile.from_api(created)
+
+    def delete_file(self, file_id: str, trash_fallback: bool = True) -> str:
+        """Permanently delete a Drive file, falling back to Trash on Shared Drive 403 permissions."""
+        try:
+            self.service.files().delete(fileId=file_id, supportsAllDrives=True).execute()
+            return "deleted"
+        except Exception as exc:
+            if _is_http_status(exc, 404):
+                logger.debug("Drive file %s already missing during delete.", file_id)
+                return "already_missing"
+            if trash_fallback and _is_http_status(exc, 403):
+                logger.warning(
+                    "Permanent delete denied (403) for Drive file %s; falling back to Trash.",
+                    file_id,
+                )
+                self.service.files().update(
+                    fileId=file_id,
+                    body={"trashed": True},
+                    supportsAllDrives=True,
+                ).execute()
+                return "trashed"
+            raise
+
+    def delete_clip_pair(
+        self,
+        video_file_id: str | None,
+        metadata_file_id: str | None = None,
+        permanent: bool = True,
+    ) -> dict[str, str]:
+        """Delete or trash an MP4 + optional sidecar JSON pair on Drive."""
+        outcomes: dict[str, str] = {}
+        for label, fid in (("video", video_file_id), ("metadata", metadata_file_id)):
+            if not fid:
+                continue
+            if permanent:
+                outcomes[label] = self.delete_file(fid, trash_fallback=True)
+            else:
+                self.service.files().update(
+                    fileId=fid,
+                    body={"trashed": True},
+                    supportsAllDrives=True,
+                ).execute()
+                outcomes[label] = "trashed"
+        return outcomes

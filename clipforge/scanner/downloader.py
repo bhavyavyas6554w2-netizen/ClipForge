@@ -10,10 +10,11 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 from urllib.parse import urlparse
 
 import yt_dlp
+from yt_dlp.utils import download_range_func
 
 from clipforge.config import (
     DEFAULT_FORMAT_SPEC,
@@ -21,6 +22,7 @@ from clipforge.config import (
     DownloadConfig,
     ScannerConfig,
 )
+from clipforge.scanner.chunker import get_video_duration
 from clipforge.scanner.pot_provider import prepare_pot_extractor_args, resolve_js_runtimes
 from clipforge.security import (
     chmod_owner_only,
@@ -102,6 +104,31 @@ _LEGACY_CLIENT_ALIASES: dict[str, tuple[str, ...]] = {
 
 class YouTubeDownloadError(RuntimeError):
     """Raised when all download clients and optional fallbacks fail with a diagnostic summary."""
+
+
+@dataclass(frozen=True)
+class SectionDownloadResult:
+    """Result of downloading a video section or full fallback file."""
+
+    file_path: Path
+    requested_start_sec: float
+    requested_end_sec: float
+    actual_duration_sec: float
+    ignored_sections: bool = False
+    max_height_applied: int | None = None
+
+
+@dataclass(frozen=True)
+class DownloadPlanDecision:
+    """Decision on full vs sectioned download and adaptive height cap."""
+
+    use_sections: bool
+    duration_seconds: float | None
+    estimated_bytes: int | None
+    free_disk_bytes: int
+    max_height: int | None
+    section_duration_seconds: int
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -432,29 +459,180 @@ def format_failure_diagnostic(
     )
 
 
+def _apply_max_height_to_selector(selector: str, max_height: int | None) -> str:
+    """Inject ``[height<=N]`` into video terms while keeping full-selector fallback safely."""
+    if max_height is None or max_height <= 0:
+        return selector
+    cap = f"[height<={int(max_height)}]"
+    capped_parts: list[str] = []
+    for branch in selector.split("/"):
+        b = branch.strip()
+        if not b:
+            continue
+        if "height<=" in b:
+            capped_parts.append(b)
+            continue
+        if b.startswith("bestvideo"):
+            capped_parts.append(b.replace("bestvideo", f"bestvideo{cap}", 1))
+        elif b.startswith("bv*"):
+            capped_parts.append(b.replace("bv*", f"bv*{cap}", 1))
+        elif b.startswith("best[") or b == "best":
+            capped_parts.append(b.replace("best", f"best{cap}", 1))
+        elif b.startswith("b[") or b == "b":
+            capped_parts.append(b.replace("b", f"b{cap}", 1))
+        else:
+            capped_parts.append(b)
+    if not capped_parts:
+        return selector
+    return "/".join(capped_parts) + "/" + selector
+
+
 def build_format_selector(
     download_config: DownloadConfig,
     scanner_config: ScannerConfig | None = None,
+    *,
+    max_height: int | None = None,
 ) -> str:
-    """Build yt-dlp format selector honoring English-only & AI-dub audio preferences."""
+    """Build yt-dlp format selector honoring English-only, AI-dub, and optional max height."""
     eff_scanner = scanner_config or ScannerConfig()
     configured = (download_config.format_spec or "").strip()
     is_default = not configured or configured in {DEFAULT_FORMAT_SPEC, _LEGACY_DEFAULT_FORMAT_SPEC}
 
     if not eff_scanner.english_only:
-        return ANY_LANGUAGE_FORMAT_SPEC if is_default else configured
-
-    if is_default:
+        base = ANY_LANGUAGE_FORMAT_SPEC if is_default else configured
+    elif is_default:
         if eff_scanner.allow_unknown_language:
-            return f"{ENGLISH_STRICT_FORMAT_SPEC}/{UNKNOWN_LANG_SAFE_FALLBACK_SPEC}"
-        return ENGLISH_STRICT_FORMAT_SPEC
+            base = f"{ENGLISH_STRICT_FORMAT_SPEC}/{UNKNOWN_LANG_SAFE_FALLBACK_SPEC}"
+        else:
+            base = ENGLISH_STRICT_FORMAT_SPEC
+    elif "[language" in configured:
+        base = configured
+    elif eff_scanner.allow_unknown_language:
+        base = f"{ENGLISH_STRICT_FORMAT_SPEC}/{configured}"
+    else:
+        base = ENGLISH_STRICT_FORMAT_SPEC
 
-    if "[language" in configured:
-        return configured
+    return _apply_max_height_to_selector(base, max_height=max_height)
 
-    if eff_scanner.allow_unknown_language:
-        return f"{ENGLISH_STRICT_FORMAT_SPEC}/{configured}"
-    return ENGLISH_STRICT_FORMAT_SPEC
+
+def estimate_video_size_bytes(
+    info: Mapping[str, Any],
+    *,
+    max_height: int | None = None,
+) -> int | None:
+    """Estimate full video+audio download size in bytes from yt-dlp metadata."""
+    duration = info.get("duration")
+    dur_val = float(duration) if duration not in (None, "") else None
+
+    formats = [f for f in (info.get("formats") or []) if isinstance(f, Mapping)]
+    if formats:
+        video_fmts = [
+            f
+            for f in formats
+            if str(f.get("vcodec") or "none").lower() != "none"
+            and (max_height is None or int(f.get("height") or 0) <= max_height or f.get("height") is None)
+        ]
+        audio_fmts = [
+            f
+            for f in formats
+            if str(f.get("acodec") or "none").lower() != "none"
+            and str(f.get("vcodec") or "none").lower() == "none"
+        ]
+
+        def _fmt_bytes(fmt: Mapping[str, Any]) -> int | None:
+            raw = fmt.get("filesize") or fmt.get("filesize_approx")
+            if raw not in (None, ""):
+                return int(raw)
+            tbr = fmt.get("tbr") or fmt.get("vbr") or fmt.get("abr")
+            if tbr not in (None, "") and dur_val and dur_val > 0:
+                return int(dur_val * float(tbr) * 1000.0 / 8.0)
+            return None
+
+        best_v_sizes = [sz for sz in (_fmt_bytes(f) for f in video_fmts) if sz]
+        best_a_sizes = [sz for sz in (_fmt_bytes(f) for f in audio_fmts) if sz]
+        if best_v_sizes:
+            return max(best_v_sizes) + (max(best_a_sizes) if best_a_sizes else 0)
+
+    raw_size = info.get("filesize") or info.get("filesize_approx")
+    if raw_size not in (None, ""):
+        return int(raw_size)
+
+    req_fmts = [f for f in (info.get("requested_formats") or []) if isinstance(f, Mapping)]
+    if req_fmts:
+        total = sum(int(f.get("filesize") or f.get("filesize_approx") or 0) for f in req_fmts)
+        if total > 0:
+            return total
+
+    tbr = info.get("tbr")
+    if tbr not in (None, "") and dur_val and dur_val > 0:
+        return int(dur_val * float(tbr) * 1000.0 / 8.0)
+    return None
+
+
+def plan_video_download_strategy(
+    info: Mapping[str, Any],
+    download_config: DownloadConfig,
+    output_dir: Path | None = None,
+    *,
+    storage_mode: str = "auto",
+) -> DownloadPlanDecision:
+    """Decide whether to download full video once or 1.5h sections, and apply 720p cap."""
+    target_dir = Path(output_dir or download_config.output_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    free_bytes = int(shutil.disk_usage(target_dir).free)
+
+    raw_dur = info.get("duration")
+    duration = float(raw_dur) if raw_dur not in (None, "") else None
+    long_thresh = float(getattr(download_config, "long_video_threshold_seconds", 7200))
+    full_max_secs = float(getattr(download_config, "full_download_max_hours", 6.0)) * 3600.0
+    long_max_h = int(getattr(download_config, "long_video_max_height", 720))
+    section_secs = max(300, int(getattr(download_config, "section_duration_seconds", 5400)))
+    safety_ratio = float(getattr(download_config, "disk_safety_ratio", 0.50))
+
+    is_long = duration is not None and duration > long_thresh
+    use_720 = is_long or (storage_mode == "lite_15gb")
+    max_height = long_max_h if use_720 else None
+    est_bytes = estimate_video_size_bytes(info, max_height=max_height)
+
+    if duration is not None and duration > full_max_secs:
+        return DownloadPlanDecision(
+            use_sections=True,
+            duration_seconds=duration,
+            estimated_bytes=est_bytes,
+            free_disk_bytes=free_bytes,
+            max_height=max_height,
+            section_duration_seconds=section_secs,
+            reason=f"duration {duration:.0f}s > {full_max_secs:.0f}s full-download limit",
+        )
+    if is_long:
+        return DownloadPlanDecision(
+            use_sections=True,
+            duration_seconds=duration,
+            estimated_bytes=est_bytes,
+            free_disk_bytes=free_bytes,
+            max_height=max_height,
+            section_duration_seconds=section_secs,
+            reason=f"duration {duration:.0f}s > {long_thresh:.0f}s threshold",
+        )
+    if est_bytes is not None and est_bytes > int(free_bytes * safety_ratio):
+        return DownloadPlanDecision(
+            use_sections=True,
+            duration_seconds=duration,
+            estimated_bytes=est_bytes,
+            free_disk_bytes=free_bytes,
+            max_height=long_max_h,
+            section_duration_seconds=section_secs,
+            reason=f"estimated_bytes {est_bytes} > {safety_ratio:.0%} of free disk {free_bytes}",
+        )
+    return DownloadPlanDecision(
+        use_sections=False,
+        duration_seconds=duration,
+        estimated_bytes=est_bytes,
+        free_disk_bytes=free_bytes,
+        max_height=max_height,
+        section_duration_seconds=section_secs,
+        reason="fits runner disk and duration <= 2h",
+    )
 
 
 def _merge_extractor_args(
@@ -603,8 +781,10 @@ def download_video(
     channel_id: str | None = None,
     overwrite: bool = False,
     scanner_config: ScannerConfig | None = None,
+    *,
+    max_height: int | None = None,
 ) -> Path:
-    """Download a video or VOD (YouTube, Kick, Twitch, custom URL) as MP4 and return the path."""
+    """Download a full video or VOD (YouTube, Kick, Twitch, custom URL) as MP4 and return the path."""
     url = validate_http_url(url)
     safe_channel_id = sanitize_filename_component(channel_id, fallback="") if channel_id else ""
     target_dir = (
@@ -615,7 +795,11 @@ def download_video(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     js_runtimes = resolve_js_runtimes(download_config.js_runtimes)
-    format_selector = build_format_selector(download_config, scanner_config=scanner_config)
+    format_selector = build_format_selector(
+        download_config,
+        scanner_config=scanner_config,
+        max_height=max_height,
+    )
     pot_args = (
         prepare_pot_extractor_args(
             use_po_token=download_config.use_po_token,
@@ -714,6 +898,161 @@ def download_video(
                 client or "default",
                 use_cookies,
                 category,
+                safe_exc,
+            )
+            attempts.append(
+                DownloadAttemptRecord(
+                    client=client,
+                    used_cookies=use_cookies,
+                    category=category,
+                    message=safe_exc,
+                    warnings=tuple(capture_logger.warnings),
+                )
+            )
+
+    diagnostic = format_failure_diagnostic(
+        url=url,
+        attempts=attempts,
+        cookies_file=download_config.cookies_file,
+        cookies_fallback_enabled=download_config.cookies_fallback,
+        use_po_token=download_config.use_po_token,
+    )
+    logger.error("%s", diagnostic)
+    raise YouTubeDownloadError(diagnostic)
+
+
+def download_video_section(
+    url: str,
+    download_config: DownloadConfig,
+    *,
+    start_seconds: float,
+    end_seconds: float,
+    channel_id: str | None = None,
+    part_index: int = 0,
+    max_height: int | None = None,
+    overwrite: bool = False,
+    scanner_config: ScannerConfig | None = None,
+) -> SectionDownloadResult:
+    """Download a full-video time slice via yt-dlp download_ranges with fresh PO token per part."""
+    if end_seconds <= start_seconds:
+        raise ValueError(f"Invalid section bounds: start={start_seconds}, end={end_seconds}")
+
+    url = validate_http_url(url)
+    safe_channel_id = sanitize_filename_component(channel_id, fallback="") if channel_id else ""
+    target_dir = (
+        ensure_within_dir(download_config.output_dir / safe_channel_id, download_config.output_dir)
+        if safe_channel_id
+        else download_config.output_dir
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    js_runtimes = resolve_js_runtimes(download_config.js_runtimes)
+    eff_max_h = max_height if max_height is not None else download_config.long_video_max_height
+    format_selector = build_format_selector(
+        download_config,
+        scanner_config=scanner_config,
+        max_height=eff_max_h,
+    )
+    pot_args = (
+        prepare_pot_extractor_args(
+            use_po_token=download_config.use_po_token,
+            mode=download_config.po_token_mode,
+            server_url=download_config.po_token_server_url,
+        )
+        if is_youtube_url(url)
+        else {}
+    )
+
+    plan = _build_attempt_plan(url, download_config, download_config.cookies_file)
+    attempts: list[DownloadAttemptRecord] = []
+    part_tag = f"part{int(part_index):03d}"
+    requested_dur = float(end_seconds) - float(start_seconds)
+
+    for idx, (client, use_cookies) in enumerate(plan):
+        capture_logger = _CaptureYdlLogger(suppress_output=False)
+        ydl_opts: dict[str, Any] = {
+            "format": format_selector,
+            "format_sort": list(download_config.format_sort),
+            "merge_output_format": download_config.merge_output_format,
+            "js_runtimes": js_runtimes,
+            "outtmpl": str(target_dir / f"%(id)s_{part_tag}.%(ext)s"),
+            "download_ranges": download_range_func(None, [(float(start_seconds), float(end_seconds))]),
+            "noplaylist": True,
+            "restrictfilenames": True,
+            "retries": 3,
+            "fragment_retries": 3,
+            "overwrites": overwrite,
+            "quiet": False,
+            "no_warnings": False,
+            "logger": capture_logger,
+        }
+        ext_args = _merge_extractor_args(pot_args, client)
+        if ext_args:
+            ydl_opts["extractor_args"] = ext_args
+
+        try:
+            with temporary_cookiefile_copy(
+                download_config.cookies_file if use_cookies else None
+            ) as tmp_cookie:
+                if tmp_cookie is not None:
+                    ydl_opts["cookiefile"] = str(tmp_cookie)
+
+                with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                    info = ydl.extract_info(url, download=False)
+                    if not info:
+                        raise RuntimeError(f"yt-dlp returned no metadata for {url}")
+                    video_id = sanitize_filename_component(str(info.get("id") or "video"), fallback="video")
+                    safe_ext = sanitize_filename_component(download_config.merge_output_format, fallback="mp4")
+                    expected_mp4 = ensure_within_dir(
+                        target_dir / f"{video_id}_{part_tag}.{safe_ext}",
+                        target_dir,
+                    )
+                    if not (expected_mp4.is_file() and expected_mp4.stat().st_size > 0 and not overwrite):
+                        info = ydl.extract_info(url, download=True)
+                        prepared = ensure_within_dir(Path(ydl.prepare_filename(info)), target_dir)
+                        merged = ensure_within_dir(prepared.with_suffix(f".{safe_ext}"), target_dir)
+                        if merged.is_file() and merged.stat().st_size > 0:
+                            expected_mp4 = merged
+                        elif prepared.is_file() and prepared.stat().st_size > 0:
+                            expected_mp4 = prepared
+
+                    if not expected_mp4.is_file() or expected_mp4.stat().st_size == 0:
+                        raise FileNotFoundError(
+                            f"Section download finished for {url}, but output missing in {target_dir}"
+                        )
+
+                    try:
+                        actual_dur = get_video_duration(expected_mp4)
+                    except Exception:
+                        actual_dur = requested_dur
+                    ignored = actual_dur > (requested_dur + 600.0)
+                    return SectionDownloadResult(
+                        file_path=expected_mp4,
+                        requested_start_sec=float(start_seconds),
+                        requested_end_sec=float(end_seconds),
+                        actual_duration_sec=actual_dur,
+                        ignored_sections=ignored,
+                        max_height_applied=eff_max_h,
+                    )
+        except FileNotFoundError:
+            raise
+        except Exception as exc:
+            safe_exc = redact_secrets(str(exc))
+            category = classify_ytdlp_error(
+                safe_exc,
+                warnings=capture_logger.warnings + capture_logger.errors,
+                used_cookies=use_cookies,
+            )
+            logger.warning(
+                "Section download attempt %d/%d failed for %s [%s %.0f-%.0fs] (client=%s, cookies=%s): %s",
+                idx + 1,
+                len(plan),
+                url,
+                part_tag,
+                start_seconds,
+                end_seconds,
+                client or "default",
+                use_cookies,
                 safe_exc,
             )
             attempts.append(

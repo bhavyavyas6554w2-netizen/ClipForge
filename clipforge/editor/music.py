@@ -163,8 +163,10 @@ def select_music_track(
     *,
     drive_client: GoogleDriveClient | None = None,
     require_available_file: bool = False,
+    assigned_track_id: str | None = None,
+    record_history: bool = True,
 ) -> MusicTrackConfig | None:
-    """Pick 1 enabled track from the configured 4-6 track pool."""
+    """Pick 1 enabled track from the configured 4-6 track pool (or use pre-assigned matrix track)."""
     if not music_cfg.enabled:
         return None
 
@@ -172,6 +174,15 @@ def select_music_track(
     if not enabled_tracks:
         logger.warning("Background music is enabled, but no tracks are enabled in the pool.")
         return None
+
+    if assigned_track_id:
+        needle = assigned_track_id.strip().lower()
+        preassigned = next(
+            (t for t in enabled_tracks if t.id.strip().lower() == needle),
+            None,
+        )
+        if preassigned is not None:
+            return preassigned
 
     candidate_tracks = enabled_tracks
     if require_available_file:
@@ -295,8 +306,42 @@ def select_music_track(
         }
     )
     state["history"] = history
-    _save_music_history(hist_file, state)
+    if record_history:
+        _save_music_history(hist_file, state)
     return chosen
+
+
+def _item_attr(item: Any, key: str) -> Any:
+    if isinstance(item, dict):
+        return item.get(key)
+    return getattr(item, key, None)
+
+
+def preassign_music_tracks(
+    music_cfg: MusicConfig,
+    clip_items: Sequence[Any],
+    *,
+    history_path: Path | None = None,
+    drive_client: GoogleDriveClient | None = None,
+) -> list[str | None]:
+    """Deterministically assign non-repeating tracks sequentially for parallel Stage 2 shards."""
+    if not music_cfg.enabled:
+        return [None] * len(clip_items)
+    assigned: list[str | None] = []
+    for item in clip_items:
+        tr = select_music_track(
+            music_cfg=music_cfg,
+            clip_score=_item_attr(item, "composite_score"),
+            clip_energy=_item_attr(item, "audio_score"),
+            clip_tags=_item_attr(item, "tags"),
+            clip_id=_item_attr(item, "clip_id"),
+            history_path=history_path,
+            drive_client=drive_client,
+            require_available_file=True,
+            record_history=True,
+        )
+        assigned.append(tr.id if tr is not None else None)
+    return assigned
 
 
 def _find_local_music_file(local_music_dir: Path, filename: str) -> Path | None:
