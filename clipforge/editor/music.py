@@ -17,6 +17,35 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _track_has_available_source(
+    track: MusicTrackConfig,
+    music_cfg: MusicConfig,
+    drive_client: GoogleDriveClient | None = None,
+) -> bool:
+    """Return True if at least one configured source holds a non-empty file for ``track``."""
+    raw_name = (track.filename or "").strip()
+    if not raw_name:
+        return False
+    source = (music_cfg.source or "local_or_drive").strip().lower()
+    if source in {"local", "local_or_drive"}:
+        if _find_local_music_file(music_cfg.local_music_dir, raw_name) is not None:
+            return True
+    if source in {"drive", "local_or_drive"} and drive_client is not None:
+        safe_name = Path(raw_name).name
+        try:
+            if (
+                drive_client.find_music_file(
+                    filename=safe_name,
+                    folder=music_cfg.drive_music_folder_name,
+                )
+                is not None
+            ):
+                return True
+        except Exception:
+            return False
+    return False
+
 _TAG_TO_MOOD: dict[str, set[str]] = {
     "hype": {"hype", "viral", "reaction", "rage", "scream", "crazy", "insane", "energy", "clutch"},
     "gaming": {"gaming", "game", "esports", "fps", "minecraft", "fortnite", "roblox", "stream"},
@@ -131,6 +160,9 @@ def select_music_track(
     clip_id: str | None = None,
     history_path: Path | None = None,
     rng: random.Random | None = None,
+    *,
+    drive_client: GoogleDriveClient | None = None,
+    require_available_file: bool = False,
 ) -> MusicTrackConfig | None:
     """Pick 1 enabled track from the configured 4-6 track pool."""
     if not music_cfg.enabled:
@@ -140,6 +172,25 @@ def select_music_track(
     if not enabled_tracks:
         logger.warning("Background music is enabled, but no tracks are enabled in the pool.")
         return None
+
+    candidate_tracks = enabled_tracks
+    if require_available_file:
+        available_tracks = [
+            t
+            for t in enabled_tracks
+            if _track_has_available_source(t, music_cfg, drive_client=drive_client)
+        ]
+        if not available_tracks:
+            logger.warning(
+                "Background music is enabled, but none of the %d enabled track files exist in '%s'%s; continuing without music.",
+                len(enabled_tracks),
+                music_cfg.local_music_dir,
+                f" or Drive '{music_cfg.drive_music_folder_name}/'"
+                if (music_cfg.source or "local_or_drive").strip().lower() != "local"
+                else "",
+            )
+            return None
+        candidate_tracks = available_tracks
 
     hist_file = history_path or music_cfg.history_file or Path("temp/music_history.json")
     state = _load_music_history(hist_file)
@@ -153,7 +204,7 @@ def select_music_track(
         match = next(
             (
                 t
-                for t in enabled_tracks
+                for t in candidate_tracks
                 if t.id.strip().lower() == needle
                 or t.filename.strip().lower() == needle
                 or t.title.strip().lower() == needle
@@ -163,11 +214,11 @@ def select_music_track(
         if match is None:
             if needle:
                 logger.warning(
-                    "Fixed music track '%s' not found among enabled tracks; falling back to '%s'.",
+                    "Fixed music track '%s' unavailable or missing; falling back to '%s'.",
                     music_cfg.fixed_track_id,
-                    enabled_tracks[0].id,
+                    candidate_tracks[0].id,
                 )
-            chosen = enabled_tracks[0]
+            chosen = candidate_tracks[0]
         else:
             chosen = match
     else:
@@ -177,23 +228,23 @@ def select_music_track(
         recent_ids = [str(x) for x in (state.get("recent_track_ids") or [])]
 
         if strategy == "round_robin":
-            idx_by_id = {t.id: idx for idx, t in enumerate(enabled_tracks)}
+            idx_by_id = {t.id: idx for idx, t in enumerate(candidate_tracks)}
             if last_id in idx_by_id:
-                next_idx = (idx_by_id[last_id] + 1) % len(enabled_tracks)
+                next_idx = (idx_by_id[last_id] + 1) % len(candidate_tracks)
             else:
                 prev_idx = int(state.get("round_robin_index", -1))
-                next_idx = (prev_idx + 1) % len(enabled_tracks)
-            chosen = enabled_tracks[next_idx]
+                next_idx = (prev_idx + 1) % len(candidate_tracks)
+            chosen = candidate_tracks[next_idx]
             state["round_robin_index"] = next_idx
 
         elif strategy == "random_no_repeat":
             rand = rng or random.Random()
-            enabled_ids = {t.id for t in enabled_tracks}
+            enabled_ids = {t.id for t in candidate_tracks}
             cycle_seen = [str(tid) for tid in (state.get("cycle_track_ids") or []) if tid in enabled_ids]
-            remaining = [t for t in enabled_tracks if t.id not in cycle_seen]
+            remaining = [t for t in candidate_tracks if t.id not in cycle_seen]
             if not remaining:
                 cycle_seen = []
-                remaining = [t for t in enabled_tracks if t.id != last_id] or list(enabled_tracks)
+                remaining = [t for t in candidate_tracks if t.id != last_id] or list(candidate_tracks)
             elif len(remaining) > 1 and last_id:
                 no_immediate = [t for t in remaining if t.id != last_id]
                 if no_immediate:
@@ -208,12 +259,12 @@ def select_music_track(
             target_energy = _infer_target_energy(clip_score, clip_energy, norm_tags)
             candidates: list[MusicTrackConfig] = []
             for bucket in _energy_fallback_order(target_energy):
-                bucket_tracks = [t for t in enabled_tracks if t.energy.strip().lower() == bucket]
+                bucket_tracks = [t for t in candidate_tracks if t.energy.strip().lower() == bucket]
                 if bucket_tracks:
                     candidates = bucket_tracks
                     break
             if not candidates:
-                candidates = list(enabled_tracks)
+                candidates = list(candidate_tracks)
 
             def _score_candidate(track: MusicTrackConfig) -> tuple[float, int]:
                 mood = track.mood.strip().lower()
@@ -225,7 +276,7 @@ def select_music_track(
                     # Small recency decay so equal-energy tracks rotate cleanly
                     recency_pos = len(recent_ids[-3:]) - recent_ids[-3:][::-1].index(track.id)
                     score -= 0.5 * recency_pos
-                return (score, -enabled_tracks.index(track))
+                return (score, -candidate_tracks.index(track))
 
             chosen = max(candidates, key=_score_candidate)
 

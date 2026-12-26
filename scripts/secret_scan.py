@@ -33,6 +33,8 @@ FORBIDDEN_FILE_PATTERNS: tuple[str, ...] = (
     "id_rsa*",
     "id_ed25519*",
     "temp/*",
+    "*keys.txt",
+    "reeeee/*",
 )
 
 ALLOWED_TEMPLATE_FILES: frozenset[str] = frozenset(
@@ -144,6 +146,8 @@ def is_forbidden_tracked_path(rel_path: str) -> bool:
     if norm in ALLOWED_TEMPLATE_FILES:
         return False
     basename = Path(norm).name
+    if norm == "reeeee" or norm.startswith("reeeee/"):
+        return True
     for pattern in FORBIDDEN_FILE_PATTERNS:
         if fnmatch.fnmatch(norm, pattern) or fnmatch.fnmatch(basename, pattern):
             return True

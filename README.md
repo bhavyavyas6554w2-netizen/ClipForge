@@ -162,7 +162,7 @@ cp .env.example .env
 | `LLM_API_KEY` | — | Generic API key override (pair with `LLM_PROVIDER` or `LLM_BASE_URL`) |
 | `LLM_MODEL` | — | Optional model override (defaults to `ai.model` or provider default) |
 | `LLM_BASE_URL` | — | Optional base URL override for `custom` (e.g. Ollama/vLLM) or proxies |
-| `GEMINI_API_KEY` | — | Google Gemini API key (checked first in `auto` mode; default `gemini-2.5-flash`) |
+| `GEMINI_API_KEY` | — | Google Gemini API key (checked first in `auto` mode; default `gemini-3.8-flash`, auto-fallback on 404) |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` / `MISTRAL_API_KEY` / `XAI_API_KEY` | — | Provider-specific API keys (add whichever provider you prefer; heuristic fallback used if none are set) |
 | `FREELLM_API_KEY` / `FREELLM_BASE_URL` / `FREELLM_MODEL` | — | Optional legacy FreeLLMAPI aliases (100% backward-compatible with older configs) |
 | `GOOGLE_DRIVE_CREDENTIALS_FILE` | `credentials.json` | Google OAuth2 client secrets or Service Account JSON for Google Drive v3 |
@@ -191,7 +191,7 @@ Configure `"ai.provider": "auto"` (default) and add **any one** provider secret 
 | Provider | Secret Name | Default Model | Notes |
 |---|---|---|---|
 | `auto` (default) | `LLM_PROVIDER` + `LLM_API_KEY` or any provider key below | Provider default | Auto-detects configured key (`GEMINI_API_KEY` → `OPENAI_API_KEY` → `ANTHROPIC_API_KEY` → `NVIDIA_API_KEY` → `GROQ_API_KEY` → `OPENROUTER_API_KEY` → `DEEPSEEK_API_KEY` → `MISTRAL_API_KEY` → `XAI_API_KEY` → `custom`) |
-| `gemini` | `GEMINI_API_KEY` | `gemini-2.5-flash` | Official Google Gemini REST API via `x-goog-api-key` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-3.8-flash` | Official Google Gemini REST API via `x-goog-api-key` |
 | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | Official OpenAI Chat Completions API |
 | `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | Official Anthropic Messages API (`x-api-key` + `anthropic-version`) |
 | `nvidia` | `NVIDIA_API_KEY` | `meta/llama-3.3-70b-instruct` | NVIDIA NIM OpenAI-compatible endpoint (`integrate.api.nvidia.com/v1`) |

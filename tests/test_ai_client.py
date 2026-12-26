@@ -149,7 +149,7 @@ def test_gemini_payload_headers_and_thought_part_parsing(monkeypatch: pytest.Mon
     resp = client.chat_json(system_prompt="Return JSON", user_prompt="Score clip")
 
     assert captured["url"] == (
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent"
     )
     assert captured["headers"]["x-goog-api-key"] == fake_gem_key
     assert "key=" not in captured["url"]
@@ -438,7 +438,7 @@ def test_backward_compat_legacy_config_with_gemini_only(
     assert len(targets) == 1
     assert targets[0].provider == "gemini"
     # Must NOT send legacy moments.freellm_model ("gpt-4o-mini") to Gemini
-    assert targets[0].model == "gemini-2.5-flash"
+    assert targets[0].model == "gemini-3.8-flash"
 
 
 def test_moment_extractor_and_policy_judge_with_gemini_and_claude(
@@ -548,3 +548,78 @@ def test_moment_extractor_and_policy_judge_with_gemini_and_claude(
     assert verdict["passed"] is True
     assert verdict["score"] == 91
     assert verdict["reason"] == "Matches gaming brief."
+
+
+def test_gemini_404_model_auto_fallback_and_dynamic_discovery(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live Gemini 404 fix: retries fallback flash models and /v1beta/models discovery on HTTP 404."""
+    _clear_ai_env(monkeypatch)
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza" + "SyGemini404FallbackKey123456")
+
+    seen_urls: list[str] = []
+
+    # Case 1: Primary 404 -> static fallback model succeeds
+    def fake_post_static(url: str, **_kwargs: object) -> MagicMock:
+        seen_urls.append(url)
+        if "gemini-2.5-flash:generateContent" in url:
+            resp404 = MagicMock()
+            resp404.status_code = 404
+            resp404.text = '{"error":{"code":404,"message":"model not found"}}'
+            return resp404
+        return _mock_response(
+            {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [{"text": json.dumps({"ok": True, "recovered": True})}]
+                        }
+                    }
+                ]
+            }
+        )
+
+    client = UniversalLLMClient(
+        AIConfig(provider="gemini", model="gemini-2.5-flash"),
+        http_post=fake_post_static,
+    )
+    res = client.chat_json(system_prompt="Return JSON", user_prompt="Test 404")
+    assert res.model == "gemini-3.8-flash"
+    assert res.parsed_json == {"ok": True, "recovered": True}
+    assert any("gemini-2.5-flash:generateContent" in u for u in seen_urls)
+    assert seen_urls[-1].endswith("/models/gemini-3.8-flash:generateContent")
+
+    # Case 2: All static fallback models 404 -> /v1beta/models discovery picks active flash model
+    discovered_calls: list[str] = []
+
+    def fake_post_discovery(url: str, **_kwargs: object) -> MagicMock:
+        discovered_calls.append(url)
+        if "gemini-4.0-flash:generateContent" in url:
+            return _mock_response(
+                {"candidates": [{"content": {"parts": [{"text": '{"via":"discovery"}'}]}}]}
+            )
+        resp404 = MagicMock()
+        resp404.status_code = 404
+        resp404.text = "Not Found"
+        return resp404
+
+    def fake_get_models(url: str, **_kwargs: object) -> MagicMock:
+        assert url.endswith("/v1beta/models")
+        return _mock_response(
+            {
+                "models": [
+                    {
+                        "name": "models/gemini-4.0-flash",
+                        "supportedGenerationMethods": ["generateContent"],
+                    }
+                ]
+            }
+        )
+
+    client_disc = UniversalLLMClient(
+        AIConfig(provider="gemini", model="gemini-deprecated-model"),
+        http_post=fake_post_discovery,
+        http_get=fake_get_models,
+    )
+    res_disc = client_disc.chat_json(system_prompt="JSON", user_prompt="Discover")
+    assert res_disc.model == "gemini-4.0-flash"
+    assert res_disc.parsed_json == {"via": "discovery"}
+    assert discovered_calls[-1].endswith("/models/gemini-4.0-flash:generateContent")

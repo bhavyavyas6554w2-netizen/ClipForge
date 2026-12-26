@@ -235,6 +235,7 @@ def _install_bgutil_server_deps(server_dir: Path) -> bool:
                 timeout=240,
             )
             if res.returncode == 0 and (server_dir / "node_modules").is_dir():
+                _prewarm_deno_cache(deno_exe, server_dir, env)
                 return True
             logger.warning(
                 "Deno dependency install with canvas prebuild failed (rc=%s); retrying without build scripts: %s",
@@ -251,6 +252,7 @@ def _install_bgutil_server_deps(server_dir: Path) -> bool:
                 timeout=240,
             )
             if res_no_scripts.returncode == 0 and (server_dir / "node_modules").is_dir():
+                _prewarm_deno_cache(deno_exe, server_dir, env)
                 return True
 
     node_exe = find_executable("node")
@@ -288,6 +290,35 @@ def _install_bgutil_server_deps(server_dir: Path) -> bool:
             )
 
     return False
+
+
+def _prewarm_deno_cache(
+    deno_exe: str,
+    server_dir: Path,
+    env: dict[str, str],
+) -> None:
+    """Pre-compile bgutil src/main.ts into Deno's cache so cold server startup is fast."""
+    main_ts = server_dir / "src" / "main.ts"
+    if not main_ts.is_file():
+        return
+    try:
+        cache_res = subprocess.run(
+            [deno_exe, "cache", str(main_ts)],
+            cwd=server_dir,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if cache_res.returncode != 0:
+            logger.warning(
+                "Deno cache pre-warm for bgutil failed (rc=%s): %s",
+                cache_res.returncode,
+                (cache_res.stderr or cache_res.stdout or "")[-300:],
+            )
+    except Exception as exc:
+        logger.warning("Deno cache pre-warm for bgutil skipped: %s", exc)
 
 
 def ensure_bgutil_server_dir(
@@ -370,9 +401,12 @@ class PoTokenRuntimeManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stderr_file: Any | None = None
         self._managed_url: str | None = None
         self._server_dir: Path | None = None
         self._warned_missing_plugin = False
+        self._last_start_failure_at: float | None = None
+        self._start_failure_cooldown_seconds: float = 120.0
 
     def shutdown(self) -> None:
         """Terminate any managed bgutil HTTP server subprocess started by this process."""
@@ -381,25 +415,52 @@ class PoTokenRuntimeManager:
 
     def _terminate_proc_locked(self) -> None:
         proc = self._proc
+        stderr_fh = self._stderr_file
         self._proc = None
+        self._stderr_file = None
         self._managed_url = None
-        if proc is None:
-            return
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=5)
-        except Exception:
+        if proc is not None:
             try:
-                proc.kill()
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if stderr_fh is not None:
+            try:
+                stderr_fh.close()
             except Exception:
                 pass
+
+    def _read_stderr_tail_locked(self, max_bytes: int = 1200) -> str:
+        stderr_fh = self._stderr_file
+        if stderr_fh is None:
+            return ""
+        try:
+            stderr_fh.flush()
+            stderr_fh.seek(0)
+            raw = stderr_fh.read()
+            if isinstance(raw, bytes):
+                return raw[-max_bytes:].decode("utf-8", errors="replace").strip()
+            return str(raw)[-max_bytes:].strip()
+        except Exception:
+            return ""
 
     def _start_managed_server_locked(self, server_dir: Path, expected_major: str) -> str | None:
         if self._proc is not None and self._proc.poll() is None and self._managed_url:
             if _ping_bgutil_http_server(self._managed_url, expected_major=expected_major):
                 return self._managed_url
             self._terminate_proc_locked()
+
+        if (
+            self._last_start_failure_at is not None
+            and (time.monotonic() - self._last_start_failure_at) < self._start_failure_cooldown_seconds
+        ):
+            logger.debug("Skipping managed bgutil server launch during failure cooldown.")
+            return None
 
         port = _pick_free_localhost_port(4416)
         deno_exe = find_executable("deno")
@@ -436,32 +497,51 @@ class PoTokenRuntimeManager:
         if not cmd:
             return None
 
+        stderr_fh: Any | None = None
         try:
+            import tempfile
+
+            stderr_fh = tempfile.SpooledTemporaryFile(max_size=65536, mode="w+b")
             proc = subprocess.Popen(
                 cmd,
                 cwd=cwd,
                 env=env,
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stderr=stderr_fh,
             )
         except Exception as exc:
+            self._last_start_failure_at = time.monotonic()
+            if stderr_fh is not None:
+                try:
+                    stderr_fh.close()
+                except Exception:
+                    pass
             logger.warning("Failed starting managed bgutil HTTP server: %s", exc)
             return None
 
         self._proc = proc
+        self._stderr_file = stderr_fh
         base_url = f"http://127.0.0.1:{port}"
-        deadline = time.monotonic() + 15.0
+        deadline = time.monotonic() + 35.0
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 break
             if _ping_bgutil_http_server(base_url, expected_major=expected_major):
                 self._managed_url = base_url
+                self._last_start_failure_at = None
                 logger.info("Started managed bgutil PO token HTTP server at %s", base_url)
                 return base_url
             time.sleep(0.25)
 
-        logger.warning("Managed bgutil PO token HTTP server did not become ready in time; falling back.")
+        stderr_tail = self._read_stderr_tail_locked()
+        rc = proc.poll()
+        self._last_start_failure_at = time.monotonic()
+        logger.warning(
+            "Managed bgutil PO token HTTP server did not become ready in time (rc=%s)%s; falling back.",
+            rc,
+            f": {stderr_tail}" if stderr_tail else "",
+        )
         self._terminate_proc_locked()
         return None
 

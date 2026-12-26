@@ -215,7 +215,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               max={30}
               step={1}
               unit=" days"
-              hint="Telegram Bot alert after N days."
+              hint="Gmail SMTP alert after N days."
               onChange={(backlog_alert_days) => updateSchedule({ backlog_alert_days })}
             />
           </div>

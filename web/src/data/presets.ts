@@ -785,7 +785,7 @@ export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
     id: 'gemini',
     label: 'Google Gemini',
     secretName: 'GEMINI_API_KEY',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.8-flash',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     notes: 'Official Gemini generateContent REST API using x-goog-api-key.',
   },
@@ -1011,6 +1011,7 @@ export function createDefaultConfig(): ClipForgeConfig {
       aclips_folder_name: 'Aclips',
       cclips_folder_name: 'Cclips',
       pclips_folder_name: 'Pclips',
+      music_folder_name: 'Music',
       top_k: 6,
     },
     editor: {
@@ -1072,6 +1073,7 @@ export function createDefaultConfig(): ClipForgeConfig {
         fade_in_seconds: 0.8,
         fade_out_seconds: 1.2,
         loop_if_shorter: true,
+        history_file: 'temp/music_history.json',
         tracks: DEFAULT_MUSIC_TRACKS.map((t) => ({ ...t })),
       },
     },
@@ -1103,6 +1105,7 @@ export function createDefaultConfig(): ClipForgeConfig {
         open_only: true,
       },
       min_compliance_score: 70,
+      submissions_file: 'temp/campaign_submissions.json',
       active_campaigns: [],
     },
   };

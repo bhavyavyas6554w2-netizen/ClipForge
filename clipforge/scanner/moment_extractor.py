@@ -10,6 +10,7 @@ Combines:
 
 from __future__ import annotations
 
+import gc
 import json
 import logging
 import math
@@ -60,9 +61,6 @@ class TranscriptWord:
     probability: float
 
 
-DEFAULT_FREELM_TIMEOUT_SECONDS = 90
-
-
 @dataclass(frozen=True)
 class TranscriptSegment:
     """Transcribed speech segment containing word-level timestamps."""
@@ -71,9 +69,6 @@ class TranscriptSegment:
     end: float
     text: str
     words: list[TranscriptWord] = field(default_factory=list)
-
-
-DEFAULT_FREELM_TIMEOUT_SECONDS = 90
 
 
 @dataclass(frozen=True)
@@ -85,9 +80,6 @@ class EnergyPeak:
     end: float
     z_score: float
     audio_score: float
-
-
-DEFAULT_FREELM_TIMEOUT_SECONDS = 90
 
 
 @dataclass(frozen=True)
@@ -103,9 +95,6 @@ class MomentCandidate:
     transcript: str
     words: list[TranscriptWord] = field(default_factory=list)
     peak_time: float | None = None
-
-
-DEFAULT_FREELM_TIMEOUT_SECONDS = 90
 
 
 @dataclass(frozen=True)
@@ -355,6 +344,53 @@ def _window_audio_score(
     return round(_z_to_audio_score(p90), 4)
 
 
+def _is_whisper_oom_error(exc: BaseException) -> bool:
+    if isinstance(exc, MemoryError):
+        return True
+    if isinstance(exc, RuntimeError):
+        msg = str(exc).lower()
+        return any(
+            marker in msg
+            for marker in (
+                "mkl_malloc",
+                "allocate",
+                "out of memory",
+                "oom",
+                "cannot allocate",
+                "bad allocation",
+                "not enough memory",
+            )
+        )
+    return False
+
+
+def _run_whisper_transcribe(
+    *,
+    audio_input: np.ndarray,
+    model_name: str,
+    device: str,
+    compute_type: str,
+    cpu_threads: int,
+    language: str | None,
+    whisper_model: Any | None,
+) -> tuple[list[Any], Any]:
+    model = whisper_model or WhisperModel(
+        model_name,
+        device=device,
+        compute_type=compute_type,
+        cpu_threads=cpu_threads,
+    )
+    segments_iter, info = model.transcribe(
+        audio_input,
+        language=language,
+        beam_size=5,
+        word_timestamps=True,
+        vad_filter=True,
+        vad_parameters={"min_silence_duration_ms": 500},
+    )
+    return list(segments_iter), info
+
+
 def transcribe_audio_with_words(
     wav_path: Path,
     moments_cfg: MomentsConfig,
@@ -371,23 +407,43 @@ def transcribe_audio_with_words(
     if audio_input.size == 0:
         return [], "unknown"
 
-    model = whisper_model or WhisperModel(
-        moments_cfg.whisper_model,
-        device="cpu",
-        compute_type="int8",
-        cpu_threads=2,
-    )
-    segments_iter, info = model.transcribe(
-        audio_input,
-        language=moments_cfg.whisper_language,
-        beam_size=5,
-        word_timestamps=True,
-        vad_filter=True,
-        vad_parameters={"min_silence_duration_ms": 500},
-    )
+    eff_model = (moments_cfg.whisper_model or "base").strip() or "base"
+    eff_device = (moments_cfg.whisper_device or "cpu").strip() or "cpu"
+    eff_compute = (moments_cfg.whisper_compute_type or "int8").strip() or "int8"
+    eff_threads = max(1, int(moments_cfg.whisper_cpu_threads or 2))
+
+    try:
+        raw_segments, info = _run_whisper_transcribe(
+            audio_input=audio_input,
+            model_name=eff_model,
+            device=eff_device,
+            compute_type=eff_compute,
+            cpu_threads=eff_threads,
+            language=moments_cfg.whisper_language,
+            whisper_model=whisper_model,
+        )
+    except Exception as exc:
+        if whisper_model is None and eff_model.lower() != "tiny" and _is_whisper_oom_error(exc):
+            logger.warning(
+                "Whisper OOM during '%s' (%s); clearing memory and retrying with 'tiny' (int8).",
+                eff_model,
+                exc,
+            )
+            gc.collect()
+            raw_segments, info = _run_whisper_transcribe(
+                audio_input=audio_input,
+                model_name="tiny",
+                device="cpu",
+                compute_type="int8",
+                cpu_threads=eff_threads,
+                language=moments_cfg.whisper_language,
+                whisper_model=None,
+            )
+        else:
+            raise
 
     segments: list[TranscriptSegment] = []
-    for seg in segments_iter:
+    for seg in raw_segments:
         words: list[TranscriptWord] = []
         for w in getattr(seg, "words", None) or []:
             text_w = str(getattr(w, "word", "")).strip()
@@ -945,6 +1001,52 @@ def extract_best_moments(
         if moments_cfg.deduplicate_clips
         else []
     )
+
+    if moments_cfg.deduplicate_clips and known_history and chunk_duration > 0:
+        chunk_start = resolved_offset
+        chunk_end = resolved_offset + chunk_duration
+        covered_intervals: list[tuple[float, float]] = []
+        for entry in known_history:
+            if entry.video_id != resolved_video_id:
+                continue
+            lo = max(chunk_start, float(entry.start_sec))
+            hi = min(chunk_end, float(entry.end_sec))
+            if hi > lo:
+                covered_intervals.append((lo, hi))
+        if covered_intervals:
+            covered_intervals.sort()
+            merged_spans: list[tuple[float, float]] = []
+            cur_lo, cur_hi = covered_intervals[0]
+            for lo, hi in covered_intervals[1:]:
+                if lo <= cur_hi:
+                    cur_hi = max(cur_hi, hi)
+                else:
+                    merged_spans.append((cur_lo, cur_hi))
+                    cur_lo, cur_hi = lo, hi
+            merged_spans.append((cur_lo, cur_hi))
+            covered_secs = sum(hi - lo for lo, hi in merged_spans)
+            coverage_ratio = covered_secs / chunk_duration
+
+            cursor = chunk_start
+            max_uncovered_gap = 0.0
+            for lo, hi in merged_spans:
+                max_uncovered_gap = max(max_uncovered_gap, lo - cursor)
+                cursor = max(cursor, hi)
+            max_uncovered_gap = max(max_uncovered_gap, chunk_end - cursor)
+
+            if coverage_ratio >= eff_moments_cfg.dedup_overlap_ratio and (
+                max_uncovered_gap < eff_moments_cfg.min_clip_seconds or coverage_ratio >= 0.85
+            ):
+                logger.info(
+                    "Skipping already-covered chunk %s for video_id=%s "
+                    "(coverage=%.0f%%, max_uncovered_gap=%.1fs < min_clip=%.1fs).",
+                    chunk_path.name,
+                    resolved_video_id,
+                    coverage_ratio * 100.0,
+                    max_uncovered_gap,
+                    eff_moments_cfg.min_clip_seconds,
+                )
+                return []
 
     with tempfile.TemporaryDirectory(prefix="clipforge_moment_") as tmp_dir:
         wav_path = Path(tmp_dir) / f"{chunk_path.stem}.wav"

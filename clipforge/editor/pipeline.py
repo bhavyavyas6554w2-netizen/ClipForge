@@ -284,7 +284,8 @@ def edit_clip(
             allow_font_download=allow_font_download,
         )
 
-        # Build FFmpeg inputs & filter_complex graph
+        # Normalize source FPS and timestamps BEFORE heavy per-frame overlays/subtitles/blur
+        fps = max(15, int(editor_cfg.fps))
         ffmpeg_inputs: list[Path] = [clip_path]
         extra_input_flags: list[list[str]] = [[]]
 
@@ -297,12 +298,13 @@ def edit_clip(
             detection=detection,
             work_dir=work_dir,
             input_index_start=len(ffmpeg_inputs),
+            source_label="[src_v]",
         )
         for p in face_inputs:
             ffmpeg_inputs.append(p)
             extra_input_flags.append([])
 
-        filter_chains = list(face_filters)
+        filter_chains = [f"[0:v]fps={fps},setpts=PTS-STARTPTS[src_v]"] + list(face_filters)
 
         if vignette_path is not None:
             vig_idx = len(ffmpeg_inputs)
@@ -366,6 +368,8 @@ def edit_clip(
                 clip_tags=clip_tags,
                 clip_id=clip_id,
                 history_path=history_path,
+                drive_client=drive_client,
+                require_available_file=True,
             )
             if selected_track is not None:
                 resolved_music = resolve_music_file(
@@ -396,9 +400,8 @@ def edit_clip(
                     }
                     applied_music_volume_mode = music_graph.volume_mode
 
-        # Normalize main video and audio streams
-        fps = max(15, int(editor_cfg.fps))
-        filter_chains.append(f"{cur_v}fps={fps},format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v_main]")
+        # Normalize final video pixel format and audio streams
+        filter_chains.append(f"{cur_v}format=yuv420p,setsar=1[v_main]")
         voice_out_label = "[a_voice_raw]" if music_graph is not None else "[a_main]"
         if has_audio:
             filter_chains.append(

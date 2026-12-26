@@ -1013,3 +1013,56 @@ def test_multi_source_scanner_kick_twitch_and_custom_urls(tmp_path: Path) -> Non
     assert tw_videos[0].platform == "twitch"
     assert [v.video_id for v in cu_videos] == ["111"]
     assert cu_videos[0].platform == "custom"
+
+
+def test_pot_provider_cooldown_stderr_and_rss_transient_retry(
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """BUG-06 & BUG-15 regressions: bgutil stderr+cooldown & RSS transient retry."""
+    import requests as req_mod
+
+    from clipforge.scanner.youtube_scanner import fetch_channel_rss
+
+    # BUG-06: failed server start records cooldown and skips immediate respawn
+    mgr = PoTokenRuntimeManager()
+    mgr._start_failure_cooldown_seconds = 60.0
+
+    fake_proc = MagicMock()
+    fake_proc.poll.return_value = 1
+
+    def _popen_side_effect(*args: object, **kwargs: object) -> MagicMock:
+        stderr_fh = kwargs.get("stderr")
+        if stderr_fh is not None and hasattr(stderr_fh, "write"):
+            stderr_fh.write(b"Error: deno module cache failure")  # type: ignore[union-attr]
+        return fake_proc
+
+    with (
+        patch("clipforge.scanner.pot_provider.find_executable", side_effect=lambda name: name),
+        patch("clipforge.scanner.pot_provider._probe_js_runtime_version", return_value=(2, 9, 8)),
+        patch("clipforge.scanner.pot_provider.subprocess.Popen", side_effect=_popen_side_effect) as mock_popen,
+    ):
+        main_ts = tmp_path / "src" / "main.ts"
+        main_ts.parent.mkdir(parents=True, exist_ok=True)
+        main_ts.write_text("console.log('hi');", encoding="utf-8")
+        caplog.set_level(logging.WARNING)
+        res1 = mgr._start_managed_server_locked(tmp_path, "2")
+        res2 = mgr._start_managed_server_locked(tmp_path, "2")
+
+    assert res1 is None
+    assert res2 is None
+    assert mock_popen.call_count == 1
+    assert "deno module cache failure" in caplog.text
+
+    # BUG-15: fetch_channel_rss retries transient RequestException once and succeeds
+    now = datetime.now(timezone.utc)
+    ok_resp = MagicMock()
+    ok_resp.raise_for_status.return_value = None
+    ok_resp.text = _make_sample_rss([("vid_retry_1", "Retry OK", now, now)])
+    with patch(
+        "clipforge.scanner.youtube_scanner.requests.get",
+        side_effect=[req_mod.ConnectionError("transient reset"), ok_resp],
+    ) as mock_get:
+        entries = fetch_channel_rss("UCWsDFcIhY2DBi3GB5uykGXA", max_attempts=2, retry_backoff_seconds=0.0)
+    assert mock_get.call_count == 2
+    assert [e.video_id for e in entries] == ["vid_retry_1"]

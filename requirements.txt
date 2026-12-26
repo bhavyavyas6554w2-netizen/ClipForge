@@ -8,6 +8,8 @@ pytest>=8.3.0
 
 # Phase 2 dependencies
 faster-whisper>=1.1.0
+av>=11,<19
+ctranslate2>=4.4.0,<5
 librosa>=0.10.2
 google-api-python-client>=2.150.0
 google-auth-httplib2>=0.2.0
@@ -15,6 +17,6 @@ google-auth-oauthlib>=1.2.1
 
 # Phase 3 dependencies
 mediapipe>=0.10.14
-opencv-python>=4.10.0
+opencv-python-headless>=4.10.0
 Pillow>=10.3.0
 fonttools>=4.60.2

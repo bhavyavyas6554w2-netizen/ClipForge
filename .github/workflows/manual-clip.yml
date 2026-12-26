@@ -67,10 +67,21 @@ jobs:
       - name: Install FFmpeg & Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgles2 libgl1 libglib2.0-0 fonts-dejavu-core
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -e .
+
+      - name: Restore manual state cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            temp/clip_history.json
+            temp/music_history.json
+          key: clipforge-manual-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            clipforge-manual-state-
+            clipforge-edit-state-
 
       - name: Restore optional credentials from GitHub Secrets
         env:
@@ -124,6 +135,9 @@ jobs:
           DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
           DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
           DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
+          DRIVE_MUSIC_FOLDER_ID: ${{ secrets.DRIVE_MUSIC_FOLDER_ID }}
+          YT_USE_PO_TOKEN: ${{ vars.YT_USE_PO_TOKEN || secrets.YT_USE_PO_TOKEN }}
+          YT_POT_SERVER_URL: ${{ vars.YT_POT_SERVER_URL || secrets.YT_POT_SERVER_URL }}
           CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
           VIDEO_URL: ${{ inputs.video_url }}
           MAX_CLIPS: ${{ inputs.max_clips }}
@@ -188,6 +202,15 @@ jobs:
           fi
 
           python -m clipforge manual "${ARGS[@]}"
+
+      - name: Save manual state cache
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            temp/clip_history.json
+            temp/music_history.json
+          key: clipforge-manual-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Clean up temporary credential and override files
         if: always()

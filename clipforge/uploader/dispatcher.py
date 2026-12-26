@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from clipforge.config import CustomPlatformConfig, UploaderConfig
+from clipforge.security import redact_secrets
 from clipforge.uploader.custom_api import upload_to_custom_platform
 from clipforge.uploader.facebook import upload_to_facebook_reels
 from clipforge.uploader.instagram import upload_to_instagram_reels
@@ -58,14 +59,24 @@ def upload_to_platforms(
 
     for platform in targets:
         if platform == "youtube":
-            res = upload_to_youtube_shorts(
-                video_path=video_path,
-                metadata=metadata,
-                uploader_cfg=uploader_cfg,
-                service=youtube_service,
-                dry_run=dry_run,
-                allow_interactive_oauth=allow_interactive_oauth,
-            )
+            try:
+                res = upload_to_youtube_shorts(
+                    video_path=video_path,
+                    metadata=metadata,
+                    uploader_cfg=uploader_cfg,
+                    service=youtube_service,
+                    dry_run=dry_run,
+                    allow_interactive_oauth=allow_interactive_oauth,
+                )
+            except (FileNotFoundError, RuntimeError, ValueError) as exc:
+                res = PlatformUploadResult(
+                    platform="youtube",
+                    clip_id=metadata.clip_id,
+                    success=False,
+                    dry_run=dry_run,
+                    status="missing_credentials",
+                    error=redact_secrets(str(exc)),
+                )
         elif platform == "instagram":
             res = upload_to_instagram_reels(
                 video_path=video_path,

@@ -236,16 +236,34 @@ def fetch_channel_rss(
     channel_id: str,
     timeout_seconds: int = 15,
     max_entries: int = 15,
+    max_attempts: int = 2,
+    retry_backoff_seconds: float = 0.75,
 ) -> list[RssEntry]:
-    """Fetch and parse the YouTube Atom RSS feed for a channel ID."""
+    """Fetch and parse the YouTube Atom RSS feed for a channel ID with transient retry."""
     feed_url = build_rss_url(channel_id)
-    response = requests.get(
-        feed_url,
-        headers={"User-Agent": USER_AGENT},
-        timeout=timeout_seconds,
-    )
-    response.raise_for_status()
-    return parse_rss_xml(response.text, max_entries=max_entries)
+    attempts = max(1, int(max_attempts))
+    last_exc: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            response = requests.get(
+                feed_url,
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout_seconds,
+            )
+            response.raise_for_status()
+            return parse_rss_xml(response.text, max_entries=max_entries)
+        except requests.HTTPError as exc:
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            last_exc = exc
+            if isinstance(status, int) and 400 <= status < 500 and status not in {408, 429}:
+                raise
+        except requests.RequestException as exc:
+            last_exc = exc
+        if attempt + 1 < attempts and retry_backoff_seconds > 0:
+            time.sleep(retry_backoff_seconds * (attempt + 1))
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def _extract_ytdlp_metadata(

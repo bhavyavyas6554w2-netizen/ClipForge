@@ -230,6 +230,9 @@ class SubtitlesConfig:
     primary_color: str = "#FFFFFF"
     highlight_color: str = "#FFE600"
     whisper_model: str = "base"
+    whisper_device: str = "cpu"
+    whisper_compute_type: str = "int8"
+    whisper_cpu_threads: int = 2
 
 
 @dataclass(frozen=True)
@@ -752,6 +755,13 @@ def load_config(
         primary_color=str(subtitles_raw.get("primary_color", "#FFFFFF")),
         highlight_color=str(subtitles_raw.get("highlight_color", "#FFE600")),
         whisper_model=str(subtitles_raw.get("whisper_model", moments.whisper_model)),
+        whisper_device=str(subtitles_raw.get("whisper_device", moments.whisper_device)),
+        whisper_compute_type=str(
+            subtitles_raw.get("whisper_compute_type", moments.whisper_compute_type)
+        ),
+        whisper_cpu_threads=max(
+            1, int(subtitles_raw.get("whisper_cpu_threads", moments.whisper_cpu_threads))
+        ),
     )
 
     brand_name = str(data.get("brand_name", "ClipForge"))

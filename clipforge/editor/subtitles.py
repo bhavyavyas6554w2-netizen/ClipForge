@@ -10,7 +10,6 @@ from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
-from faster_whisper import WhisperModel
 from PIL import Image, ImageDraw
 
 from clipforge.config import MomentsConfig, SubtitlesConfig
@@ -209,20 +208,14 @@ def extract_word_timestamps_for_clip(
         moments_cfg = MomentsConfig(
             clips_dir=Path(tmp_dir),
             whisper_model=subtitles_cfg.whisper_model,
-            whisper_device="cpu",
-            whisper_compute_type="int8",
-            whisper_cpu_threads=2,
-        )
-        model = whisper_model or WhisperModel(
-            subtitles_cfg.whisper_model,
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=2,
+            whisper_device=subtitles_cfg.whisper_device,
+            whisper_compute_type=subtitles_cfg.whisper_compute_type,
+            whisper_cpu_threads=subtitles_cfg.whisper_cpu_threads,
         )
         segments, _ = transcribe_audio_with_words(
             wav_path=wav_path,
             moments_cfg=moments_cfg,
-            whisper_model=model,
+            whisper_model=whisper_model,
         )
 
     all_words: list[Any] = []

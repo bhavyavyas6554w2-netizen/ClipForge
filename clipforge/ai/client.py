@@ -6,7 +6,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Mapping, Sequence
 
 import requests
@@ -17,12 +17,15 @@ from clipforge.ai.providers import (
     DEFAULT_MAX_TOKENS,
     DEFAULT_TEMPERATURE,
     DEFAULT_TIMEOUT_SECONDS,
+    GEMINI_FALLBACK_MODELS,
     ResolvedProviderTarget,
 )
 from clipforge.security import redact_secrets, validate_http_url
 
 logger = logging.getLogger(__name__)
 
+_DEFAULT_HTTP_POST = requests.post
+_DEFAULT_HTTP_GET = requests.get
 RETRYABLE_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
 _FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
 
@@ -156,6 +159,62 @@ def _build_gemini_url(base_url: str, model: str) -> str:
     return f"{cleaned}/models/{model_path}:generateContent"
 
 
+def _build_gemini_models_url(base_url: str) -> str:
+    cleaned = base_url.strip().rstrip("/")
+    if "/models/" in cleaned:
+        cleaned = cleaned.split("/models/", 1)[0]
+    if cleaned.endswith("/models"):
+        return cleaned
+    return f"{cleaned}/models"
+
+
+def _discover_gemini_models(
+    base_url: str,
+    api_key: str,
+    *,
+    timeout: int,
+    get_fn: Callable[..., Any],
+) -> list[str]:
+    """Query Gemini GET /v1beta/models to discover active generateContent Flash models."""
+    try:
+        url = validate_http_url(_build_gemini_models_url(base_url))
+        resp = get_fn(
+            url,
+            headers={"x-goog-api-key": api_key},
+            timeout=min(20, max(5, timeout)),
+        )
+        if getattr(resp, "status_code", 200) >= 400:
+            return []
+        payload = resp.json()
+    except Exception:
+        return []
+
+    raw_models = payload.get("models") if isinstance(payload, dict) else None
+    if not isinstance(raw_models, list):
+        return []
+
+    flash_candidates: list[str] = []
+    other_candidates: list[str] = []
+    for item in raw_models:
+        if not isinstance(item, dict):
+            continue
+        methods = item.get("supportedGenerationMethods") or []
+        if "generateContent" not in methods:
+            continue
+        name = str(item.get("name") or "").strip()
+        if name.startswith("models/"):
+            name = name[len("models/") :]
+        if not name or "embedding" in name.lower() or "aqa" in name.lower():
+            continue
+        if "flash" in name.lower():
+            flash_candidates.append(name)
+        elif "gemini" in name.lower():
+            other_candidates.append(name)
+    # Prefer newer Flash models first (lexicographic descending favors 3.8 > 3.5 > 2.5)
+    flash_candidates.sort(reverse=True)
+    return flash_candidates + other_candidates
+
+
 def _build_provider_request(
     target: ResolvedProviderTarget,
     *,
@@ -277,6 +336,7 @@ class UniversalLLMClient:
         max_retries: int = 2,
         retry_backoff_seconds: float = 1.0,
         http_post: Callable[..., Any] | None = None,
+        http_get: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
     ) -> None:
         self.config = config or AIConfig()
@@ -284,6 +344,7 @@ class UniversalLLMClient:
         self.max_retries = max(0, int(max_retries))
         self.retry_backoff_seconds = max(0.0, float(retry_backoff_seconds))
         self._http_post = http_post
+        self._http_get = http_get
         self._sleep = sleep_fn or time.sleep
 
     def resolve_targets(self) -> list[ResolvedProviderTarget]:
@@ -303,6 +364,7 @@ class UniversalLLMClient:
         timeout_seconds: int | None = None,
         json_mode: bool = False,
         http_post: Callable[..., Any] | None = None,
+        http_get: Callable[..., Any] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request across the resolved primary + fallback chain."""
         targets = self.resolve_targets()
@@ -335,47 +397,139 @@ class UniversalLLMClient:
             ),
         )
         post_fn = http_post or self._http_post or requests.post
+        explicit_get_fn = http_get or self._http_get
+        can_auto_discover = explicit_get_fn is not None or (
+            post_fn is _DEFAULT_HTTP_POST and requests.post is _DEFAULT_HTTP_POST
+        )
+        get_fn = explicit_get_fn or _DEFAULT_HTTP_GET
         secrets = self.config.all_known_secrets(environ=self._environ)
 
         errors: list[str] = []
         total_attempts = 0
 
         for target in targets:
-            try:
-                url, headers, payload = _build_provider_request(
-                    target,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    temperature=eff_temp,
-                    max_tokens=eff_max_tokens,
-                    json_mode=json_mode,
-                )
-            except Exception as exc:
-                safe_msg = redact_secrets(str(exc), secrets)
-                errors.append(f"{target.provider}: invalid request config ({safe_msg})")
-                continue
+            model_queue: list[str] = [target.model]
+            tried_models: set[str] = set()
+            queued_static_fallbacks = False
+            discovered_models = False
 
-            for attempt in range(self.max_retries + 1):
-                total_attempts += 1
+            def _enqueue_gemini_fallbacks() -> None:
+                nonlocal queued_static_fallbacks, discovered_models
+                if not queued_static_fallbacks:
+                    queued_static_fallbacks = True
+                    for fb in GEMINI_FALLBACK_MODELS:
+                        if fb not in model_queue:
+                            model_queue.append(fb)
+                if not any(m not in tried_models for m in model_queue) and not discovered_models:
+                    discovered_models = True
+                    if can_auto_discover:
+                        for disc in _discover_gemini_models(
+                            target.base_url,
+                            target.api_key,
+                            timeout=eff_timeout,
+                            get_fn=get_fn,
+                        ):
+                            if disc not in model_queue:
+                                model_queue.append(disc)
+
+            while model_queue:
+                model_name = model_queue.pop(0)
+                norm_model = model_name.strip().removeprefix("models/")
+                if norm_model in tried_models:
+                    continue
+                tried_models.add(norm_model)
+                cur_target = replace(target, model=model_name)
+
                 try:
-                    resp = post_fn(
-                        url,
-                        headers=headers,
-                        json=payload,
-                        timeout=eff_timeout,
+                    url, headers, payload = _build_provider_request(
+                        cur_target,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=eff_temp,
+                        max_tokens=eff_max_tokens,
+                        json_mode=json_mode,
                     )
-                    status_code = getattr(resp, "status_code", None)
-                    if isinstance(status_code, int) and status_code in RETRYABLE_STATUS_CODES:
-                        err_snippet = redact_secrets(
-                            str(getattr(resp, "text", "") or "")[:300], secrets
+                except Exception as exc:
+                    safe_msg = redact_secrets(str(exc), secrets)
+                    errors.append(f"{cur_target.provider}: invalid request config ({safe_msg})")
+                    continue
+
+                for attempt in range(self.max_retries + 1):
+                    total_attempts += 1
+                    try:
+                        resp = post_fn(
+                            url,
+                            headers=headers,
+                            json=payload,
+                            timeout=eff_timeout,
                         )
-                        msg = f"{target.provider} HTTP {status_code}: {err_snippet}".strip()
-                        if attempt < self.max_retries:
+                        status_code = getattr(resp, "status_code", None)
+                        if cur_target.protocol == "gemini" and status_code == 404:
+                            err_snippet = redact_secrets(
+                                str(getattr(resp, "text", "") or "")[:300], secrets
+                            )
+                            errors.append(
+                                f"{cur_target.provider} ({cur_target.model}): HTTP 404 {err_snippet}".strip()
+                            )
+                            _enqueue_gemini_fallbacks()
+                            if model_queue:
+                                logger.warning(
+                                    "Gemini model '%s' returned HTTP 404; trying fallback model '%s'.",
+                                    cur_target.model,
+                                    model_queue[0],
+                                )
+                            break
+                        if isinstance(status_code, int) and status_code in RETRYABLE_STATUS_CODES:
+                            err_snippet = redact_secrets(
+                                str(getattr(resp, "text", "") or "")[:300], secrets
+                            )
+                            msg = f"{cur_target.provider} HTTP {status_code}: {err_snippet}".strip()
+                            if attempt < self.max_retries:
+                                delay = self.retry_backoff_seconds * (2**attempt)
+                                logger.warning(
+                                    "AI provider %s returned HTTP %d (attempt %d/%d); retrying in %.1fs.",
+                                    cur_target.provider,
+                                    status_code,
+                                    attempt + 1,
+                                    self.max_retries + 1,
+                                    delay,
+                                )
+                                if delay > 0:
+                                    self._sleep(delay)
+                                continue
+                            errors.append(msg)
+                            break
+
+                        resp.raise_for_status()
+                        body = resp.json()
+                        text = _parse_provider_response(cur_target, body)
+                        return LLMResponse(
+                            text=text,
+                            provider=cur_target.provider,
+                            model=cur_target.model,
+                            status_code=status_code if isinstance(status_code, int) else 200,
+                            attempts=total_attempts,
+                        )
+                    except requests.HTTPError as exc:
+                        resp_obj = getattr(exc, "response", None)
+                        err_status = getattr(resp_obj, "status_code", None)
+                        safe_err = redact_secrets(str(exc), secrets)
+                        if cur_target.protocol == "gemini" and err_status == 404:
+                            errors.append(f"{cur_target.provider} ({cur_target.model}): {safe_err}")
+                            _enqueue_gemini_fallbacks()
+                            if model_queue:
+                                logger.warning(
+                                    "Gemini model '%s' returned HTTP 404; trying fallback model '%s'.",
+                                    cur_target.model,
+                                    model_queue[0],
+                                )
+                            break
+                        if isinstance(err_status, int) and err_status in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
                             delay = self.retry_backoff_seconds * (2**attempt)
                             logger.warning(
-                                "AI provider %s returned HTTP %d (attempt %d/%d); retrying in %.1fs.",
-                                target.provider,
-                                status_code,
+                                "AI provider %s hit retryable HTTP %d (attempt %d/%d); retrying in %.1fs.",
+                                cur_target.provider,
+                                err_status,
                                 attempt + 1,
                                 self.max_retries + 1,
                                 delay,
@@ -383,59 +537,29 @@ class UniversalLLMClient:
                             if delay > 0:
                                 self._sleep(delay)
                             continue
-                        errors.append(msg)
+                        errors.append(f"{cur_target.provider}: {safe_err}")
                         break
-
-                    resp.raise_for_status()
-                    body = resp.json()
-                    text = _parse_provider_response(target, body)
-                    return LLMResponse(
-                        text=text,
-                        provider=target.provider,
-                        model=target.model,
-                        status_code=status_code if isinstance(status_code, int) else 200,
-                        attempts=total_attempts,
-                    )
-                except requests.HTTPError as exc:
-                    resp_obj = getattr(exc, "response", None)
-                    err_status = getattr(resp_obj, "status_code", None)
-                    safe_err = redact_secrets(str(exc), secrets)
-                    if isinstance(err_status, int) and err_status in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
-                        delay = self.retry_backoff_seconds * (2**attempt)
-                        logger.warning(
-                            "AI provider %s hit retryable HTTP %d (attempt %d/%d); retrying in %.1fs.",
-                            target.provider,
-                            err_status,
-                            attempt + 1,
-                            self.max_retries + 1,
-                            delay,
-                        )
-                        if delay > 0:
-                            self._sleep(delay)
-                        continue
-                    errors.append(f"{target.provider}: {safe_err}")
-                    break
-                except requests.RequestException as exc:
-                    safe_err = redact_secrets(str(exc), secrets)
-                    if attempt < self.max_retries:
-                        delay = self.retry_backoff_seconds * (2**attempt)
-                        logger.warning(
-                            "AI provider %s network error (%s) (attempt %d/%d); retrying in %.1fs.",
-                            target.provider,
-                            safe_err,
-                            attempt + 1,
-                            self.max_retries + 1,
-                            delay,
-                        )
-                        if delay > 0:
-                            self._sleep(delay)
-                        continue
-                    errors.append(f"{target.provider}: {safe_err}")
-                    break
-                except Exception as exc:
-                    safe_err = redact_secrets(str(exc), secrets)
-                    errors.append(f"{target.provider}: {safe_err}")
-                    break
+                    except requests.RequestException as exc:
+                        safe_err = redact_secrets(str(exc), secrets)
+                        if attempt < self.max_retries:
+                            delay = self.retry_backoff_seconds * (2**attempt)
+                            logger.warning(
+                                "AI provider %s network error (%s) (attempt %d/%d); retrying in %.1fs.",
+                                cur_target.provider,
+                                safe_err,
+                                attempt + 1,
+                                self.max_retries + 1,
+                                delay,
+                            )
+                            if delay > 0:
+                                self._sleep(delay)
+                            continue
+                        errors.append(f"{cur_target.provider}: {safe_err}")
+                        break
+                    except Exception as exc:
+                        safe_err = redact_secrets(str(exc), secrets)
+                        errors.append(f"{cur_target.provider}: {safe_err}")
+                        break
 
         summary = " | ".join(errors) if errors else "Unknown AI provider failure"
         raise LLMError(redact_secrets(summary, secrets))
@@ -451,6 +575,7 @@ class UniversalLLMClient:
         array_wrapper_key: str | None = None,
         required_keys: Sequence[str] = (),
         http_post: Callable[..., Any] | None = None,
+        http_get: Callable[..., Any] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return an LLMResponse with validated parsed_json."""
         resp = self.chat_text(
@@ -461,6 +586,7 @@ class UniversalLLMClient:
             timeout_seconds=timeout_seconds,
             json_mode=True,
             http_post=http_post,
+            http_get=http_get,
         )
         secrets = self.config.all_known_secrets(environ=self._environ)
         try:

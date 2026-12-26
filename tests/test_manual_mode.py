@@ -545,3 +545,127 @@ def test_manual_clip_workflow_yaml_and_security() -> None:
     assert "actions/upload-artifact@v4" in raw
     assert "retention-days: 3" in raw
     assert "if: always()" in raw
+
+
+def test_manual_cli_music_whisper_privacy_flags_and_lazy_cli_startup(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """BUG-08 & BUG-04 regressions: --music/--no-no-music/--whisper-model/--privacy-status & lightweight CLI import."""
+    cfg_path = _write_test_config(tmp_path, music_enabled=True)
+    raw_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    raw_cfg["moments"]["whisper_language"] = "en"
+    cfg_path.write_text(json.dumps(raw_cfg), encoding="utf-8")
+
+    # Override supports uploader.youtube_privacy_status
+    loaded = load_config(config_path=cfg_path)
+    merged = merge_manual_style_overrides(
+        loaded,
+        json.dumps({"uploader": {"youtube_privacy_status": "private"}}),
+    )
+    assert merged.uploader is not None
+    assert merged.uploader.youtube_privacy_status == "private"
+
+    vod = tmp_path / "downloads" / "sample.mp4"
+    vod.parent.mkdir(parents=True, exist_ok=True)
+    vod.write_bytes(b"vod")
+    chunk = tmp_path / "chunks" / "manual" / "sample_part000.mp4"
+    chunk.parent.mkdir(parents=True, exist_ok=True)
+    chunk.write_bytes(b"chunk")
+    raw_clip = tmp_path / "raw_1.mp4"
+    raw_meta = tmp_path / "raw_1.json"
+    raw_clip.write_bytes(b"raw")
+    raw_meta.write_text("{}", encoding="utf-8")
+    edited_out = tmp_path / "manual_out" / "m1_edited.mp4"
+    edited_meta = tmp_path / "manual_out" / "m1_edited.json"
+    edited_out.parent.mkdir(parents=True, exist_ok=True)
+    edited_out.write_bytes(b"edited")
+    edited_meta.write_text("{}", encoding="utf-8")
+
+    seen: dict[str, object] = {}
+
+    def _fake_extract(chunk_path: Path, moments_cfg: object, **_kwargs: object) -> list[ExtractedClip]:
+        seen["whisper_model"] = getattr(moments_cfg, "whisper_model", None)
+        return [_make_extracted_clip(tmp_path, "m1", 0.9)]
+
+    def _fake_edit(*, editor_cfg: object, clip_path: Path, **_kwargs: object) -> EditedClipResult:
+        seen["music_enabled"] = getattr(getattr(editor_cfg, "music", None), "enabled", None)
+        return EditedClipResult(
+            clip_id="m1",
+            source_clip_path=clip_path,
+            output_path=edited_out,
+            metadata_path=edited_meta,
+            channel_name="Manual",
+            hook_title="Test",
+            width=1080,
+            height=1920,
+            duration_seconds=25.0,
+            facecam_detected=False,
+            facecam_layout="none",
+            subtitle_font="Montserrat Captions",
+            subtitle_animation="karaoke_color_fill",
+            subtitle_filter="thick_outer_stroke",
+            word_count=5,
+            end_card_applied=False,
+        )
+
+    def _fake_yt_upload(*, uploader_cfg: object, **_kwargs: object) -> PlatformUploadResult:
+        seen["privacy_status"] = getattr(uploader_cfg, "youtube_privacy_status", None)
+        return PlatformUploadResult(
+            platform="youtube",
+            clip_id="m1",
+            success=True,
+            dry_run=False,
+            remote_id="yt1",
+            remote_url="https://youtube.com/shorts/yt1",
+            status="uploaded",
+        )
+
+    with (
+        patch("clipforge.manual.download_video", return_value=vod),
+        patch(
+            "clipforge.manual.split_into_chunks",
+            return_value=ChunkResult(source_path=vod, duration_seconds=25.0, chunks=[chunk], was_split=False),
+        ),
+        patch("clipforge.manual.get_video_duration", return_value=25.0),
+        patch("clipforge.manual.extract_best_moments", side_effect=_fake_extract),
+        patch("clipforge.manual.edit_clip", side_effect=_fake_edit),
+        patch("clipforge.manual.upload_to_youtube_shorts", side_effect=_fake_yt_upload),
+    ):
+        rc = cli_main(
+            [
+                "--config",
+                str(cfg_path),
+                "manual",
+                "--url",
+                "https://youtu.be/dQw4w9WgXcQ",
+                "--no-no-music",
+                "--whisper-model",
+                "tiny",
+                "--privacy-status",
+                "private",
+                "--auto-upload",
+                "--output-dir",
+                str(tmp_path / "manual_out"),
+            ]
+        )
+
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["no_music"] is False
+    assert seen["music_enabled"] is True
+    assert seen["whisper_model"] == "tiny"
+    assert seen["privacy_status"] == "private"
+
+    # BUG-04: importing clipforge.cli in a clean Python process does NOT eagerly import cv2 or mediapipe
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, clipforge.cli; assert 'cv2' not in sys.modules and 'mediapipe' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

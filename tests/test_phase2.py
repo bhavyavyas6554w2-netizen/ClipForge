@@ -839,3 +839,57 @@ def test_selector_skips_duplicates_across_history_and_stage_folders(tmp_path: Pa
             clip_history_file=tmp_path / "drive_history.json",
         )
     assert [r.clip.clip_id for r in drive_res.selected] == ["d_fresh"]
+
+
+def test_extract_best_moments_short_circuits_covered_chunk_before_audio_work(tmp_path: Path) -> None:
+    """BUG-14 regression: already-covered duplicate chunks return [] before WAV extraction / Whisper."""
+    chunk_mp4 = tmp_path / "covered_chunk.mp4"
+    chunk_mp4.write_bytes(b"fake-video")
+    history_file = tmp_path / "clip_history.json"
+    history_file.write_text(
+        json.dumps(
+            {
+                "clips": [
+                    {
+                        "video_id": "vid_dup_fast",
+                        "start_sec": 0.0,
+                        "end_sec": 40.0,
+                        "clip_name": "dup_1",
+                        "created_at": "2026-03-28T00:00:00+00:00",
+                    },
+                    {
+                        "video_id": "vid_dup_fast",
+                        "start_sec": 45.0,
+                        "end_sec": 88.0,
+                        "clip_name": "dup_2",
+                        "created_at": "2026-03-28T00:00:00+00:00",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    moments_cfg = MomentsConfig(
+        clips_dir=tmp_path / "aclips",
+        min_clip_seconds=20.0,
+        max_clip_seconds=60.0,
+        deduplicate_clips=True,
+        dedup_overlap_ratio=0.5,
+        clip_history_file=history_file,
+    )
+
+    with (
+        patch("clipforge.scanner.moment_extractor.get_video_duration", return_value=90.0),
+        patch("clipforge.scanner.moment_extractor.extract_audio_wav") as mock_wav,
+        patch("clipforge.scanner.moment_extractor.transcribe_audio_with_words") as mock_transcribe,
+    ):
+        clips = extract_best_moments(
+            chunk_path=chunk_mp4,
+            moments_cfg=moments_cfg,
+            video_id="vid_dup_fast",
+            chunk_offset_seconds=0.0,
+        )
+
+    assert clips == []
+    mock_wav.assert_not_called()
+    mock_transcribe.assert_not_called()

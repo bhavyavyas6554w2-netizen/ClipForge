@@ -13,6 +13,13 @@ DEFAULT_TEMPERATURE = 0.2
 DEFAULT_MAX_TOKENS = 2048
 DEFAULT_TIMEOUT_SECONDS = 90
 DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
+GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+)
 
 
 @dataclass(frozen=True)
@@ -35,7 +42,7 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
         protocol="gemini",
         env_var="GEMINI_API_KEY",
         default_base_url="https://generativelanguage.googleapis.com/v1beta",
-        default_model="gemini-2.5-flash",
+        default_model="gemini-3.8-flash",
         notes="Official Gemini generateContent REST API via x-goog-api-key header.",
     ),
     "openai": ProviderSpec(

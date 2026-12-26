@@ -95,6 +95,7 @@ export interface MusicConfig {
   fade_in_seconds: number;
   fade_out_seconds: number;
   loop_if_shorter: boolean;
+  history_file: string;
   tracks: MusicTrackConfig[];
 }
 
@@ -134,6 +135,7 @@ export interface CampaignsConfig {
   discovery_api_key_env_var: string;
   filters: CampaignDiscoveryFilters;
   min_compliance_score: number;
+  submissions_file: string;
   active_campaigns: CampaignBrief[];
 }
 
@@ -256,6 +258,7 @@ export interface DriveConfig {
   aclips_folder_name: string;
   cclips_folder_name: string;
   pclips_folder_name: string;
+  music_folder_name: string;
   top_k: number;
 }
 

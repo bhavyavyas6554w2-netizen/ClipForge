@@ -20,7 +20,6 @@ from clipforge.campaigns import (
     resolve_campaign_for_clip,
 )
 from clipforge.config import AppConfig, ChannelConfig, ScheduleConfig
-from clipforge.editor import edit_clip, probe_video_info
 from clipforge.security import (
     ensure_within_dir,
     redact_secrets,
@@ -48,6 +47,26 @@ from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
 from clipforge.uploader import PlatformUploadResult, build_upload_metadata, upload_to_platforms
 
 logger = logging.getLogger(__name__)
+
+# Resolved lazily when needed so scheduler upload/backlog commands do not load OpenCV/MediaPipe.
+edit_clip: Any = None
+probe_video_info: Any = None
+
+
+def _get_edit_clip() -> Any:
+    if edit_clip is not None:
+        return edit_clip
+    from clipforge.editor.pipeline import edit_clip as real_edit_clip
+
+    return real_edit_clip
+
+
+def _get_probe_video_info() -> Any:
+    if probe_video_info is not None:
+        return probe_video_info
+    from clipforge.editor.pipeline import probe_video_info as real_probe_video_info
+
+    return real_probe_video_info
 
 
 @dataclass(frozen=True)
@@ -581,7 +600,7 @@ def _resolve_clip_duration_seconds(clip: QueuedClip, local_video_path: Path | No
             pass
     if local_video_path is not None and local_video_path.is_file():
         try:
-            _, _, dur, _ = probe_video_info(local_video_path)
+            _, _, dur, _ = _get_probe_video_info()(local_video_path)
             return dur if dur > 0 else None
         except Exception:
             return None
@@ -898,7 +917,7 @@ def run_next_upload_slot(
 
     uploads_after = total_today + (1 if (any_success and not dry_run) else 0)
     overflow_moved = 0
-    if plan.overflow_to_pclips and (uploads_after >= cfg.schedule.daily_upload_cap or len(plan.scheduled) == 1):
+    if plan.overflow_to_pclips and any_success and uploads_after >= cfg.schedule.daily_upload_cap:
         overflow_moved = move_overflow_clips_to_pclips(
             overflow_clips=plan.overflow_to_pclips,
             drive_client=drive_client if source == "drive" else None,
@@ -1287,15 +1306,15 @@ def run_edit_window(
                 client.download_file(clip_rec.drive_file_id, raw_mp4)
                 raw_meta: Path | None = None
                 sidecar_data: dict[str, Any] = {}
-                if clip_rec.metadata_file_id:
+                if clip_rec.drive_metadata_file_id:
                     raw_meta = ensure_within_dir(tmp_dir / f"{raw_mp4.stem}.json", tmp_dir)
-                    client.download_file(clip_rec.metadata_file_id, raw_meta)
+                    client.download_file(clip_rec.drive_metadata_file_id, raw_meta)
                     try:
                         sidecar_data = json.loads(raw_meta.read_text(encoding="utf-8"))
                     except Exception:
                         sidecar_data = {}
                 camp = resolve_campaign_for_clip(cfg.campaigns, sidecar_data)
-                edited = edit_clip(
+                edited = _get_edit_clip()(
                     clip_path=raw_mp4,
                     editor_cfg=cfg.editor,
                     metadata_path=raw_meta,
@@ -1323,7 +1342,7 @@ def run_edit_window(
                 except Exception:
                     sidecar_data = {}
             camp = resolve_campaign_for_clip(cfg.campaigns, sidecar_data)
-            edited = edit_clip(
+            edited = _get_edit_clip()(
                 clip_path=local_mp4,
                 editor_cfg=cfg.editor,
                 metadata_path=local_meta if local_meta.is_file() else None,

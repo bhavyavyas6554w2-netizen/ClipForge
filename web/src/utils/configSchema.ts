@@ -755,6 +755,10 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       aclips_folder_name: asStr(driveRaw.aclips_folder_name, defaults.drive.aclips_folder_name),
       cclips_folder_name: asStr(driveRaw.cclips_folder_name, defaults.drive.cclips_folder_name),
       pclips_folder_name: asStr(driveRaw.pclips_folder_name, defaults.drive.pclips_folder_name),
+      music_folder_name: asStr(
+        driveRaw.music_folder_name,
+        asStr(musicRaw.drive_music_folder_name, defaults.drive.music_folder_name),
+      ),
       top_k: Math.max(1, asInt(driveRaw.top_k, defaults.drive.top_k)),
     },
     editor: {
@@ -933,6 +937,7 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
           asFloat(musicRaw.fade_out_seconds, defaults.editor.music.fade_out_seconds),
         ),
         loop_if_shorter: asBool(musicRaw.loop_if_shorter, defaults.editor.music.loop_if_shorter),
+        history_file: asStr(musicRaw.history_file, defaults.editor.music.history_file),
         tracks: normalizedMusicTracks,
       },
     },
@@ -1073,6 +1078,10 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       min_compliance_score: Math.min(
         100,
         Math.max(0, asInt(campaignsRaw.min_compliance_score, defaults.campaigns.min_compliance_score)),
+      ),
+      submissions_file: asStr(
+        campaignsRaw.submissions_file,
+        defaults.campaigns.submissions_file,
       ),
       active_campaigns: activeCampaigns,
     },
@@ -1224,6 +1233,7 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       aclips_folder_name: cfg.drive.aclips_folder_name.trim() || 'Aclips',
       cclips_folder_name: cfg.drive.cclips_folder_name.trim() || 'Cclips',
       pclips_folder_name: cfg.drive.pclips_folder_name.trim() || 'Pclips',
+      music_folder_name: cfg.drive.music_folder_name.trim() || 'Music',
       top_k: Math.max(1, Math.round(cfg.drive.top_k)),
     },
     editor: {
@@ -1286,6 +1296,7 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         fade_in_seconds: Number(Math.max(0.0, cfg.editor.music.fade_in_seconds).toFixed(1)),
         fade_out_seconds: Number(Math.max(0.0, cfg.editor.music.fade_out_seconds).toFixed(1)),
         loop_if_shorter: Boolean(cfg.editor.music.loop_if_shorter),
+        history_file: cfg.editor.music.history_file.trim() || 'temp/music_history.json',
         tracks: (cfg.editor.music.tracks ?? []).map((t, idx) => ({
           id: t.id.trim() || `track_${String(idx + 1).padStart(2, '0')}`,
           title: t.title.trim() || `Track ${idx + 1}`,
@@ -1363,6 +1374,8 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         100,
         Math.max(0, Math.round(cfg.campaigns.min_compliance_score)),
       ),
+      submissions_file:
+        cfg.campaigns.submissions_file.trim() || 'temp/campaign_submissions.json',
       active_campaigns: (cfg.campaigns.active_campaigns ?? []).map((c, idx) => {
         const minSec = Math.max(1, Number(c.min_seconds || 15));
         const maxSec = Math.max(minSec, Number(c.max_seconds || 60));

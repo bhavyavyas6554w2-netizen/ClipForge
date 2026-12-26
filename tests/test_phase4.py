@@ -685,3 +685,278 @@ def test_custom_platform_uploader_multipart_json_dry_run_and_secret_hygiene(
     cli_out = json.loads(capsys.readouterr().out)
     assert [item["platform"] for item in cli_out] == ["snap_api"]
     assert cli_out[0]["dry_run"] is True
+
+
+def test_run_edit_window_drive_sidecar_uses_drive_metadata_file_id(tmp_path: Path) -> None:
+    """BUG-01 regression: run_edit_window(upload_drive=True) reads clip_rec.drive_metadata_file_id."""
+    from clipforge.config import DriveConfig
+    from clipforge.editor.pipeline import EditedClipResult
+    from clipforge.scanner.selector import ClipCandidateRecord, RankedClip, SelectionResult
+    from clipforge.scanner.youtube_scanner import ScannedVideo
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [{"name": "IShowSpeed", "channel_id": "UC1", "enabled": True}],
+                "download": {
+                    "output_dir": str(tmp_path / "downloads"),
+                    "chunks_dir": str(tmp_path / "chunks"),
+                },
+                "moments": {"clips_dir": str(tmp_path / "aclips")},
+                "editor": {"output_dir": str(tmp_path / "cclips")},
+                "schedule": {
+                    "edit_start_time": "05:00",
+                    "state_file": str(tmp_path / "state.json"),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path=cfg_path)
+
+    service = _FakeDriveService()
+    client = GoogleDriveClient(
+        service=service,
+        config=DriveConfig(credentials_file=tmp_path / "c.json", token_file=tmp_path / "t.json"),
+    )
+    client.ensure_stage_folders()
+
+    raw_mp4 = tmp_path / "src_clip.mp4"
+    raw_meta = tmp_path / "src_clip.json"
+    raw_mp4.write_bytes(b"fake-video-bytes")
+    raw_meta.write_text(
+        json.dumps(
+            {
+                "clip_id": "clip_drive_01",
+                "channel_name": "IShowSpeed",
+                "video_id": "vid_01",
+                "hook_title": "Crazy Drive Clip",
+            }
+        ),
+        encoding="utf-8",
+    )
+    mp4_df = client.upload_file(raw_mp4, folder="Aclips", remote_name="clip_drive_01.mp4", mimetype="video/mp4")
+    meta_df = client.upload_file(raw_meta, folder="Aclips", remote_name="clip_drive_01.json", mimetype="application/json")
+
+    vid_file = tmp_path / "vod.mp4"
+    vid_file.write_bytes(b"vod")
+    fake_video = ScannedVideo(
+        channel_name="IShowSpeed",
+        channel_id="UC1",
+        video_id="vid_01",
+        title="Stream",
+        url="https://www.youtube.com/watch?v=vid_01",
+        live_status="was_live",
+        was_live=True,
+        duration_seconds=120.0,
+        published_at=datetime(2026, 3, 28, 1, 0, tzinfo=timezone.utc),
+        effective_at=datetime(2026, 3, 28, 1, 0, tzinfo=timezone.utc),
+        language="en",
+    )
+    clip_rec = ClipCandidateRecord(
+        clip_id="clip_drive_01",
+        filename="clip_drive_01.mp4",
+        channel_name="IShowSpeed",
+        channel_id="UC1",
+        video_id="vid_01",
+        composite_score=0.92,
+        duration_seconds=30.0,
+        drive_file_id=mp4_df.id,
+        drive_metadata_file_id=meta_df.id,
+    )
+    sel_res = SelectionResult(
+        selected=[RankedClip(rank=1, clip=clip_rec)],
+        remaining=[],
+        total_candidates=1,
+        channels_in_pool=["IShowSpeed"],
+        channels_selected=["IShowSpeed"],
+        generated_at="2026-03-28T06:00:00+00:00",
+    )
+    edited_out = tmp_path / "cclips" / "clip_drive_01_edited.mp4"
+    edited_meta = tmp_path / "cclips" / "clip_drive_01_edited.json"
+    edited_out.parent.mkdir(parents=True, exist_ok=True)
+    edited_out.write_bytes(b"edited")
+    edited_meta.write_text("{}", encoding="utf-8")
+
+    seen_edit_meta: dict[str, object] = {}
+
+    def _fake_drive_edit(*, metadata_path: Path | None = None, **_kwargs: object) -> EditedClipResult:
+        seen_edit_meta["path"] = metadata_path
+        seen_edit_meta["existed_during_call"] = bool(metadata_path and metadata_path.is_file())
+        seen_edit_meta["content"] = (
+            json.loads(metadata_path.read_text(encoding="utf-8"))
+            if metadata_path and metadata_path.is_file()
+            else None
+        )
+        return EditedClipResult(
+            clip_id="clip_drive_01",
+            source_clip_path=raw_mp4,
+            output_path=edited_out,
+            metadata_path=edited_meta,
+            channel_name="IShowSpeed",
+            hook_title="Crazy Drive Clip",
+            width=1080,
+            height=1920,
+            duration_seconds=30.0,
+            facecam_detected=False,
+            facecam_layout="none",
+            subtitle_font="Montserrat Captions",
+            subtitle_animation="karaoke_color_fill",
+            subtitle_filter="thick_outer_stroke",
+            word_count=10,
+            end_card_applied=False,
+            drive_video_file_id="cclip_vid_id",
+        )
+
+    with (
+        patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader),
+        patch("clipforge.scheduler.manager.scan_channels_sequentially", return_value=[fake_video]),
+        patch("clipforge.scheduler.manager.download_video", return_value=vid_file),
+        patch("clipforge.scheduler.manager.split_into_chunks", return_value=type("C", (), {"chunks": [vid_file]})()),
+        patch("clipforge.scheduler.manager.get_video_duration", return_value=120.0),
+        patch("clipforge.scheduler.manager.extract_best_moments", return_value=[]),
+        patch("clipforge.scheduler.manager.select_top_clips_from_drive", return_value=sel_res),
+        patch("clipforge.scheduler.manager.edit_clip", side_effect=_fake_drive_edit),
+    ):
+        report = run_edit_window(
+            cfg=cfg,
+            force_window=True,
+            upload_drive=True,
+            dry_run=False,
+            drive_client=client,
+            now=datetime(2026, 3, 28, 6, 0, tzinfo=timezone.utc),
+        )
+
+    assert report["executed"] is True
+    assert report["edited_clip_ids"] == ["clip_drive_01"]
+    assert seen_edit_meta["path"] is not None
+    assert seen_edit_meta["existed_during_call"] is True
+    assert seen_edit_meta["content"]["hook_title"] == "Crazy Drive Clip"  # type: ignore[index]
+
+
+def test_single_slot_failed_upload_does_not_move_overflow_to_pclips(tmp_path: Path) -> None:
+    """BUG-05 regression: failed single-slot upload must NOT prematurely move Cclips/ overflow to Pclips/."""
+    from clipforge.scheduler.manager import SchedulerState
+    from clipforge.uploader.models import PlatformUploadResult
+
+    cfg_path = tmp_path / "config.json"
+    cclips = tmp_path / "cclips"
+    pclips = tmp_path / "pclips"
+    state_file = tmp_path / "scheduler_state.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "editor": {"output_dir": str(cclips)},
+                "schedule": {
+                    "upload_start_time": "07:00",
+                    "daily_upload_cap": 2,
+                    "platforms": ["youtube"],
+                    "state_file": str(state_file),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_config(config_path=cfg_path)
+    now = datetime(2026, 3, 28, 8, 0, tzinfo=timezone.utc)
+    _write_dummy_clip(cclips, "fresh_a", created_at=now - timedelta(hours=2))
+    _write_dummy_clip(cclips, "fresh_b", created_at=now - timedelta(hours=1))
+
+    # 1 upload already happened today -> remaining capacity is 1 -> scheduled=[fresh_a], overflow=[fresh_b]
+    state = SchedulerState(state_file)
+    state.record_upload(
+        day_str="2026-03-28",
+        clip_id="prior_clip",
+        source_folder="Cclips",
+        platforms=("youtube",),
+        dry_run=False,
+    )
+
+    failed_res = PlatformUploadResult(
+        platform="youtube",
+        clip_id="fresh_a",
+        success=False,
+        dry_run=False,
+        status="failed",
+        error="Simulated upload error",
+    )
+    with patch("clipforge.scheduler.manager.upload_to_platforms", return_value=[failed_res]):
+        slot_rep = run_next_upload_slot(
+            cfg=cfg,
+            source="local",
+            local_cclips_dir=cclips,
+            local_pclips_dir=pclips,
+            platforms=["youtube"],
+            force_window=True,
+            dry_run=False,
+            now=now,
+        )
+
+    assert slot_rep.executed is True
+    assert slot_rep.overflow_moved_count == 0
+    assert (cclips / "fresh_b_edited.mp4").is_file()
+    assert not (pclips / "fresh_b_edited.mp4").exists()
+
+
+def test_check_backlog_exits_nonzero_on_unconfigured_live_alert_and_missing_youtube_creds_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """BUG-10 & BUG-11 regressions: check-backlog exit code + structured YouTube missing_credentials JSON."""
+    monkeypatch.delenv("GMAIL_ALERT_EMAIL", raising=False)
+    monkeypatch.delenv("GMAIL_APP_PASSWORD", raising=False)
+    monkeypatch.delenv("GMAIL_ALERT_TO", raising=False)
+
+    pclips = tmp_path / "pclips"
+    clip_path = _write_dummy_clip(
+        pclips,
+        "aged_01",
+        created_at=datetime.now(timezone.utc) - timedelta(days=10),
+        queued_at=datetime.now(timezone.utc) - timedelta(days=10),
+    )
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "editor": {"output_dir": str(tmp_path / "cclips")},
+                "schedule": {"backlog_alert_days": 7, "platforms": ["youtube"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Dry-run stays exit 0 even unconfigured
+    rc_dry = cli_main(
+        ["--config", str(cfg_path), "check-backlog", "--source", "local", "--pclips-dir", str(pclips), "--dry-run"]
+    )
+    assert rc_dry == 0
+    capsys.readouterr()
+
+    # Live run with aged backlog and missing Gmail creds returns non-zero
+    rc_live = cli_main(
+        ["--config", str(cfg_path), "check-backlog", "--source", "local", "--pclips-dir", str(pclips)]
+    )
+    assert rc_live == 1
+    out_backlog = json.loads(capsys.readouterr().out)
+    assert out_backlog["aged_count"] == 1
+    assert out_backlog["alert_result"]["status"] == "unconfigured"
+
+    # BUG-11: upload-clip --platform youtube with missing credentials returns structured JSON
+    monkeypatch.setenv("YOUTUBE_CLIENT_SECRETS_FILE", str(tmp_path / "nonexistent_secrets.json"))
+    monkeypatch.setenv("YOUTUBE_TOKEN_FILE", str(tmp_path / "nonexistent_token.json"))
+    rc_yt = cli_main(
+        ["--config", str(cfg_path), "upload-clip", str(clip_path), "--platform", "youtube"]
+    )
+    assert rc_yt == 1
+    yt_out = json.loads(capsys.readouterr().out)
+    assert isinstance(yt_out, list) and len(yt_out) == 1
+    assert yt_out[0]["platform"] == "youtube"
+    assert yt_out[0]["success"] is False
+    assert yt_out[0]["status"] == "missing_credentials"

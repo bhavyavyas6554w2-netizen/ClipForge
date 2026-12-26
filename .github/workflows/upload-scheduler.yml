@@ -115,17 +115,21 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install Python dependencies
+      - name: Install FFmpeg & Python dependencies
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgles2 libgl1 libglib2.0-0 fonts-dejavu-core
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           pip install -e .
 
       - name: Restore scheduler state cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
-          path: temp/scheduler_state.json
-          key: clipforge-scheduler-state-${{ github.run_id }}
+          path: |
+            temp/scheduler_state.json
+            temp/campaign_submissions.json
+          key: clipforge-scheduler-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             clipforge-scheduler-state-
 
@@ -184,17 +188,29 @@ jobs:
           GMAIL_ALERT_EMAIL: ${{ secrets.GMAIL_ALERT_EMAIL }}
           GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
           GMAIL_ALERT_TO: ${{ secrets.GMAIL_ALERT_TO }}
+          GMAIL_SMTP_HOST: ${{ vars.GMAIL_SMTP_HOST || secrets.GMAIL_SMTP_HOST }}
+          GMAIL_SMTP_PORT: ${{ vars.GMAIL_SMTP_PORT || secrets.GMAIL_SMTP_PORT }}
           CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
           MODE: ${{ inputs.mode || 'slot' }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE_WINDOW: ${{ inputs.force_window }}
         run: |
+          mkdir -p temp
           CMD="schedule-slot"
           if [ "$MODE" = "day" ]; then CMD="schedule-day"; fi
           FLAGS=(--source drive)
           if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS+=(--dry-run); fi
           if [ "${FORCE_WINDOW:-false}" = "true" ]; then FLAGS+=(--force-window); fi
           python -m clipforge.cli "$CMD" "${FLAGS[@]}"
+
+      - name: Save scheduler state cache
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            temp/scheduler_state.json
+            temp/campaign_submissions.json
+          key: clipforge-scheduler-state-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Clean up credential files
         if: always()

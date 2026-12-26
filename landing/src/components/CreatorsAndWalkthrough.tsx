@@ -91,11 +91,20 @@ export function CreatorsAndWalkthrough({
           </div>
 
           <div className="cf-card flex items-center gap-3 px-4 py-3 text-xs">
-            <img
-              src={`${import.meta.env.BASE_URL}${activeCreator.imageSrc}`}
-              alt={activeCreator.name}
-              className="h-10 w-10 shrink-0 rounded-xl border border-[var(--cf-border-strong)] object-cover object-top"
-            />
+            {activeCreator.imageSrc ? (
+              <img
+                src={`${import.meta.env.BASE_URL}${activeCreator.imageSrc}`}
+                alt={activeCreator.name}
+                className="h-10 w-10 shrink-0 rounded-xl border border-[var(--cf-border-strong)] object-cover object-top"
+              />
+            ) : (
+              <div
+                aria-hidden="true"
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--cf-border-strong)] bg-gradient-to-br ${activeCreator.accent} font-mono text-xs font-bold text-[var(--cf-ink)]`}
+              >
+                {activeCreator.initials}
+              </div>
+            )}
             <div className="min-w-0">
               <div className="truncate font-semibold text-[var(--cf-ink)]">
                 {activeCreator.name}{' '}
@@ -147,14 +156,26 @@ export function CreatorsAndWalkthrough({
                           : 'border-[var(--cf-border)] hover:border-[var(--cf-border-strong)] hover:-translate-y-0.5'
                       }`}
                     >
-                      <img
-                        src={`${import.meta.env.BASE_URL}${creator.imageSrc}`}
-                        alt={creator.name}
-                        loading="lazy"
-                        className={`h-full w-full object-cover object-top transition-transform duration-500 ${
-                          selected ? 'scale-105' : 'group-hover:scale-105'
-                        }`}
-                      />
+                      {creator.imageSrc ? (
+                        <img
+                          src={`${import.meta.env.BASE_URL}${creator.imageSrc}`}
+                          alt={creator.name}
+                          loading="lazy"
+                          className={`h-full w-full object-cover object-top transition-transform duration-500 ${
+                            selected ? 'scale-105' : 'group-hover:scale-105'
+                          }`}
+                        />
+                      ) : (
+                        <div
+                          className={`flex h-full w-full items-center justify-center bg-gradient-to-br ${creator.accent} transition-transform duration-500 ${
+                            selected ? 'scale-105' : 'group-hover:scale-105'
+                          }`}
+                        >
+                          <span className="font-mono text-3xl font-bold tracking-tight text-white/90">
+                            {creator.initials}
+                          </span>
+                        </div>
+                      )}
                       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent" />
 
                       <div className="absolute top-2.5 right-2.5 rounded-md border border-white/15 bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-white/90 backdrop-blur-sm">

@@ -6,6 +6,8 @@ web/.env*
 !web/.env.example
 landing/.env*
 !landing/.env.example
+reeeee/
+*keys.txt
 credentials.json
 credentials*.json
 client_secret*.json

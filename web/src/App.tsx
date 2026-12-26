@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ElementType } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ChangeEvent, type ElementType } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -25,8 +25,6 @@ import {
   Upload,
 } from 'lucide-react';
 import { ShortsPreviewCanvas } from './components/ShortsPreviewCanvas';
-import { AnalyticsDashboard } from './components/analytics/AnalyticsDashboard';
-import { ManualView } from './components/manual/ManualView';
 import { BrandingPanel } from './components/panels/BrandingPanel';
 import { CampaignsPanel } from './components/panels/CampaignsPanel';
 import { ChannelsPanel } from './components/panels/ChannelsPanel';
@@ -52,6 +50,23 @@ import {
 
 const STORAGE_KEY = 'clipforge_studio_config_v1';
 const THEME_STORAGE_KEY = 'clipforge_studio_theme_v1';
+
+const AnalyticsDashboard = lazy(() =>
+  import('./components/analytics/AnalyticsDashboard').then((m) => ({
+    default: m.AnalyticsDashboard,
+  })),
+);
+const ManualView = lazy(() =>
+  import('./components/manual/ManualView').then((m) => ({
+    default: m.ManualView,
+  })),
+);
+
+const LazyWorkspaceFallback = (
+  <div className="cf-glass-panel mx-auto flex w-full max-w-xl items-center justify-center rounded-[24px] p-10 text-xs font-medium text-muted-foreground">
+    Loading workspace...
+  </div>
+);
 
 type StudioTabId = Exclude<StudioSectionId, 'analytics'>;
 type ThemeMode = 'dark' | 'light';
@@ -386,7 +401,7 @@ export function App() {
   return (
     <MotionConfig reducedMotion="user">
       <div
-        className={`flex min-h-screen w-full flex-col gap-3.5 overflow-x-hidden bg-background px-3 pt-3 text-foreground sm:px-4 sm:pt-4 lg:h-screen lg:gap-5 lg:overflow-hidden lg:p-6 ${
+        className={`flex min-h-screen w-full flex-col gap-3.5 overflow-x-hidden bg-background px-2.5 pt-3 text-foreground sm:px-4 sm:pt-4 lg:h-screen lg:gap-5 lg:overflow-hidden lg:p-6 ${
           workspaceMode === 'studio' ? 'pb-24' : 'pb-8'
         }`}
       >
@@ -402,10 +417,10 @@ export function App() {
         />
 
         {/* 1. Floating Top Glass Pill Header (Sticky on mobile, permanently fixed on desktop) */}
-        <header className="cf-glass-header sticky top-3 z-40 flex w-full shrink-0 items-center justify-between gap-2 rounded-full px-2.5 py-1.5 sm:gap-3 sm:px-5 sm:py-2 lg:relative lg:top-0">
+        <header className="cf-glass-header sticky top-3 z-40 flex w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-[24px] px-2 py-1.5 sm:flex-nowrap sm:gap-3 sm:rounded-full sm:px-5 sm:py-2 lg:relative lg:top-0">
           {/* Left: Monochrome Brand Mark */}
           <div className="flex shrink-0 items-center gap-2 pl-0.5 sm:gap-2.5 sm:pl-1">
-            <div className="flex h-8 w-8 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm">
+            <div className="flex h-7 w-7 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm sm:h-8 sm:w-8">
               <ClipForgeMonogram />
             </div>
             <span className="hidden text-[15px] font-semibold tracking-tight text-foreground sm:inline">
@@ -422,7 +437,7 @@ export function App() {
               type="button"
               id="mode-studio"
               onClick={() => setWorkspaceMode('studio')}
-              className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors sm:px-4 sm:py-1.5 sm:text-[13px] ${
+              className={`relative cursor-pointer rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:px-4 sm:py-1.5 sm:text-[13px] ${
                 workspaceMode === 'studio'
                   ? 'text-primary-foreground'
                   : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -443,7 +458,7 @@ export function App() {
               id="mode-manual"
               data-testid="nav-manual"
               onClick={() => setWorkspaceMode('manual')}
-              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
+              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
                 workspaceMode === 'manual'
                   ? 'text-primary-foreground'
                   : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -465,7 +480,7 @@ export function App() {
               id="mode-analytics"
               data-testid="nav-analytics"
               onClick={() => setWorkspaceMode('analytics')}
-              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
+              className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] ${
                 workspaceMode === 'analytics'
                   ? 'text-primary-foreground'
                   : 'text-[var(--cf-text-secondary)] hover:text-foreground'
@@ -485,7 +500,7 @@ export function App() {
           </nav>
 
           {/* Right: Theme Toggle, Ghost Import, Primary Export */}
-          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="flex shrink-0 items-center gap-1 sm:gap-2">
             {errorCount > 0 && (
               <motion.button
                 type="button"
@@ -507,12 +522,12 @@ export function App() {
               whileTap={TACTILE_TAP}
               aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
               onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
-              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] sm:h-9 sm:w-9"
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] sm:h-9 sm:w-9"
             >
               {theme === 'dark' ? (
-                <Sun className="h-4 w-4 sm:h-[17px] sm:w-[17px]" />
+                <Sun className="h-3.5 w-3.5 sm:h-[17px] sm:w-[17px]" />
               ) : (
-                <Moon className="h-4 w-4 sm:h-[17px] sm:w-[17px]" />
+                <Moon className="h-3.5 w-3.5 sm:h-[17px] sm:w-[17px]" />
               )}
             </motion.button>
 
@@ -522,7 +537,7 @@ export function App() {
               aria-label="Import config.json"
               whileTap={TACTILE_TAP}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/60 bg-accent/60 px-2.5 text-[12px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent sm:h-9 sm:border-transparent sm:bg-transparent sm:px-3.5 sm:text-[13px] sm:text-[var(--cf-text-secondary)] sm:hover:text-foreground"
+              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/60 bg-accent/60 p-0 text-[12px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent sm:h-9 sm:w-auto sm:border-transparent sm:bg-transparent sm:px-3.5 sm:text-[13px] sm:text-[var(--cf-text-secondary)] sm:hover:text-foreground"
             >
               <Upload className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden sm:inline">Import</span>
@@ -535,9 +550,9 @@ export function App() {
               whileTap={TACTILE_TAP}
               onClick={handleExport}
               style={{ boxShadow: 'var(--cf-active-glow)' }}
-              className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-primary px-3 text-[11.5px] font-semibold whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 sm:h-9 sm:px-4 sm:text-[13px]"
+              className="inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-full bg-primary px-2.5 text-[11px] font-semibold whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 sm:h-9 sm:gap-1.5 sm:px-4 sm:text-[13px]"
             >
-              <Download className="h-3.5 w-3.5 shrink-0" />
+              <Download className="h-3 w-3 shrink-0 sm:h-3.5 sm:w-3.5" />
               <span className="hidden sm:inline">Export config.json</span>
               <span className="sm:hidden">Export</span>
             </motion.button>
@@ -592,7 +607,9 @@ export function App() {
               className="cf-scroll min-h-0 flex-1 lg:overflow-y-auto lg:pr-1"
             >
               <div className="mx-auto w-full max-w-[1320px] pb-6 lg:pb-8">
-                <AnalyticsDashboard config={config} onNotify={showToast} />
+                <Suspense fallback={LazyWorkspaceFallback}>
+                  <AnalyticsDashboard config={config} onNotify={showToast} />
+                </Suspense>
               </div>
             </motion.main>
           ) : workspaceMode === 'manual' ? (
@@ -604,7 +621,9 @@ export function App() {
               transition={PANEL_SWITCH_TRANSITION}
               className="flex min-h-0 flex-1 flex-col lg:overflow-hidden"
             >
-              <ManualView config={config} onChange={setConfig} onNotify={showToast} />
+              <Suspense fallback={LazyWorkspaceFallback}>
+                <ManualView config={config} onChange={setConfig} onNotify={showToast} />
+              </Suspense>
             </motion.main>
           ) : (
             <motion.main

@@ -4,23 +4,38 @@ from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Protocol
 
-import cv2
-import mediapipe as mp
 import numpy as np
 import requests
 from PIL import Image, ImageDraw
 
-from clipforge.config import FacecamConfig
+from clipforge.config import FacecamConfig, PROJECT_ROOT
+
+try:
+    import cv2  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover - headless system lib failure
+    cv2 = None  # type: ignore[assignment]
+    _CV2_IMPORT_ERROR: Exception | None = exc
+else:
+    _CV2_IMPORT_ERROR = None
+
+try:
+    import mediapipe as mp  # type: ignore[import-not-found]
+except Exception as exc:  # pragma: no cover - headless system lib failure
+    mp = None  # type: ignore[assignment]
+    _MP_IMPORT_ERROR: Exception | None = exc
+else:
+    _MP_IMPORT_ERROR = None
 
 logger = logging.getLogger(__name__)
 
 BLAZEFACE_MODEL_URLS = (
-    "https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Short-Range/resolve/main/blaze_face_short_range.tflite",
     "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite",
+    "https://huggingface.co/litert-community/MediaPipe-FaceDetector-BlazeFace-Short-Range/resolve/main/blaze_face_short_range.tflite",
 )
 
 LAYOUT_ALIASES: dict[str, str] = {
@@ -114,18 +129,37 @@ class FrameFaceDetector(Protocol):
         """Detect faces in an HxWx3 uint8 RGB frame."""
 
 
-def ensure_blazeface_model(model_path: Path) -> Path | None:
-    """Ensure blaze_face_short_range.tflite is cached locally; return None if offline."""
+def ensure_blazeface_model(
+    model_path: Path,
+    *,
+    max_total_seconds: float = 25.0,
+) -> Path | None:
+    """Ensure blaze_face_short_range.tflite is cached locally; return None if offline or timed out."""
     model_path = Path(model_path)
     if model_path.is_file() and model_path.stat().st_size > 10_000:
         return model_path
 
+    repo_fallback = PROJECT_ROOT / "assets" / "models" / "blaze_face_short_range.tflite"
+    if (
+        repo_fallback != model_path
+        and repo_fallback.is_file()
+        and repo_fallback.stat().st_size > 10_000
+    ):
+        logger.debug("Using repo-local BlazeFace model at %s", repo_fallback)
+        return repo_fallback
+
     model_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = model_path.with_suffix(".tflite.tmp")
+    deadline = time.monotonic() + max(5.0, float(max_total_seconds))
     for url in BLAZEFACE_MODEL_URLS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.5:
+            logger.warning("BlazeFace model download exceeded %.0fs total budget.", max_total_seconds)
+            break
+        req_timeout = (min(5.0, remaining), min(10.0, remaining))
         try:
             logger.info("Downloading MediaPipe BlazeFace model from %s...", url)
-            resp = requests.get(url, timeout=25)
+            resp = requests.get(url, timeout=req_timeout)
             resp.raise_for_status()
             if len(resp.content) < 10_000:
                 continue
@@ -216,6 +250,8 @@ class _OpenCVHaarFaceDetector:
     backend_name = "opencv_haar"
 
     def __init__(self) -> None:
+        if cv2 is None:
+            raise RuntimeError(f"OpenCV unavailable: {_CV2_IMPORT_ERROR}")
         cascade_path = Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml"
         if not cascade_path.is_file():
             raise FileNotFoundError(f"OpenCV Haar cascade missing: {cascade_path}")
@@ -246,24 +282,64 @@ class _OpenCVHaarFaceDetector:
         return None
 
 
-def _build_face_detector(facecam_cfg: FacecamConfig) -> Any:
-    """Create the best available MediaPipe or OpenCV face detector."""
-    if hasattr(mp, "tasks") and hasattr(mp.tasks, "vision"):
-        default_model = facecam_cfg.model_path or Path("assets/models/blaze_face_short_range.tflite")
-        resolved_model = ensure_blazeface_model(default_model)
-        if resolved_model is not None:
-            return _MediaPipeTasksFaceDetector(
-                model_path=resolved_model,
-                min_confidence=facecam_cfg.min_detection_confidence,
-            )
+class _NoOpFaceDetector:
+    """Safe center-crop fallback when neither MediaPipe nor OpenCV Haar can initialize."""
 
-    if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"):
-        return _MediaPipeSolutionsFaceDetector(
-            min_confidence=facecam_cfg.min_detection_confidence
+    backend_name = "center_crop_fallback"
+
+    def detect(self, rgb_frame: np.ndarray) -> list[DetectedFaceBox]:
+        return []
+
+    def close(self) -> None:
+        return None
+
+
+def _build_face_detector(facecam_cfg: FacecamConfig) -> Any:
+    """Create the best available MediaPipe or OpenCV face detector with graceful fallback."""
+    if mp is not None:
+        if hasattr(mp, "tasks") and hasattr(mp.tasks, "vision"):
+            try:
+                default_model = (
+                    facecam_cfg.model_path
+                    or (PROJECT_ROOT / "assets" / "models" / "blaze_face_short_range.tflite")
+                )
+                resolved_model = ensure_blazeface_model(default_model)
+                if resolved_model is not None:
+                    return _MediaPipeTasksFaceDetector(
+                        model_path=resolved_model,
+                        min_confidence=facecam_cfg.min_detection_confidence,
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "MediaPipe Tasks FaceDetector initialization failed (%s); trying fallbacks.",
+                    exc,
+                )
+
+        if hasattr(mp, "solutions") and hasattr(mp.solutions, "face_detection"):
+            try:
+                return _MediaPipeSolutionsFaceDetector(
+                    min_confidence=facecam_cfg.min_detection_confidence
+                )
+            except Exception as exc:
+                logger.warning(
+                    "MediaPipe Solutions FaceDetection failed (%s); trying OpenCV Haar.",
+                    exc,
+                )
+    else:
+        logger.warning(
+            "MediaPipe library unavailable (%s); falling back to OpenCV Haar face detector.",
+            _MP_IMPORT_ERROR,
         )
 
     logger.warning("MediaPipe BlazeFace unavailable; falling back to OpenCV Haar face detector.")
-    return _OpenCVHaarFaceDetector()
+    try:
+        return _OpenCVHaarFaceDetector()
+    except Exception as exc:
+        logger.warning(
+            "OpenCV Haar face detector unavailable (%s); falling back to center-crop mode.",
+            exc,
+        )
+        return _NoOpFaceDetector()
 
 
 def _refine_webcam_box_with_edges(
@@ -334,6 +410,20 @@ def detect_facecam_region(
     video_path = Path(video_path)
     if not video_path.is_file():
         raise FileNotFoundError(f"Video not found for facecam detection: {video_path}")
+
+    if cv2 is None:
+        logger.warning(
+            "OpenCV unavailable (%s); skipping facecam detection and using center-crop.",
+            _CV2_IMPORT_ERROR,
+        )
+        return FacecamDetectionResult(
+            found=False,
+            region=None,
+            source_width=0,
+            source_height=0,
+            detector_backend="unavailable",
+            reason=f"OpenCV unavailable: {_CV2_IMPORT_ERROR}",
+        )
 
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
@@ -474,6 +564,40 @@ def detect_facecam_region(
     else:
         rx, ry, rw, rh = _even(est_x, 0), _even(est_y, 0), _even(est_w, 32), _even(est_h, 32)
 
+    norm_cx = med_cx / float(src_w)
+    norm_cy = med_cy / float(src_h)
+    norm_fw = med_fw / float(src_w)
+    norm_fh = med_fh / float(src_h)
+    face_area_ratio = norm_fw * norm_fh
+    box_area_ratio = (rw * rh) / float(max(1, src_w * src_h))
+    centered_subject = (0.32 <= norm_cx <= 0.68) and (0.25 <= norm_cy <= 0.72)
+
+    if max(norm_fw, norm_fh) > 0.42 or face_area_ratio > 0.085 or box_area_ratio > 0.34:
+        return FacecamDetectionResult(
+            found=False,
+            region=None,
+            source_width=src_w,
+            source_height=src_h,
+            detector_backend=backend_name,
+            reason=(
+                f"Full-frame talking-head detected (face_area={face_area_ratio:.3f}, "
+                f"box_area={box_area_ratio:.3f}); skipping facecam crop"
+            ),
+        )
+
+    if centered_subject and (face_area_ratio > 0.015 or box_area_ratio > 0.10):
+        return FacecamDetectionResult(
+            found=False,
+            region=None,
+            source_width=src_w,
+            source_height=src_h,
+            detector_backend=backend_name,
+            reason=(
+                f"Centered subject without corner/edge webcam inset "
+                f"(cx={norm_cx:.2f}, cy={norm_cy:.2f}); skipping facecam crop"
+            ),
+        )
+
     region = FacecamRegion(
         x=rx,
         y=ry,
@@ -599,6 +723,7 @@ def build_facecam_filter_graph(
     detection: FacecamDetectionResult,
     work_dir: Path,
     input_index_start: int = 1,
+    source_label: str = "[0:v]",
 ) -> tuple[list[str], list[Path], str, str]:
     """Build FFmpeg filter_complex chains for 9:16 vertical framing + all 6 facecam layouts.
 
@@ -616,12 +741,12 @@ def build_facecam_filter_graph(
     if not facecam_cfg.enabled or not detection.found or detection.region is None:
         if source_h >= source_w * 1.2:
             filters = [
-                f"[0:v]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+                f"{source_label}scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
                 f"crop={target_w}:{target_h},setsar=1[v_framed]"
             ]
         else:
             filters = [
-                "[0:v]split=2[bg_src][fg_src]",
+                f"{source_label}split=2[bg_src][fg_src]",
                 f"[bg_src]scale={blur_w}:{blur_h}:force_original_aspect_ratio=increase,"
                 f"crop={blur_w}:{blur_h},gblur=sigma=6,eq=brightness=-0.08,"
                 f"scale={target_w}:{target_h}:flags=bilinear[bg_blur]",
@@ -642,7 +767,7 @@ def build_facecam_filter_graph(
         if cam_h + main_h != target_h:
             main_h = target_h - cam_h
         filters = [
-            "[0:v]split=2[main_src][cam_src]",
+            f"{source_label}split=2[main_src][cam_src]",
             f"[cam_src]{crop_expr},scale={target_w}:{cam_h}:force_original_aspect_ratio=increase,"
             f"crop={target_w}:{cam_h},setsar=1[cam_pane]",
             f"[main_src]scale={target_w}:{main_h}:force_original_aspect_ratio=increase,"
@@ -660,7 +785,7 @@ def build_facecam_filter_graph(
         if cam_w + main_w != target_w:
             main_w = target_w - cam_w
         filters = [
-            "[0:v]split=2[main_src][cam_src]",
+            f"{source_label}split=2[main_src][cam_src]",
             f"[cam_src]{crop_expr},scale={cam_w}:{target_h}:force_original_aspect_ratio=increase,"
             f"crop={cam_w}:{target_h},setsar=1[cam_pane]",
             f"[main_src]scale={main_w}:{target_h}:force_original_aspect_ratio=increase,"
@@ -695,13 +820,13 @@ def build_facecam_filter_graph(
 
     if source_h >= source_w * 1.2:
         bg_filters = [
-            "[0:v]split=2[bg_main][cam_src]",
+            f"{source_label}split=2[bg_main][cam_src]",
             f"[bg_main]scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
             f"crop={target_w}:{target_h},setsar=1[base_canvas]",
         ]
     else:
         bg_filters = [
-            "[0:v]split=3[bg_src][fg_src][cam_src]",
+            f"{source_label}split=3[bg_src][fg_src][cam_src]",
             f"[bg_src]scale={blur_w}:{blur_h}:force_original_aspect_ratio=increase,"
             f"crop={blur_w}:{blur_h},gblur=sigma=6,eq=brightness=-0.08,"
             f"scale={target_w}:{target_h}:flags=bilinear[bg_blur]",

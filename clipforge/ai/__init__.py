@@ -9,6 +9,7 @@ from clipforge.ai.client import (
 from clipforge.ai.providers import (
     AIConfig,
     AUTO_DETECTION_ORDER,
+    GEMINI_FALLBACK_MODELS,
     PROVIDER_SPECS,
     ProviderSpec,
     ResolvedProviderTarget,
@@ -22,6 +23,7 @@ from clipforge.ai.providers import (
 __all__ = [
     "AIConfig",
     "AUTO_DETECTION_ORDER",
+    "GEMINI_FALLBACK_MODELS",
     "LLMError",
     "LLMResponse",
     "PROVIDER_SPECS",

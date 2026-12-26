@@ -8,7 +8,7 @@ import re
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 from urllib.parse import parse_qs, urlsplit
 
 from clipforge.config import (
@@ -19,9 +19,15 @@ from clipforge.config import (
     MomentsConfig,
     SubtitlesConfig,
 )
-from clipforge.editor import EditedClipResult, edit_clip
 from clipforge.editor.facecam import normalize_facecam_layout
 from clipforge.editor.subtitles import normalize_animation_name, normalize_filter_name
+
+if TYPE_CHECKING:
+    from clipforge.editor import EditedClipResult
+
+# Kept at module scope so tests can patch clipforge.manual.edit_clip cleanly while
+# avoiding eager OpenCV/MediaPipe imports during unrelated CLI commands.
+edit_clip: Any = None
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
@@ -438,6 +444,24 @@ def merge_manual_style_overrides(
     if isinstance(payload.get("branding"), Mapping):
         branding_patch.update(payload["branding"])
 
+    uploader_patch: dict[str, Any] = {}
+    if isinstance(payload.get("uploader"), Mapping):
+        uploader_patch.update(payload["uploader"])
+    merged_uploader = cfg.uploader
+    if merged_uploader is not None:
+        raw_privacy = str(
+            uploader_patch.get(
+                "youtube_privacy_status",
+                payload.get("youtube_privacy_status", merged_uploader.youtube_privacy_status),
+            )
+        ).strip().lower()
+        privacy_status = (
+            raw_privacy
+            if raw_privacy in {"public", "unlisted", "private"}
+            else merged_uploader.youtube_privacy_status
+        )
+        merged_uploader = replace(merged_uploader, youtube_privacy_status=privacy_status)
+
     merged_editor = replace(
         cfg.editor,
         target_width=target_width,
@@ -451,7 +475,7 @@ def merge_manual_style_overrides(
         branding=_merge_branding(cfg.editor.branding, branding_patch, brand_name, cfg.brand_name),
     )
 
-    return replace(cfg, brand_name=brand_name, editor=merged_editor)
+    return replace(cfg, brand_name=brand_name, editor=merged_editor, uploader=merged_uploader)
 
 
 def _extracted_to_candidate(clip: ExtractedClip) -> ClipCandidateRecord:
@@ -516,6 +540,8 @@ def run_manual_clip(
     youtube_service: Any | None = None,
     whisper_model: Any | None = None,
     face_detector: Any | None = None,
+    whisper_model_name: str | None = None,
+    privacy_status: str | None = None,
 ) -> ManualClipReport:
     """Clip, edit, and optionally upload a single video URL without channels/schedules/music."""
     assert cfg.moments is not None and cfg.editor is not None and cfg.uploader is not None
@@ -535,6 +561,28 @@ def run_manual_clip(
 
     eff_cfg = merge_manual_style_overrides(cfg, config_override)
     assert eff_cfg.editor is not None and eff_cfg.moments is not None and eff_cfg.uploader is not None
+
+    if whisper_model_name is not None and str(whisper_model_name).strip():
+        clean_wm = str(whisper_model_name).strip()
+        eff_cfg = replace(
+            eff_cfg,
+            moments=replace(eff_cfg.moments, whisper_model=clean_wm),
+            editor=replace(
+                eff_cfg.editor,
+                subtitles=replace(eff_cfg.editor.subtitles, whisper_model=clean_wm),
+            ),
+        )
+
+    if privacy_status is not None and str(privacy_status).strip():
+        clean_priv = str(privacy_status).strip().lower()
+        if clean_priv not in {"public", "unlisted", "private"}:
+            raise ValueError(
+                f"Invalid YouTube privacy_status '{privacy_status}'. Expected public, unlisted, or private."
+            )
+        eff_cfg = replace(
+            eff_cfg,
+            uploader=replace(eff_cfg.uploader, youtube_privacy_status=clean_priv),
+        )
 
     dest_output_dir = Path(output_dir) if output_dir is not None else (eff_cfg.editor.output_dir.parent / "manual")
     dest_output_dir.mkdir(parents=True, exist_ok=True)
@@ -649,11 +697,15 @@ def run_manual_clip(
             target_clip_seconds=eff_target,
         )
 
+        editor_fn = edit_clip
+        if editor_fn is None:
+            from clipforge.editor.pipeline import edit_clip as editor_fn
+
         for ranked in selection.selected:
             raw_clip = by_id.get(ranked.clip.clip_id)
             if raw_clip is None:
                 continue
-            edited = edit_clip(
+            edited = editor_fn(
                 clip_path=raw_clip.clip_path,
                 editor_cfg=eff_editor,
                 metadata_path=raw_clip.metadata_path,

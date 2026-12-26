@@ -1101,3 +1101,146 @@ def test_watermark_custom_xy_skips_auto_flip_and_clamps(tmp_path: Path) -> None:
     )
     assert res.output_path.is_file()
     assert probe_video_info(res.output_path)[:2] == (540, 960)
+
+
+def test_blazeface_offline_fallback_and_whisper_oom_recovery(tmp_path: Path) -> None:
+    """BUG-02 & BUG-03 regressions: offline BlazeFace degrades safely; Whisper OOM falls back to tiny."""
+    from clipforge.editor.facecam import _build_face_detector, ensure_blazeface_model
+
+    missing_model = tmp_path / "models" / "blaze_face_short_range.tflite"
+    with (
+        patch("clipforge.editor.facecam.PROJECT_ROOT", tmp_path / "no_repo_assets"),
+        patch("clipforge.editor.facecam.requests.get", side_effect=OSError("network down")) as mock_get,
+    ):
+        assert ensure_blazeface_model(missing_model) is None
+        assert mock_get.call_count >= 1
+        for call in mock_get.call_args_list:
+            assert call.kwargs["timeout"] == (5.0, 10.0) or isinstance(call.kwargs["timeout"], tuple)
+
+        # Even if _OpenCVHaarFaceDetector fails, _build_face_detector returns NoOp instead of crashing
+        with patch("clipforge.editor.facecam._OpenCVHaarFaceDetector", side_effect=FileNotFoundError("no haar")):
+            det = _build_face_detector(FacecamConfig(model_path=missing_model))
+            assert det.backend_name == "center_crop_fallback"
+            assert det.detect(np.zeros((64, 64, 3), dtype=np.uint8)) == []
+
+    # BUG-03: custom Whisper config wiring + OOM base -> tiny recovery
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(
+        json.dumps(
+            {
+                "moments": {
+                    "clips_dir": str(tmp_path / "aclips"),
+                    "whisper_model": "small",
+                    "whisper_device": "cuda",
+                    "whisper_compute_type": "float16",
+                    "whisper_cpu_threads": 4,
+                },
+                "editor": {"output_dir": str(tmp_path / "cclips")},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_config(config_path=cfg_path)
+    assert loaded.editor is not None
+    assert loaded.editor.subtitles.whisper_model == "small"
+    assert loaded.editor.subtitles.whisper_device == "cuda"
+    assert loaded.editor.subtitles.whisper_compute_type == "float16"
+    assert loaded.editor.subtitles.whisper_cpu_threads == 4
+
+    tiny_instance = MagicMock()
+    tiny_instance.transcribe.return_value = ([], SimpleNamespace(language="en"))
+    oom_first_calls: list[tuple[tuple, dict]] = []
+
+    def _wm_side_effect(*args: object, **kwargs: object) -> MagicMock:
+        oom_first_calls.append((args, dict(kwargs)))
+        if args[0] == "small":
+            raise RuntimeError("mkl_malloc: failed to allocate memory")
+        return tiny_instance
+
+    with patch("clipforge.scanner.moment_extractor.WhisperModel", side_effect=_wm_side_effect):
+        segs, lang = transcribe_audio_with_words(
+            wav_path=tmp_path / "unused.wav",
+            moments_cfg=loaded.moments,  # type: ignore[arg-type]
+            audio_array=np.zeros(1600, dtype=np.float32),
+        )
+    assert segs == []
+    assert lang == "en"
+    assert oom_first_calls[0][0] == ("small",)
+    assert oom_first_calls[0][1] == {"device": "cuda", "compute_type": "float16", "cpu_threads": 4}
+    assert oom_first_calls[1][0] == ("tiny",)
+    assert oom_first_calls[1][1] == {"device": "cpu", "compute_type": "int8", "cpu_threads": 4}
+
+
+def test_music_available_filter_fps_filter_order_and_talking_head_guard(tmp_path: Path) -> None:
+    """BUG-07, fps-first quick win, and BUG-14 talking-head non-webcam rejection."""
+    from clipforge.editor.facecam import build_facecam_filter_graph
+
+    # BUG-07: select_music_track(..., require_available_file=True) skips missing track files before writing history
+    music_dir = tmp_path / "music"
+    music_dir.mkdir()
+    (music_dir / "t3.mp3").write_bytes(b"ID3dummy-mp3")
+    hist_path = tmp_path / "music_history.json"
+    m_cfg = MusicConfig(
+        enabled=True,
+        local_music_dir=music_dir,
+        selection_mode="fixed",
+        fixed_track_id="t1",
+        tracks=[
+            MusicTrackConfig(id="t1", title="Missing 1", filename="t1.mp3", mood="hype", energy="high"),
+            MusicTrackConfig(id="t3", title="Existing 3", filename="t3.mp3", mood="chill", energy="low"),
+        ],
+    )
+    picked = select_music_track(m_cfg, history_path=hist_path, require_available_file=True)
+    assert picked is not None and picked.id == "t3"
+    assert hist_path.is_file()
+
+    # None available -> returns None and never records fake history
+    empty_hist = tmp_path / "empty_history.json"
+    assert (
+        select_music_track(
+            replace(m_cfg, local_music_dir=tmp_path / "empty_dir"),
+            history_path=empty_hist,
+            require_available_file=True,
+        )
+        is None
+    )
+    assert not empty_hist.exists()
+
+    # BUG-14: full-frame centered talking-head vlog must NOT falsely trigger facecam mode
+    class _CenteredVlogDetector:
+        backend_name = "fake_vlog"
+
+        def detect(self, rgb_frame: np.ndarray) -> list[DetectedFaceBox]:
+            h, w = rgb_frame.shape[:2]
+            return [
+                DetectedFaceBox(
+                    x=int(w * 0.40),
+                    y=int(h * 0.28),
+                    width=int(w * 0.20),
+                    height=int(h * 0.34),
+                    confidence=0.95,
+                )
+            ]
+
+    vid = _make_landscape_test_mp4(tmp_path / "vlog.mp4", duration_s=1.2)
+    vlog_det = detect_facecam_region(
+        vid,
+        FacecamConfig(enabled=True, layout="bottom_half", sample_frames=4),
+        detector=_CenteredVlogDetector(),
+    )
+    assert vlog_det.found is False
+    assert "skipping facecam crop" in vlog_det.reason
+
+    # fps-first helper preserves source_label cleanly
+    chains, _, _, layout = build_facecam_filter_graph(
+        640,
+        360,
+        540,
+        960,
+        FacecamConfig(enabled=False),
+        vlog_det,
+        tmp_path,
+        source_label="[src_v]",
+    )
+    assert layout == "none"
+    assert chains[0].startswith("[src_v]")

@@ -236,6 +236,8 @@ def test_secret_scan_passes_repo_and_detects_violations(tmp_path: Path) -> None:
     assert is_forbidden_tracked_path("token.json") is True
     assert is_forbidden_tracked_path("cookies.txt") is True
     assert is_forbidden_tracked_path("vps.pem") is True
+    assert is_forbidden_tracked_path("reeeee/keys.txt") is True
+    assert is_forbidden_tracked_path("my_keys.txt") is True
 
     # Leak detection in standalone folder without git
     (tmp_path / "ok.py").write_text("API_KEY = 'YOUR_KEY_HERE'\n", encoding="utf-8")

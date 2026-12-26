@@ -20,8 +20,6 @@ from clipforge.campaigns import (
     update_submission_status,
 )
 from clipforge.config import DEFAULT_CONFIG_PATH, load_config
-from clipforge.editor import edit_clip, probe_video_info
-from clipforge.manual import run_manual_clip
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
@@ -371,7 +369,27 @@ def main(argv: list[str] | None = None) -> int:
         "--no-music",
         action="store_true",
         default=True,
-        help="Strictly disable background music mixing (default: true in manual mode)",
+        dest="no_music",
+        help="Disable background music mixing (default: true in manual mode)",
+    )
+    manual_parser.add_argument(
+        "--music",
+        "--no-no-music",
+        action="store_false",
+        dest="no_music",
+        help="Enable background music mixing in manual mode",
+    )
+    manual_parser.add_argument(
+        "--whisper-model",
+        type=str,
+        default=None,
+        help="Override Whisper speech-to-text model (e.g. tiny, base, small)",
+    )
+    manual_parser.add_argument(
+        "--privacy-status",
+        choices=["public", "unlisted", "private"],
+        default=None,
+        help="Override YouTube upload privacy status (public, unlisted, private)",
     )
     manual_parser.add_argument(
         "--skip-dedup",
@@ -677,6 +695,8 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:
                 drive_client = None
 
+        from clipforge.editor.pipeline import edit_clip
+
         edited = edit_clip(
             clip_path=args.clip_path,
             editor_cfg=editor_cfg,
@@ -758,6 +778,8 @@ def main(argv: list[str] | None = None) -> int:
             dur_val = sidecar_data.get("duration_seconds")
             if dur_val in (None, "") and args.clip_path.is_file():
                 try:
+                    from clipforge.editor.pipeline import probe_video_info
+
                     _, _, probed_dur, _ = probe_video_info(args.clip_path)
                     dur_val = probed_dur if probed_dur > 0 else None
                 except Exception:
@@ -885,6 +907,8 @@ def main(argv: list[str] | None = None) -> int:
                 ensure_ascii=False,
             )
         )
+        if not args.dry_run and aged and (alert_res is None or not alert_res.sent):
+            return 1
         return 0
 
     if args.command == "run-edit-window":
@@ -997,6 +1021,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "manual":
+        from clipforge.manual import run_manual_clip
+
         try:
             report = run_manual_clip(
                 cfg=cfg,
@@ -1010,6 +1036,8 @@ def main(argv: list[str] | None = None) -> int:
                 upload_drive=bool(args.upload_drive),
                 auto_upload=bool(args.auto_upload),
                 output_dir=args.output_dir,
+                whisper_model_name=args.whisper_model,
+                privacy_status=args.privacy_status,
             )
         except (ValueError, json.JSONDecodeError, FileNotFoundError) as exc:
             print(f"Manual clip error: {exc}", file=sys.stderr)
