@@ -20,8 +20,10 @@ from clipforge.ai.client import LLMError, UniversalLLMClient
 from clipforge.config import AppConfig, HealerConfig
 from clipforge.healer.classifier import (
     AUTH_OR_CONFIG_ERROR,
+    HUMAN_ACTION_REQUIRED,
     TRANSIENT_INFRA,
     FailureClassification,
+    build_classification_corpus,
     classify_failure,
 )
 from clipforge.healer.log_parser import (
@@ -48,6 +50,7 @@ from clipforge.healer.patcher import (
     is_protected_path,
     revert_patch,
 )
+from clipforge.healer.seeded_playbooks import SeededPlaybook, match_seeded_ai_playbook
 from clipforge.scheduler.alerts import GmailAlertResult, parse_iso_datetime, send_gmail_alert
 from clipforge.security import build_sanitized_subprocess_env, ensure_within_dir, redact_secrets, validate_http_url
 from clipforge.storage.gdrive import GoogleDriveClient
@@ -106,6 +109,9 @@ class HealerReport:
     verification: dict[str, Any] | None = None
     remediation_steps: list[str] = field(default_factory=list)
     playbook_reused: bool = False
+    auto_fixable: bool = True
+    playbook_source: str = "none"
+    matched_rule_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -405,6 +411,7 @@ def _gather_file_context(
     parsed_log: ParsedFailureLog,
     *,
     allow_workflow_edits: bool = False,
+    extra_paths: Sequence[str] = (),
 ) -> str:
     """Read bounded snippets of referenced allowlisted repo files for LLM context."""
     root = Path(repo_root).resolve()
@@ -412,31 +419,38 @@ def _gather_file_context(
     seen_paths: set[str] = set()
     total_chars = 0
 
-    for ref in parsed_log.referenced_files:
-        if ref.path in seen_paths:
+    candidates: list[tuple[str, int | None]] = [
+        (ref.path, ref.line) for ref in parsed_log.referenced_files
+    ]
+    for p in extra_paths:
+        if p:
+            candidates.append((str(p), None))
+
+    for rel_path, ref_line in candidates:
+        if rel_path in seen_paths:
             continue
-        if is_protected_path(ref.path) or not is_allowed_path(
-            ref.path, allow_workflow_edits=allow_workflow_edits
+        if is_protected_path(rel_path) or not is_allowed_path(
+            rel_path, allow_workflow_edits=allow_workflow_edits
         ):
             continue
         try:
-            target = ensure_within_dir(root / ref.path, root)
+            target = ensure_within_dir(root / rel_path, root)
         except ValueError:
             continue
         if not target.is_file():
             continue
-        seen_paths.add(ref.path)
+        seen_paths.add(rel_path)
         content = target.read_text(encoding="utf-8", errors="replace")
         if len(content) > _MAX_CONTEXT_FILE_CHARS:
-            if ref.line and ref.line > 0:
+            if ref_line and ref_line > 0:
                 lines = content.splitlines()
-                start_idx = max(0, ref.line - 70)
-                end_idx = min(len(lines), ref.line + 70)
+                start_idx = max(0, ref_line - 70)
+                end_idx = min(len(lines), ref_line + 70)
                 snippet = "\n".join(lines[start_idx:end_idx])
                 content = f"# [Lines {start_idx + 1}-{end_idx} of {len(lines)}]\n{snippet}"
             else:
                 content = content[:_MAX_CONTEXT_FILE_CHARS] + "\n# [truncated]"
-        block = f"--- FILE: {ref.path} ---\n{content}"
+        block = f"--- FILE: {rel_path} ---\n{content}"
         if total_chars + len(block) > _MAX_TOTAL_CONTEXT_CHARS:
             break
         chunks.append(block)
@@ -486,6 +500,7 @@ def _request_patch_from_llm(
     activity_entries: Sequence[Mapping[str, Any]] = (),
     incident_history: Sequence[Mapping[str, Any]] = (),
     playbook_hint: Mapping[str, Any] | None = None,
+    seeded_playbook: SeededPlaybook | None = None,
 ) -> dict[str, Any]:
     system_prompt = (
         "You are ClipForge Fix, a surgical DevOps & Python bug-fixing AI. "
@@ -535,6 +550,16 @@ def _request_patch_from_llm(
             f"Root Cause: {playbook_hint.get('root_cause') or ''}\n"
             f"Instructions: {playbook_hint.get('fix_instructions') or ''}\n"
             f"Reference Diff:\n{str(playbook_hint.get('patch_diff') or '')[:2500]}"
+        )
+    elif seeded_playbook is not None:
+        parts.append(
+            "\n=== Pre-Seeded ClipForge Knowledge Playbook ===\n"
+            f"Playbook ID: {seeded_playbook.playbook_id}\n"
+            f"Title: {seeded_playbook.title}\n"
+            f"Known Root Cause: {seeded_playbook.root_cause}\n"
+            f"Likely Target Files: {', '.join(seeded_playbook.target_files)}\n"
+            f"Recommended Fix Instructions: {seeded_playbook.fix_instructions}\n"
+            f"Verification Tests: {', '.join(seeded_playbook.verification_tests)}"
         )
     if file_context:
         parts.append(f"\n=== Referenced Repo Files ===\n{file_context}")
@@ -943,6 +968,10 @@ def heal_failed_run(
 
     if mode != "dry_run":
         try:
+            mem_store.sync_seeded_catalog_index(now=ref_now)
+        except Exception as exc:
+            logger.debug("Healer seeded_catalog_index.json sync skipped safely: %s", exc)
+        try:
             mem_store.write_last_context(
                 error_signature=signature,
                 traceback_excerpt=parsed_log.error_tail,
@@ -950,6 +979,15 @@ def heal_failed_run(
             )
         except Exception as exc:
             logger.debug("Healer last_context.txt write skipped safely: %s", exc)
+
+    seeded_playbook = (
+        match_seeded_ai_playbook(build_classification_corpus(parsed_log))
+        if classification.category not in {HUMAN_ACTION_REQUIRED, AUTH_OR_CONFIG_ERROR, TRANSIENT_INFRA}
+        else None
+    )
+    active_rule_id = (
+        seeded_playbook.playbook_id if seeded_playbook is not None else classification.matched_rule
+    )
 
     state_file = healer_cfg.state_file
     state = _sync_state_down(state_file, drive_store)
@@ -1006,33 +1044,36 @@ def heal_failed_run(
             diagnosis=classification.reason,
             message=f"Aborted: error signature {signature} already attempted {attempts_24h} time(s) in 24h.",
             gmail_alert_status=alert_res.status,
+            auto_fixable=classification.auto_fixable,
+            playbook_source="none",
+            matched_rule_id=active_rule_id,
         )
 
-    # 4. Handle auth_or_config_error -> NEVER edit code, alert via Gmail with remediation steps
-    if classification.category == AUTH_OR_CONFIG_ERROR:
+    # 4. Priority 1: Non-AI-Solvable Boundary (human_action_required) -> NEVER invoke AI patching or PRs
+    if classification.category in {HUMAN_ACTION_REQUIRED, AUTH_OR_CONFIG_ERROR}:
         steps_text = "\n".join(f"- {step}" for step in classification.remediation_steps)
         alert_body = "\n".join(
             [
-                f"ClipForge Fix paused: Authentication or Configuration Error ({clean_repo} / Run #{rid})",
+                f"ClipForge Fix paused: Human Action Required ({clean_repo} / Run #{rid})",
                 f"Workflow: {parsed_log.workflow_name}",
                 f"Rule: {classification.matched_rule}",
                 f"Reason: {classification.reason}",
                 f"Run URL: {parsed_log.html_url or 'N/A'}",
                 "",
-                "Required Manual Remediation (ClipForge Fix never automates logins or scrapes cookies):",
-                steps_text or "- Check GitHub Repository Secrets and OAuth tokens.",
+                "Required Manual Remediation (ClipForge Fix never automates logins, cookies, or credential updates):",
+                steps_text or "- Check GitHub Repository Secrets, OAuth tokens, and quota/account settings.",
             ]
         )
         alert_res = GmailAlertResult(sent=False, dry_run=(mode == "dry_run"), aged_count=0, message=alert_body, status="dry_run" if mode == "dry_run" else "skipped")
         if healer_cfg.notify_gmail_on_escalation:
             alert_res = _send_healer_gmail(
                 cfg,
-                subject=f"[{cfg.brand_name} Fix] Action Required: Auth/Config Error in {parsed_log.workflow_name}",
+                subject=f"[{cfg.brand_name} Fix] Action Required ({classification.matched_rule}): {parsed_log.workflow_name}",
                 body=alert_body,
                 dry_run=(mode == "dry_run"),
             )
         if mode != "dry_run":
-            state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="escalated_auth_error", now=ref_now)
+            state = _record_attempt(state, signature=signature, run_id=rid, category=HUMAN_ACTION_REQUIRED, outcome="human_action_required", now=ref_now)
             _sync_state_up(state_file, state, drive_store)
             _record_healer_memory_outcome(
                 mem_store,
@@ -1041,26 +1082,31 @@ def heal_failed_run(
                 workflow_name=parsed_log.workflow_name,
                 commit_sha=parsed_log.head_sha,
                 diagnosis=classification.reason,
-                attempted_fix_summary="Paused patching on auth/config error and alerted via Gmail.",
+                attempted_fix_summary="Matched non-AI-solvable boundary; stopped before patching and sent human remediation steps.",
                 modified_files=(),
                 incident_outcome="unfixed",
-                activity_status="escalated_auth_error",
-                activity_summary=f"Escalated auth/config failure ({classification.matched_rule}).",
+                activity_status="human_action_required",
+                activity_summary=f"Human action required ({classification.matched_rule}).",
                 failure_reason=classification.reason,
+                details={"auto_fixable": False, "matched_rule_id": classification.matched_rule},
                 now=ref_now,
             )
         return HealerReport(
-            status="escalated_auth_error",
+            status="human_action_required",
             repo=clean_repo,
             run_id=rid,
             mode=mode,
-            category=classification.category,
+            category=HUMAN_ACTION_REQUIRED,
             error_signature=signature,
             attempts_in_24h=attempts_24h,
             diagnosis=classification.reason,
-            message="Auth/config/cookie failure detected; skipped code patching and sent remediation alert.",
+            message="Non-AI-solvable external/credential/quota failure detected; skipped code patching and returned human remediation steps.",
+            files_changed=0,
             gmail_alert_status=alert_res.status,
             remediation_steps=classification.remediation_steps,
+            auto_fixable=False,
+            playbook_source="none",
+            matched_rule_id=classification.matched_rule,
         )
 
     # 5. Handle transient_infra -> optional single re-run without code edits
@@ -1104,15 +1150,19 @@ def heal_failed_run(
             if rerun_ok
             else "Transient infrastructure/network failure detected (no code patch applied).",
             rerun_triggered=rerun_ok,
+            auto_fixable=False,
+            playbook_source="none",
+            matched_rule_id=classification.matched_rule,
         )
 
-    # 6. Playbook-First Lookup (deterministic reuse before calling AI)
+    # 6. Priority 2: Learned Verified Playbook (`playbooks/<sig>.json`) before calling AI
     verify_fn = verification_runner or (lambda r, files: run_verification_gate(r, files))
     last_patch: PatchResult | None = None
     last_verification: VerificationResult | None = None
     last_edits: list[dict[str, str]] = []
     unified_diff = ""
     used_playbook = False
+    playbook_source = "seeded" if seeded_playbook is not None else "none"
     playbook_hint: Mapping[str, Any] | None = None
     retry_feedback: str | None = None
 
@@ -1164,6 +1214,9 @@ def heal_failed_run(
                     message="Reused verified workflow_rerun playbook and re-triggered workflow.",
                     rerun_triggered=True,
                     playbook_reused=True,
+                    auto_fixable=True,
+                    playbook_source="learned",
+                    matched_rule_id=signature,
                 )
 
         pb_edits = extract_search_replace_edits_from_playbook(existing_playbook)
@@ -1181,6 +1234,7 @@ def heal_failed_run(
                     last_edits = pb_edits
                     unified_diff = build_unified_diff_from_backups(root, pb_patch.backups)
                     used_playbook = True
+                    playbook_source = "learned"
                 else:
                     _git_revert_tracked(root, pb_patch.modified_files, pb_patch)
                     playbook_hint = existing_playbook
@@ -1208,11 +1262,19 @@ def heal_failed_run(
             attempts_in_24h=attempts_24h,
             diagnosis=classification.reason,
             message="No AI provider API key is configured; skipping self-healing cleanly.",
+            auto_fixable=classification.auto_fixable,
+            playbook_source=playbook_source,
+            matched_rule_id=active_rule_id,
         )
 
-    # 8. Generate patch via LLM + verify with up to 1 retry on verification failure (if not already solved by playbook)
+    # 8. Priority 3 (Seeded) & Priority 4 (Unknown) -> LLM patch generation + 3-stage verification
     if not used_playbook:
-        file_context = _gather_file_context(root, parsed_log, allow_workflow_edits=False)
+        file_context = _gather_file_context(
+            root,
+            parsed_log,
+            allow_workflow_edits=False,
+            extra_paths=seeded_playbook.target_files if seeded_playbook is not None else (),
+        )
         for attempt_idx in range(2):
             try:
                 payload = _request_patch_from_llm(
@@ -1224,6 +1286,7 @@ def heal_failed_run(
                     activity_entries=recent_activity,
                     incident_history=incident_history,
                     playbook_hint=playbook_hint,
+                    seeded_playbook=seeded_playbook,
                 )
                 raw_payload_edits = payload.get("edits") if isinstance(payload, Mapping) else None
                 last_edits = [
@@ -1280,6 +1343,9 @@ def heal_failed_run(
                     diagnosis=safe_err,
                     message=f"Patch generation/validation failed: {safe_err}",
                     gmail_alert_status=alert_status,
+                    auto_fixable=classification.auto_fixable,
+                    playbook_source=playbook_source,
+                    matched_rule_id=active_rule_id,
                 )
 
             last_verification = verify_fn(root, last_patch.modified_files)
@@ -1355,6 +1421,9 @@ def heal_failed_run(
                 message="Patch failed verification gate after retry and was reverted.",
                 verification=ver_dict,
                 gmail_alert_status=alert_status,
+                auto_fixable=classification.auto_fixable,
+                playbook_source=playbook_source,
+                matched_rule_id=active_rule_id,
             )
 
     assert last_patch is not None and last_verification is not None and last_verification.passed
@@ -1378,6 +1447,9 @@ def heal_failed_run(
             touches_workflows=last_patch.touches_workflows,
             verification=last_verification.to_dict(),
             playbook_reused=used_playbook,
+            auto_fixable=classification.auto_fixable,
+            playbook_source=playbook_source,
+            matched_rule_id=signature if used_playbook else active_rule_id,
         )
 
     within_hybrid_limits = (
@@ -1469,6 +1541,9 @@ def heal_failed_run(
             verification=last_verification.to_dict(),
             gmail_alert_status=alert_status,
             playbook_reused=used_playbook,
+            auto_fixable=classification.auto_fixable,
+            playbook_source=playbook_source,
+            matched_rule_id=signature if used_playbook else active_rule_id,
         )
 
     state = _record_attempt(
@@ -1580,4 +1655,7 @@ def heal_failed_run(
         gmail_alert_status=alert_status,
         verification=last_verification.to_dict(),
         playbook_reused=used_playbook,
+        auto_fixable=classification.auto_fixable,
+        playbook_source=playbook_source,
+        matched_rule_id=signature if used_playbook else active_rule_id,
     )

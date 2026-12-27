@@ -28,6 +28,7 @@ from clipforge.healer.classifier import (
     AUTH_OR_CONFIG_ERROR,
     CODE_BUG,
     DEPENDENCY_OR_YTDLP_ERROR,
+    HUMAN_ACTION_REQUIRED,
     TRANSIENT_INFRA,
     classify_failure,
 )
@@ -216,7 +217,8 @@ def test_failure_classification_auth_vs_dep_vs_transient_vs_code() -> None:
         run_id=1,
     )
     auth_cls = classify_failure(auth_log)
-    assert auth_cls.category == AUTH_OR_CONFIG_ERROR
+    assert auth_cls.category == HUMAN_ACTION_REQUIRED
+    assert auth_cls.auto_fixable is False
     assert auth_cls.should_patch is False
     assert auth_cls.should_alert is True
     assert auth_cls.remediation_steps
@@ -226,7 +228,9 @@ def test_failure_classification_auth_vs_dep_vs_transient_vs_code() -> None:
         repo="org/repo",
         run_id=2,
     )
-    assert classify_failure(bot_log).category == AUTH_OR_CONFIG_ERROR
+    bot_cls = classify_failure(bot_log)
+    assert bot_cls.category == HUMAN_ACTION_REQUIRED
+    assert bot_cls.auto_fixable is False
 
     dep_log = parse_log_text(
         "yt_dlp.utils.ExtractorError: Unable to extract JS player URL",
@@ -288,8 +292,10 @@ def test_auth_error_skips_patching_and_sends_gmail_alert(tmp_path: Path) -> None
             llm_client=llm_client,
         )
 
-    assert report.status == "escalated_auth_error"
-    assert report.category == AUTH_OR_CONFIG_ERROR
+    assert report.status == "human_action_required"
+    assert report.category == HUMAN_ACTION_REQUIRED
+    assert report.auto_fixable is False
+    assert report.files_changed == 0
     assert report.gmail_alert_status == "sent"
     assert prompts == []  # LLM never called to edit code
     assert len(sent_alerts) == 1
@@ -1373,3 +1379,184 @@ def test_healer_playbook_first_lookup_auto_learning_and_offset_shift_fallback(
     assert rep_adapt.playbook_reused is False
     assert "Previously Verified Playbook" in prompts_seen[-1]
     assert mem_store.load_playbook(sig)["success_count"] == 3
+
+
+@pytest.mark.parametrize(
+    ("log_text", "expected_rule_id"),
+    [
+        (
+            "ERROR: [youtube] dQw4w9WgXcQ: Sign in to confirm you're not a bot. Use --cookies for authentication.",
+            "youtube_cookies_bot_check",
+        ),
+        (
+            "google.auth.exceptions.RefreshError: ('invalid_grant: Token has been expired or revoked.')",
+            "google_oauth_expired_or_revoked",
+        ),
+        (
+            'googleapiclient.errors.HttpError 403: {"error": {"errors": [{"reason": "quotaExceeded"}]}}',
+            "api_quota_billing_or_storage_full",
+        ),
+        (
+            'GraphMethodException / OAuthException (#190): Error validating access token: Session has expired',
+            "meta_access_token_or_permissions",
+        ),
+    ],
+)
+def test_non_ai_solvable_rules_block_llm_patching_and_record_incident(
+    tmp_path: Path,
+    log_text: str,
+    expected_rule_id: str,
+) -> None:
+    """cookies.txt bot-check, invalid_grant, quotaExceeded, and Meta code 190 hit human_action_required cleanly."""
+    repo_root = _make_mini_repo(tmp_path)
+    cfg = load_config(repo_root / "config.json")
+    cfg = replace(cfg, healer=replace(cfg.healer, notify_gmail_on_escalation=False))
+    mem_store = HealerMemoryStore(local_root=repo_root / "temp" / "healer_memory")
+
+    llm_client = MagicMock()
+    llm_client.is_configured = True
+    llm_client.chat_json.side_effect = AssertionError("LLM must NOT be invoked for non-AI-solvable rules!")
+
+    report = heal_failed_run(
+        cfg=cfg,
+        repo="example-org/clipforge-private",
+        run_id=205,
+        repo_root=repo_root,
+        raw_log_override=log_text,
+        run_info_override={"workflow_name": "ClipForge Upload Scheduler (7 AM, 10-Min Cadence)"},
+        llm_client=llm_client,
+        memory_store=mem_store,
+    )
+
+    assert report.status == "human_action_required"
+    assert report.category == HUMAN_ACTION_REQUIRED
+    assert report.auto_fixable is False
+    assert report.files_changed == 0
+    assert report.playbook_source == "none"
+    assert report.matched_rule_id == expected_rule_id
+    assert len(report.remediation_steps) >= 2
+    assert llm_client.chat_json.call_count == 0
+    assert mem_store.load_incident_history(report.error_signature)[-1]["outcome"] == "unfixed"
+    assert mem_store.load_activity_log()[-1]["status"] == "human_action_required"
+
+
+@pytest.mark.parametrize(
+    ("log_text", "expected_playbook_id"),
+    [
+        (
+            "httplib2.error.RedirectMissingLocation: Redirected but the response is missing a Location: header.",
+            "gdrive_http_308_redirect_missing_location",
+        ),
+        (
+            'File "clipforge/storage/gdrive.py", line 410\nBrokenPipeError: [Errno 32] Broken pipe',
+            "gdrive_resumable_socket_reset",
+        ),
+        (
+            "ImportError: libGL.so.1: cannot open shared object file during cv2 import",
+            "eager_cv2_mediapipe_cli_import",
+        ),
+        (
+            "[libx264 @ 0x1] height not divisible by 2 (1080x1919)\nFFmpeg render failed.",
+            "ffmpeg_odd_dimension_or_yuv420p",
+        ),
+        (
+            "Stream specifier ':a' matches no streams in filtergraph.",
+            "ffmpeg_missing_audio_stream",
+        ),
+        (
+            'File "clipforge/uploader/direct_upload.py", line 180\njson.JSONDecodeError: Expecting value',
+            "state_store_corrupt_json_or_folder_race",
+        ),
+    ],
+)
+def test_seeded_ai_playbooks_match_past_and_scanned_bugs_and_inject_prompt(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    log_text: str,
+    expected_playbook_id: str,
+) -> None:
+    """Seeded AI playbooks match past & scanned codebase bugs, inject prompt guidance, and promote to learned."""
+    repo_root = _make_mini_repo(tmp_path)
+    cfg = load_config(repo_root / "config.json")
+    cfg = replace(cfg, healer=replace(cfg.healer, mode="auto_push", notify_gmail_on_fix=False))
+    _clear_all_ai_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-" + "seeded-test-key")
+
+    mem_store = HealerMemoryStore(local_root=repo_root / "temp" / "healer_memory")
+    prompts_seen: list[str] = []
+
+    def _fake_chat_json(*, system_prompt: str, user_prompt: str, **_kw: object) -> Any:
+        prompts_seen.append(user_prompt)
+        m = MagicMock()
+        m.parsed_json = {
+            "diagnosis": f"Resolved via seeded guidance ({expected_playbook_id})",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / count",
+                    "replace": "    return 0.0 if count == 0 else total / count",
+                }
+            ],
+        }
+        return m
+
+    llm_client = UniversalLLMClient(AIConfig(provider="openai", api_key="sk-proj-" + "seeded-test-key"))
+    llm_client.chat_json = _fake_chat_json  # type: ignore[method-assign]
+
+    report = heal_failed_run(
+        cfg=cfg,
+        repo="example-org/clipforge-private",
+        run_id=301,
+        repo_root=repo_root,
+        raw_log_override=log_text,
+        llm_client=llm_client,
+        memory_store=mem_store,
+        verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        rollout_runner=lambda **_kw: ("auto_pushed", "sha_seeded_learned", None, True),
+    )
+
+    assert report.status == "auto_pushed"
+    assert report.auto_fixable is True
+    assert report.playbook_source == "seeded"
+    assert report.matched_rule_id == expected_playbook_id
+    assert len(prompts_seen) == 1
+    assert f"Playbook ID: {expected_playbook_id}" in prompts_seen[0]
+    assert "Known Root Cause:" in prompts_seen[0]
+    assert "Recommended Fix Instructions:" in prompts_seen[0]
+
+    # Learned playbook created after verified resolution
+    learned = mem_store.load_playbook(report.error_signature)
+    assert learned is not None
+    assert learned["verified_commit_sha"] == "sha_seeded_learned"
+
+
+def test_sync_seeded_catalog_index_preserves_learned_playbooks(tmp_path: Path) -> None:
+    """sync_seeded_catalog_index writes seeded_catalog_index.json without clobbering learned playbooks."""
+    from clipforge.healer.seeded_playbooks import NON_AI_SOLVABLE_RULES, SEEDED_AI_SOLVABLE_PLAYBOOKS
+
+    mem_store = HealerMemoryStore(local_root=tmp_path / "temp" / "healer_memory")
+    learned = mem_store.save_verified_playbook(
+        error_signature="customsig1234",
+        category=CODE_BUG,
+        title="Custom learned fix",
+        root_cause="Division guard",
+        solution_type="code_patch",
+        target_files=["clipforge/scanner/demo.py"],
+        patch_diff="--- a/clipforge/scanner/demo.py\n+++ b/clipforge/scanner/demo.py\n",
+        fix_instructions="Check count == 0",
+        verified_commit_sha="deadbeef",
+    )
+
+    catalog = mem_store.sync_seeded_catalog_index()
+    idx_file = tmp_path / "temp" / "healer_memory" / "seeded_catalog_index.json"
+    assert idx_file.is_file()
+    loaded = json.loads(idx_file.read_text(encoding="utf-8"))
+    assert len(loaded["ai_solvable_playbooks"]) == len(SEEDED_AI_SOLVABLE_PLAYBOOKS)
+    assert len(loaded["non_ai_solvable_rules"]) == len(NON_AI_SOLVABLE_RULES)
+    assert catalog["schema_version"] == 1
+
+    # Verify learned playbook remained intact and zero private repo slugs exist in catalog
+    assert mem_store.load_playbook("customsig1234") == learned
+    serialized = idx_file.read_text(encoding="utf-8").lower()
+    assert ("clipforge" + "6677") not in serialized
+    assert ("bhavya" + "vyas") not in serialized

@@ -1526,6 +1526,7 @@ def main(argv: list[str] | None = None) -> int:
             "no_ai_configured",
             "disabled",
             "escalated_auth_error",
+            "human_action_required",
             "loop_locked",
             "rollout_fallback_alert",
         }:

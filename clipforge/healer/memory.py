@@ -25,6 +25,7 @@ PLAYBOOKS_SUBFOLDER = "playbooks"
 ACTIVITY_LOG_FILENAME = "activity_log.jsonl"
 INCIDENT_HISTORY_FILENAME = "history.json"
 INCIDENT_CONTEXT_FILENAME = "last_context.txt"
+SEEDED_CATALOG_INDEX_FILENAME = "seeded_catalog_index.json"
 MAX_ACTIVITY_LOG_ENTRIES = 150
 DEFAULT_PROMPT_ACTIVITY_LIMIT = 25
 
@@ -653,6 +654,24 @@ class HealerMemoryStore:
             subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
         )
         return updated
+
+    def sync_seeded_catalog_index(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """Write/update `healer_memory/seeded_catalog_index.json` without modifying learned playbooks."""
+        from clipforge.healer.seeded_playbooks import build_seeded_catalog_index
+
+        index_payload = build_seeded_catalog_index()
+        index_payload["updated_at"] = _utc_now_iso(now)
+        clean_payload = self._scrub(index_payload)
+
+        local_path = self._local_path(SEEDED_CATALOG_INDEX_FILENAME)
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        local_path.write_text(json.dumps(clean_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        self._push_drive_json(
+            SEEDED_CATALOG_INDEX_FILENAME,
+            clean_payload,
+            subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
+        )
+        return clean_payload
 
 
 def build_healer_memory_store(

@@ -8,7 +8,12 @@ from typing import Any
 
 from clipforge.ai.client import UniversalLLMClient
 from clipforge.healer.log_parser import ParsedFailureLog
+from clipforge.healer.seeded_playbooks import (
+    match_non_ai_solvable_rule,
+    match_seeded_ai_playbook,
+)
 
+HUMAN_ACTION_REQUIRED = "human_action_required"
 AUTH_OR_CONFIG_ERROR = "auth_or_config_error"
 DEPENDENCY_OR_YTDLP_ERROR = "dependency_or_ytdlp_error"
 CODE_BUG = "code_bug"
@@ -16,6 +21,7 @@ TRANSIENT_INFRA = "transient_infra"
 
 VALID_CATEGORIES = frozenset(
     {
+        HUMAN_ACTION_REQUIRED,
         AUTH_OR_CONFIG_ERROR,
         DEPENDENCY_OR_YTDLP_ERROR,
         CODE_BUG,
@@ -36,9 +42,26 @@ class FailureClassification:
     should_rerun: bool = False
     should_alert: bool = False
     matched_rule: str = ""
+    auto_fixable: bool = True
+    seeded_playbook_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+def build_classification_corpus(parsed_log: ParsedFailureLog) -> str:
+    """Build normalized searchable log corpus from ParsedFailureLog."""
+    return "\n".join(
+        part
+        for part in (
+            parsed_log.workflow_name,
+            parsed_log.exception_type,
+            parsed_log.exception_message,
+            "\n".join(parsed_log.failed_steps),
+            parsed_log.error_tail,
+        )
+        if part
+    )
 
 
 # Priority 1: Auth, OAuth, missing secrets, cookies, CAPTCHA / bot checks -> NEVER edit code.
@@ -176,23 +199,28 @@ def classify_failure(
     *,
     llm_client: UniversalLLMClient | None = None,
 ) -> FailureClassification:
-    """Classify a sanitized workflow failure into auth_or_config, dependency, code_bug, or transient."""
-    corpus = "\n".join(
-        part
-        for part in (
-            parsed_log.workflow_name,
-            parsed_log.exception_type,
-            parsed_log.exception_message,
-            "\n".join(parsed_log.failed_steps),
-            parsed_log.error_tail,
+    """Classify a sanitized workflow failure into human_action_required, dependency, code_bug, or transient."""
+    corpus = build_classification_corpus(parsed_log)
+
+    # Priority 1: Non-AI-solvable boundary (cookies, OAuth expiry, quota/billing, missing secrets, policy blocks)
+    non_ai_rule = match_non_ai_solvable_rule(corpus)
+    if non_ai_rule is not None:
+        return FailureClassification(
+            category=HUMAN_ACTION_REQUIRED,
+            confidence=0.99,
+            reason=non_ai_rule.reason,
+            remediation_steps=list(non_ai_rule.remediation_steps),
+            should_patch=False,
+            should_rerun=False,
+            should_alert=True,
+            matched_rule=non_ai_rule.rule_id,
+            auto_fixable=False,
         )
-        if part
-    )
 
     for rule_name, pattern, reason, steps in _AUTH_RULES:
         if pattern.search(corpus):
             return FailureClassification(
-                category=AUTH_OR_CONFIG_ERROR,
+                category=HUMAN_ACTION_REQUIRED,
                 confidence=0.98,
                 reason=reason,
                 remediation_steps=list(steps),
@@ -200,7 +228,11 @@ def classify_failure(
                 should_rerun=False,
                 should_alert=True,
                 matched_rule=rule_name,
+                auto_fixable=False,
             )
+
+    seeded_pb = match_seeded_ai_playbook(corpus)
+    seeded_id = seeded_pb.playbook_id if seeded_pb is not None else ""
 
     for rule_name, pattern, reason in _DEPENDENCY_RULES:
         if pattern.search(corpus):
@@ -212,9 +244,13 @@ def classify_failure(
                 should_rerun=False,
                 should_alert=False,
                 matched_rule=rule_name,
+                auto_fixable=True,
+                seeded_playbook_id=seeded_id,
             )
 
-    has_code_bug = any(pattern.search(corpus) for _, pattern, _ in _CODE_BUG_RULES)
+    has_code_bug = any(pattern.search(corpus) for _, pattern, _ in _CODE_BUG_RULES) or (
+        seeded_pb is not None and seeded_pb.category in {CODE_BUG, DEPENDENCY_OR_YTDLP_ERROR}
+    )
     if not has_code_bug:
         for rule_name, pattern, reason in _TRANSIENT_RULES:
             if pattern.search(corpus):
@@ -226,6 +262,7 @@ def classify_failure(
                     should_rerun=True,
                     should_alert=False,
                     matched_rule=rule_name,
+                    auto_fixable=False,
                 )
 
     for rule_name, pattern, reason in _CODE_BUG_RULES:
@@ -237,10 +274,25 @@ def classify_failure(
                 should_patch=True,
                 should_rerun=False,
                 should_alert=False,
-                matched_rule=rule_name,
+                matched_rule=seeded_id or rule_name,
+                auto_fixable=True,
+                seeded_playbook_id=seeded_id,
             )
 
-    # Optional LLM tie-breaker for ambiguous logs (auth_or_config_error above already won if matched)
+    if seeded_pb is not None:
+        return FailureClassification(
+            category=seeded_pb.category,
+            confidence=0.92,
+            reason=seeded_pb.root_cause,
+            should_patch=True,
+            should_rerun=False,
+            should_alert=False,
+            matched_rule=seeded_pb.playbook_id,
+            auto_fixable=True,
+            seeded_playbook_id=seeded_pb.playbook_id,
+        )
+
+    # Optional LLM tie-breaker for ambiguous logs (human_action_required above already won if matched)
     if llm_client is not None and llm_client.is_configured:
         try:
             raw_timeout = int(getattr(llm_client.config, "timeout_seconds", 45) or 45)
@@ -248,7 +300,7 @@ def classify_failure(
             resp = llm_client.chat_json(
                 system_prompt=(
                     "Classify this sanitized CI failure log into exactly one category: "
-                    "'auth_or_config_error', 'dependency_or_ytdlp_error', 'code_bug', or 'transient_infra'. "
+                    "'human_action_required', 'dependency_or_ytdlp_error', 'code_bug', or 'transient_infra'. "
                     "Return JSON: {\"category\": \"...\", \"reason\": \"...\", \"remediation_steps\": [\"...\"]}."
                 ),
                 user_prompt=(
@@ -263,15 +315,17 @@ def classify_failure(
             cat = str(data.get("category") or "").strip()
             if cat in VALID_CATEGORIES:
                 steps = [str(s) for s in (data.get("remediation_steps") or []) if str(s).strip()]
+                is_human = cat in {HUMAN_ACTION_REQUIRED, AUTH_OR_CONFIG_ERROR}
                 return FailureClassification(
-                    category=cat,
+                    category=HUMAN_ACTION_REQUIRED if is_human else cat,
                     confidence=0.75,
                     reason=str(data.get("reason") or "LLM classification"),
                     remediation_steps=steps,
                     should_patch=cat in {CODE_BUG, DEPENDENCY_OR_YTDLP_ERROR},
                     should_rerun=cat == TRANSIENT_INFRA,
-                    should_alert=cat == AUTH_OR_CONFIG_ERROR,
+                    should_alert=is_human,
                     matched_rule="llm_classifier",
+                    auto_fixable=cat in {CODE_BUG, DEPENDENCY_OR_YTDLP_ERROR},
                 )
         except Exception:
             pass
@@ -285,6 +339,7 @@ def classify_failure(
             should_rerun=False,
             should_alert=False,
             matched_rule="fallback_code_bug",
+            auto_fixable=True,
         )
 
     return FailureClassification(
@@ -295,4 +350,5 @@ def classify_failure(
         should_rerun=True,
         should_alert=False,
         matched_rule="fallback_transient",
+        auto_fixable=False,
     )
