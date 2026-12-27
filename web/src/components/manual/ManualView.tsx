@@ -13,6 +13,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  FolderSync,
   KeyRound,
   Link2,
   Loader2,
@@ -28,7 +29,9 @@ import {
   Unplug,
   XCircle,
 } from 'lucide-react';
+import { PLATFORM_OPTIONS } from '../../data/presets';
 import type { ClipForgeConfig } from '../../types/config';
+import { normalizeCampaignHashtags } from '../../utils/configSchema';
 import {
   buildCompactStyleOverrides,
   buildManualCliCommand,
@@ -109,6 +112,34 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   const [runsLoading, setRunsLoading] = useState(false);
   const [runsError, setRunsError] = useState<string | null>(null);
   const [trackerOpen, setTrackerOpen] = useState(false);
+  const [hashtagsDraft, setHashtagsDraft] = useState<string | null>(null);
+
+  const du = config.direct_upload;
+  const displayHashtags = hashtagsDraft ?? (du.default_hashtags ?? []).join(' ');
+  const updateDirectUpload = (patch: Partial<typeof du>) => {
+    onChange((prev) => ({
+      ...prev,
+      direct_upload: { ...prev.direct_upload, ...patch },
+    }));
+  };
+
+  const availableDirectPlatforms = useMemo(() => {
+    const base = PLATFORM_OPTIONS.map((p) => ({ id: p.id as string, label: p.label }));
+    for (const cp of config.custom_platforms ?? []) {
+      if (cp.enabled && cp.upload.enabled) {
+        base.push({ id: cp.id, label: cp.name });
+      }
+    }
+    return base;
+  }, [config.custom_platforms]);
+
+  const toggleDirectPlatform = (platformId: string) => {
+    const current = du.platforms ?? [];
+    const next = current.includes(platformId)
+      ? current.filter((p) => p !== platformId)
+      : [...current, platformId];
+    updateDirectUpload({ platforms: next });
+  };
 
   const urlCheck = useMemo(() => validateManualVideoUrl(videoUrl), [videoUrl]);
   const thumbFailed = Boolean(urlCheck.thumbnailUrl && thumbFailedUrl === urlCheck.thumbnailUrl);
@@ -509,6 +540,213 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                   />
                 </div>
               </div>
+            </div>
+          </StudioCard>
+
+          {/* 2b. Direct Upload (No-Clipping Drive Sync) Card */}
+          <StudioCard
+            title="Direct Upload (No-Clipping Drive Sync)"
+            description="Upload ready-made videos from a customizable Google Drive folder directly to enabled platforms with persistent anti-repeat history."
+            badge={
+              du.enabled
+                ? `${du.drive_folder || 'CVideo'} · ${du.skip_clipping_pipeline ? 'Direct Only' : 'Hybrid'}`
+                : 'Off'
+            }
+            rightSlot={
+              <ToggleSwitch
+                id="direct-upload-enabled"
+                checked={du.enabled}
+                onChange={(enabled) => updateDirectUpload({ enabled })}
+                label="Enable Direct Upload"
+              />
+            }
+          >
+            <div className={`space-y-5 ${!du.enabled ? 'opacity-65' : ''}`}>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <FieldLabel
+                    htmlFor="direct-upload-folder"
+                    hint={`Drive: ${config.brand_name || 'ClipForge'} / ${du.drive_folder || 'CVideo'}`}
+                  >
+                    Google Drive Folder Name
+                  </FieldLabel>
+                  <div className="relative">
+                    <FolderSync className="pointer-events-none absolute top-1/2 left-4 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      id="direct-upload-folder"
+                      data-testid="direct-upload-folder-input"
+                      type="text"
+                      value={du.drive_folder}
+                      onChange={(e) => updateDirectUpload({ drive_folder: e.target.value })}
+                      placeholder="CVideo"
+                      className="w-full rounded-full border border-border bg-accent py-2 pr-4 pl-10 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+                    />
+                  </div>
+                  <p className="mt-1.5 text-[11px] text-muted-foreground">
+                    Anti-repeat history stored at{' '}
+                    <code className="font-mono text-foreground">
+                      {config.drive.state_folder_name || '_clipforge_state'}/
+                      {du.history_filename || 'direct_upload_history.json'}
+                    </code>
+                  </p>
+                </div>
+
+                <div className="cf-recessed-surface flex flex-col justify-center rounded-2xl p-3.5">
+                  <ToggleSwitch
+                    id="direct-upload-skip-clipping"
+                    checked={du.skip_clipping_pipeline}
+                    onChange={(skip_clipping_pipeline) =>
+                      updateDirectUpload({ skip_clipping_pipeline })
+                    }
+                    label="Direct-Upload Only (Skip Auto-Clipping)"
+                    description="Make stage1-ingest exit cleanly so runner minutes aren't spent clipping."
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2 border-t border-border pt-4">
+                <FieldLabel
+                  hint={
+                    du.platforms.length === 0
+                      ? 'Inheriting global Schedule platforms'
+                      : `${du.platforms.length} selected`
+                  }
+                >
+                  Target Platforms
+                </FieldLabel>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="direct-upload-platforms-inherit"
+                    onClick={() => updateDirectUpload({ platforms: [] })}
+                    className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                      du.platforms.length === 0
+                        ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                        : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                    }`}
+                  >
+                    Inherit Global ({config.schedule.platforms.join(', ') || 'none'})
+                  </button>
+                  {availableDirectPlatforms.map((plat) => {
+                    const selected = du.platforms.includes(plat.id);
+                    return (
+                      <button
+                        key={plat.id}
+                        type="button"
+                        data-testid={`direct-upload-platform-${plat.id}`}
+                        onClick={() => toggleDirectPlatform(plat.id)}
+                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                          selected
+                            ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                            : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                        }`}
+                      >
+                        {plat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+                <div className="cf-recessed-surface rounded-2xl p-3.5">
+                  <ToggleSwitch
+                    id="direct-upload-delete-after"
+                    checked={du.delete_after_upload}
+                    onChange={(delete_after_upload) =>
+                      updateDirectUpload({ delete_after_upload })
+                    }
+                    label="Auto-Delete from Drive After Upload"
+                    description={
+                      du.delete_after_upload
+                        ? 'Deletes file from Drive once all target platforms succeed.'
+                        : 'Keep in Drive (anti-repeat MD5/ID history prevents duplicates).'
+                    }
+                  />
+                </div>
+
+                <div className="cf-recessed-surface rounded-2xl p-3.5">
+                  <ToggleSwitch
+                    id="direct-upload-ai-metadata"
+                    checked={du.use_ai_metadata}
+                    onChange={(use_ai_metadata) => updateDirectUpload({ use_ai_metadata })}
+                    label="AI Metadata Polish"
+                    description="Enhance filename title & caption via UniversalLLMClient with safe fallback."
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+                <div>
+                  <FieldLabel htmlFor="direct-upload-title-tpl" hint="Supports {filename}">
+                    Title Template
+                  </FieldLabel>
+                  <input
+                    id="direct-upload-title-tpl"
+                    type="text"
+                    value={du.title_template}
+                    onChange={(e) => updateDirectUpload({ title_template: e.target.value })}
+                    placeholder="{filename}"
+                    className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+                  />
+                </div>
+
+                <SliderField
+                  id="direct-upload-max-per-run"
+                  label="Max Uploads per Run"
+                  value={du.max_uploads_per_run}
+                  min={1}
+                  max={6}
+                  step={1}
+                  displayValue={`${du.max_uploads_per_run} / run`}
+                  onChange={(val) =>
+                    updateDirectUpload({
+                      max_uploads_per_run: Math.max(1, Math.min(6, Math.round(val))),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <FieldLabel htmlFor="direct-upload-desc-tpl" hint="Optional caption prefix">
+                    Description Template
+                  </FieldLabel>
+                  <input
+                    id="direct-upload-desc-tpl"
+                    type="text"
+                    value={du.description_template}
+                    onChange={(e) => updateDirectUpload({ description_template: e.target.value })}
+                    placeholder="Watch till the end! {filename}"
+                    className="w-full rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+                  />
+                </div>
+
+                <div>
+                  <FieldLabel htmlFor="direct-upload-hashtags" hint="Space or comma separated">
+                    Default Hashtags
+                  </FieldLabel>
+                  <input
+                    id="direct-upload-hashtags"
+                    type="text"
+                    value={displayHashtags}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setHashtagsDraft(raw);
+                      updateDirectUpload({
+                        default_hashtags: normalizeCampaignHashtags(raw),
+                      });
+                    }}
+                    onBlur={() => setHashtagsDraft(null)}
+                    placeholder="#shorts #viral"
+                    className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+                  />
+                </div>
+              </div>
+
+              <p className="text-[11px] text-muted-foreground">
+                Export or download <code className="font-mono text-foreground">config.json</code> from the header and commit it to your private repository to apply Direct-Upload settings in scheduled runs.
+              </p>
             </div>
           </StudioCard>
 

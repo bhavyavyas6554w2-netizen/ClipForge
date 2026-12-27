@@ -50,7 +50,7 @@ from clipforge.scheduler.alerts import (
 from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
 from clipforge.storage.quota import StorageQuotaGuard
 from clipforge.storage.state_store import DriveStateStore
-from clipforge.uploader import PlatformUploadResult, build_upload_metadata, upload_to_platforms
+from clipforge.uploader import PlatformUploadResult, build_upload_metadata, run_direct_upload, upload_to_platforms
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +163,7 @@ class SlotExecutionReport:
     alert_result: GmailAlertResult | None = None
     compliance: dict[str, Any] | None = None
     campaign_submissions: list[dict[str, Any]] = field(default_factory=list)
+    direct_upload: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -180,6 +181,8 @@ class SlotExecutionReport:
             payload["compliance"] = self.compliance
         if self.campaign_submissions:
             payload["campaign_submissions"] = self.campaign_submissions
+        if self.direct_upload is not None:
+            payload["direct_upload"] = self.direct_upload
         return payload
 
 
@@ -191,14 +194,18 @@ class DailyRunReport:
     slot_reports: list[SlotExecutionReport]
     overflow_moved_count: int
     alert_result: GmailAlertResult | None
+    direct_upload: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "plan": self.plan.to_dict(),
             "slot_reports": [r.to_dict() for r in self.slot_reports],
             "overflow_moved_count": self.overflow_moved_count,
             "alert_result": self.alert_result.to_dict() if self.alert_result else None,
         }
+        if self.direct_upload is not None:
+            payload["direct_upload"] = self.direct_upload
+        return payload
 
 
 class SchedulerState:
@@ -1047,11 +1054,23 @@ def run_next_upload_slot(
         assert cfg.drive is not None
         drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
 
+    direct_upload_dict: dict[str, Any] | None = None
+    if source == "drive" and drive_client is not None and cfg.direct_upload.enabled:
+        du_report = run_direct_upload(
+            cfg,
+            drive_client=drive_client,
+            platforms_override=platforms,
+            dry_run=dry_run,
+            youtube_service=youtube_service,
+            http_session=http_session,
+        )
+        direct_upload_dict = du_report.to_dict()
+
     state_store = _sync_stage3_state_down(cfg, source, drive_client)
 
     state = SchedulerState(cfg.schedule.state_file)
     total_today, fresh_today, backlog_today = state.counts_for_date(day_str)
-    if total_today >= cfg.schedule.daily_upload_cap:
+    if total_today >= cfg.schedule.daily_upload_cap and direct_upload_dict is None:
         return SlotExecutionReport(
             executed=False,
             reason=f"Daily upload cap reached ({total_today}/{cfg.schedule.daily_upload_cap}).",
@@ -1075,10 +1094,37 @@ def run_next_upload_slot(
         now=now_local,
     )
 
-    if not plan.scheduled:
+    if not plan.scheduled or total_today >= cfg.schedule.daily_upload_cap:
+        if direct_upload_dict is not None:
+            du_items = direct_upload_dict.get("items") or []
+            processed_du = [
+                it for it in du_items if it.get("action") in {"uploaded", "dry_run", "partial", "failed"}
+            ]
+            if processed_du:
+                first_du = processed_du[0]
+                return SlotExecutionReport(
+                    executed=True,
+                    reason="dry_run" if dry_run else f"direct_upload_{first_du.get('action', 'uploaded')}",
+                    plan_date=day_str,
+                    clip_id=str(first_du.get("filename") or first_du.get("drive_file_id") or ""),
+                    source_folder=cfg.direct_upload.drive_folder,
+                    uploads_today_after=total_today,
+                    direct_upload=direct_upload_dict,
+                )
+            return SlotExecutionReport(
+                executed=False,
+                reason=f"No pending clips in Cclips/, Pclips/, or {cfg.direct_upload.drive_folder}/.",
+                plan_date=day_str,
+                uploads_today_after=total_today,
+                direct_upload=direct_upload_dict,
+            )
         return SlotExecutionReport(
             executed=False,
-            reason="No clips available in Cclips/ or Pclips/.",
+            reason=(
+                f"Daily upload cap reached ({total_today}/{cfg.schedule.daily_upload_cap})."
+                if total_today >= cfg.schedule.daily_upload_cap
+                else "No clips available in Cclips/ or Pclips/."
+            ),
             plan_date=day_str,
             uploads_today_after=total_today,
         )
@@ -1197,6 +1243,7 @@ def run_next_upload_slot(
         alert_result=alert_res,
         compliance=compliance,
         campaign_submissions=submissions,
+        direct_upload=direct_upload_dict,
     )
 
 
@@ -1244,6 +1291,17 @@ def run_daily_upload_batch(
         drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
 
     state_store = _sync_stage3_state_down(cfg, source, drive_client)
+    direct_upload_dict: dict[str, Any] | None = None
+    if source == "drive" and drive_client is not None and cfg.direct_upload.enabled:
+        du_report = run_direct_upload(
+            cfg,
+            drive_client=drive_client,
+            platforms_override=platforms,
+            dry_run=dry_run,
+            youtube_service=youtube_service,
+            http_session=http_session,
+        )
+        direct_upload_dict = du_report.to_dict()
     delete_after_upload, permanent_delete = _resolve_upload_deletion_policy(cfg, source, drive_client)
     clip_history_file = (
         cfg.moments.clip_history_file
@@ -1392,6 +1450,7 @@ def run_daily_upload_batch(
         slot_reports=slot_reports,
         overflow_moved_count=overflow_moved,
         alert_result=alert_res,
+        direct_upload=direct_upload_dict,
     )
 
 

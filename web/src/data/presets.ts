@@ -1,5 +1,6 @@
 import type {
   AIProviderId,
+  BrandLogoShape,
   CampaignBrief,
   CampaignMarketplace,
   CampaignSubmissionRecord,
@@ -474,6 +475,12 @@ export const WATERMARK_POSITIONS: Array<{
   { id: 'bottom_right', label: 'Bottom Right', xPercent: 86, yPercent: 92 },
   { id: 'custom', label: 'Custom', xPercent: 14, yPercent: 8 },
   { id: 'none', label: 'Hidden', xPercent: 14, yPercent: 8 },
+];
+
+export const LOGO_SHAPES: Array<{ id: BrandLogoShape; label: string }> = [
+  { id: 'original', label: 'Original' },
+  { id: 'rounded', label: 'Rounded' },
+  { id: 'circle', label: 'Circle' },
 ];
 
 export const SOURCE_PLATFORM_OPTIONS: Array<{
@@ -1075,6 +1082,12 @@ export function createDefaultConfig(): ClipForgeConfig {
       branding: {
         enabled: true,
         brand_text: 'ClipForge',
+        logo_data_url: '',
+        logo_path: '',
+        logo_shape: 'rounded',
+        logo_size: 28,
+        show_logo_in_watermark: true,
+        show_logo_in_end_card: true,
         watermark_position: 'top_left',
         watermark_opacity: 0.78,
         end_card_enabled: true,
@@ -1141,6 +1154,19 @@ export function createDefaultConfig(): ClipForgeConfig {
       rerun_failed_workflow: true,
       notify_gmail_on_fix: true,
       notify_gmail_on_escalation: true,
+    },
+    direct_upload: {
+      enabled: false,
+      drive_folder: 'CVideo',
+      skip_clipping_pipeline: false,
+      delete_after_upload: false,
+      use_ai_metadata: false,
+      default_hashtags: ['#shorts', '#viral'],
+      title_template: '{filename}',
+      description_template: '',
+      platforms: [],
+      max_uploads_per_run: 1,
+      history_filename: 'direct_upload_history.json',
     },
   };
 }

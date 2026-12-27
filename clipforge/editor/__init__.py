@@ -3,6 +3,7 @@
 from clipforge.editor.branding import (
     create_end_card_png,
     create_watermark_png,
+    load_brand_logo_image,
     resolve_watermark_xy,
 )
 from clipforge.editor.facecam import (
@@ -68,6 +69,7 @@ __all__ = [
     "edit_clip_from_drive",
     "generate_ass_subtitles",
     "group_words_into_lines",
+    "load_brand_logo_image",
     "normalize_facecam_layout",
     "prepare_subtitles_for_clip",
     "probe_video_info",

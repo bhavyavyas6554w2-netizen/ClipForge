@@ -13,7 +13,7 @@ import ssl
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import google_auth_httplib2
 import httplib2
@@ -26,8 +26,10 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBaseUpload
 
 from clipforge.config import DriveConfig
-from clipforge.scanner.moment_extractor import ExtractedClip
 from clipforge.security import redact_secrets, write_private_text
+
+if TYPE_CHECKING:
+    from clipforge.scanner.moment_extractor import ExtractedClip
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +155,7 @@ class DriveFile:
     name: str
     mime_type: str
     size: int | None = None
+    md5_checksum: str | None = None
     created_time: str | None = None
     modified_time: str | None = None
     parents: list[str] = field(default_factory=list)
@@ -162,11 +165,13 @@ class DriveFile:
     @classmethod
     def from_api(cls, item: dict[str, Any]) -> DriveFile:
         raw_size = item.get("size")
+        raw_md5 = item.get("md5Checksum")
         return cls(
             id=str(item["id"]),
             name=str(item.get("name") or ""),
             mime_type=str(item.get("mimeType") or ""),
             size=int(raw_size) if raw_size is not None else None,
+            md5_checksum=str(raw_md5).strip() if raw_md5 else None,
             created_time=item.get("createdTime"),
             modified_time=item.get("modifiedTime"),
             parents=list(item.get("parents") or []),
@@ -689,7 +694,7 @@ class GoogleDriveClient:
                     q=" and ".join(q_parts),
                     fields=(
                         "nextPageToken, "
-                        "files(id, name, mimeType, size, createdTime, modifiedTime, "
+                        "files(id, name, mimeType, size, md5Checksum, createdTime, modifiedTime, "
                         "parents, appProperties, description)"
                     ),
                     orderBy=order_by,
@@ -717,7 +722,7 @@ class GoogleDriveClient:
             lambda: self.service.files().list(
                 q=q,
                 fields=(
-                    "files(id, name, mimeType, size, createdTime, modifiedTime, "
+                    "files(id, name, mimeType, size, md5Checksum, createdTime, modifiedTime, "
                     "parents, appProperties, description)"
                 ),
                 pageSize=5,
@@ -755,7 +760,7 @@ class GoogleDriveClient:
         if description is not None:
             metadata["description"] = description
         fields = (
-            "id, name, mimeType, size, createdTime, modifiedTime, "
+            "id, name, mimeType, size, md5Checksum, createdTime, modifiedTime, "
             "parents, appProperties, description"
         )
         if existing is not None:
@@ -914,7 +919,7 @@ class GoogleDriveClient:
         if app_properties is not None:
             metadata["appProperties"] = app_properties
         fields = (
-            "id, name, mimeType, size, createdTime, modifiedTime, "
+            "id, name, mimeType, size, md5Checksum, createdTime, modifiedTime, "
             "parents, appProperties, description"
         )
         if existing is None:

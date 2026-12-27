@@ -305,6 +305,21 @@ def run_stage1_ingest(
             "date": now_local.date().isoformat(),
         }
 
+    if cfg.direct_upload.enabled and cfg.direct_upload.skip_clipping_pipeline:
+        logger.info(
+            "Direct-Upload Only mode active (direct_upload.enabled=true, "
+            "skip_clipping_pipeline=true); skipping stage1-ingest cleanly."
+        )
+        return {
+            "executed": False,
+            "skipped": True,
+            "reason": "Direct-upload-only mode enabled (direct_upload.skip_clipping_pipeline=true).",
+            "date": now_local.date().isoformat(),
+            "videos_found": 0,
+            "raw_clips_extracted": 0,
+            "uploaded_to_aclips": 0,
+        }
+
     client = drive_client or (
         GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False) if upload_drive else None
     )

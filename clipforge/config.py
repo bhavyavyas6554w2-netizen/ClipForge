@@ -42,6 +42,7 @@ SUPPORTED_MUSIC_MOODS = ("hype", "gaming", "chill", "suspense", "cinematic", "co
 SUPPORTED_MUSIC_ENERGIES = ("high", "medium", "low")
 SUPPORTED_STORAGE_MODES = ("auto", "lite_15gb", "high_capacity")
 SUPPORTED_HEALER_MODES = ("hybrid", "auto_push", "pr", "dry_run")
+SUPPORTED_LOGO_SHAPES = ("original", "rounded", "circle")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
@@ -273,6 +274,12 @@ class BrandingConfig:
 
     enabled: bool = True
     brand_text: str = "ClipForge"
+    logo_data_url: str = ""
+    logo_path: str = ""
+    logo_shape: str = "rounded"
+    logo_size: int = 28
+    show_logo_in_watermark: bool = True
+    show_logo_in_end_card: bool = True
     watermark_position: str = "top_left"
     watermark_x_percent: float | None = None
     watermark_y_percent: float | None = None
@@ -504,6 +511,23 @@ class HealerConfig:
 
 
 @dataclass(frozen=True)
+class DirectUploadConfig:
+    """Configuration for Direct-Upload Mode (Google Drive folder -> social platforms)."""
+
+    enabled: bool = False
+    drive_folder: str = "CVideo"
+    skip_clipping_pipeline: bool = False
+    delete_after_upload: bool = False
+    use_ai_metadata: bool = False
+    default_hashtags: tuple[str, ...] = ("#shorts", "#viral")
+    title_template: str = "{filename}"
+    description_template: str = ""
+    platforms: tuple[str, ...] = ()
+    max_uploads_per_run: int = 1
+    history_filename: str = "direct_upload_history.json"
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """Top-level application configuration."""
 
@@ -523,6 +547,7 @@ class AppConfig:
     custom_platforms: list[CustomPlatformConfig] = field(default_factory=list)
     campaigns: CampaignsConfig = field(default_factory=CampaignsConfig)
     healer: HealerConfig = field(default_factory=HealerConfig)
+    direct_upload: DirectUploadConfig = field(default_factory=DirectUploadConfig)
     raw: dict[str, Any] = field(default_factory=dict)
 
     def get_channel(self, identifier: str) -> ChannelConfig | None:
@@ -898,9 +923,19 @@ def load_config(
         "disabled",
     }:
         wm_pos = "top_left"
+    raw_logo_shape = str(branding_raw.get("logo_shape", "rounded")).strip().lower()
+    logo_shape = raw_logo_shape if raw_logo_shape in SUPPORTED_LOGO_SHAPES else "rounded"
+    raw_logo_size = branding_raw.get("logo_size", 28)
+    logo_size = max(14, min(96, int(28 if raw_logo_size is None else raw_logo_size)))
     branding = BrandingConfig(
         enabled=bool(branding_raw.get("enabled", True)),
         brand_text=str(branding_raw.get("brand_text", brand_name)),
+        logo_data_url=str(branding_raw.get("logo_data_url") or "").strip(),
+        logo_path=str(branding_raw.get("logo_path") or "").strip(),
+        logo_shape=logo_shape,
+        logo_size=logo_size,
+        show_logo_in_watermark=bool(branding_raw.get("show_logo_in_watermark", True)),
+        show_logo_in_end_card=bool(branding_raw.get("show_logo_in_end_card", True)),
         watermark_position=wm_pos,
         watermark_x_percent=_optional_clamped_percent(
             branding_raw.get("watermark_x_percent"), 0.0, 100.0
@@ -1202,6 +1237,51 @@ def load_config(
         ),
     )
 
+    du_raw = data.get("direct_upload") or {}
+    if not isinstance(du_raw, dict):
+        du_raw = {}
+    raw_du_hashtags = du_raw.get("default_hashtags")
+    if isinstance(raw_du_hashtags, (list, tuple)):
+        du_hashtags = tuple(
+            (f"#{str(t).strip().lstrip('#')}" if str(t).strip().lstrip("#") else "")
+            for t in raw_du_hashtags
+            if str(t).strip().lstrip("#")
+        )
+    elif isinstance(raw_du_hashtags, str):
+        du_hashtags = tuple(
+            f"#{tok.strip().lstrip('#')}"
+            for tok in re.split(r"[\s,]+", raw_du_hashtags)
+            if tok.strip().lstrip("#")
+        )
+    else:
+        du_hashtags = ("#shorts", "#viral")
+
+    raw_du_plats = du_raw.get("platforms")
+    if isinstance(raw_du_plats, (list, tuple)):
+        du_platforms = tuple(str(p).strip().lower() for p in raw_du_plats if str(p).strip())
+    else:
+        du_platforms = ()
+
+    raw_du_max = du_raw.get("max_uploads_per_run", 1)
+    direct_upload = DirectUploadConfig(
+        enabled=bool(du_raw.get("enabled", False)),
+        drive_folder=str(du_raw.get("drive_folder") or "CVideo").strip() or "CVideo",
+        skip_clipping_pipeline=bool(du_raw.get("skip_clipping_pipeline", False)),
+        delete_after_upload=bool(du_raw.get("delete_after_upload", False)),
+        use_ai_metadata=bool(du_raw.get("use_ai_metadata", False)),
+        default_hashtags=du_hashtags,
+        title_template=(
+            str(du_raw["title_template"])
+            if du_raw.get("title_template") is not None
+            else "{filename}"
+        ),
+        description_template=str(du_raw.get("description_template") or ""),
+        platforms=du_platforms,
+        max_uploads_per_run=max(1, int(1 if raw_du_max is None else raw_du_max)),
+        history_filename=str(du_raw.get("history_filename") or "direct_upload_history.json").strip()
+        or "direct_upload_history.json",
+    )
+
     return AppConfig(
         brand_name=brand_name,
         channels=channels,
@@ -1219,5 +1299,6 @@ def load_config(
         custom_platforms=custom_platforms,
         campaigns=campaigns,
         healer=healer,
+        direct_upload=direct_upload,
         raw=data,
     )

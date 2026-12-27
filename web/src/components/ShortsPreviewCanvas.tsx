@@ -488,6 +488,15 @@ export function ShortsPreviewCanvas({
   };
 
   const scrubProgressPct = ((wordTick + 1) / SAMPLE_WORDS.length) * 100;
+  const hasCustomLogo = Boolean(branding.logo_data_url);
+  const logoShapeClass =
+    branding.logo_shape === 'circle'
+      ? 'rounded-full object-cover'
+      : branding.logo_shape === 'rounded'
+        ? 'rounded-[3px] object-contain'
+        : 'rounded-none object-contain';
+  const wmLogoPx = Math.max(10, Math.min(28, Math.round((branding.logo_size || 28) * 0.48)));
+  const endCardLogoPx = Math.max(32, Math.min(72, Math.round((branding.logo_size || 28) * 1.45)));
   const simulatedSecond = Math.max(1, Math.round(((wordTick + 1) / SAMPLE_WORDS.length) * 15));
   const facecamModeLabel = !facecam.enabled
     ? 'No Facecam'
@@ -594,7 +603,23 @@ export function ShortsPreviewCanvas({
             <div className="relative flex h-full w-full flex-col items-center justify-center bg-gradient-to-b from-[#0A0A0A] via-[#121212] to-[#1A1A1A] px-5 text-center">
               {branding.enabled && branding.end_card_enabled ? (
                 <div className="flex w-full flex-col items-center rounded-2xl border border-white/15 bg-[#161616]/90 px-4 py-6 shadow-2xl backdrop-blur-xl">
-                  <div className="mb-3 h-4 w-4 rotate-45 bg-[#FAFAFA] shadow-[0_0_16px_rgba(255,255,255,0.45)]" />
+                  {hasCustomLogo && branding.show_logo_in_end_card ? (
+                    <img
+                      src={branding.logo_data_url}
+                      alt="Brand logo"
+                      data-testid="preview-endcard-logo"
+                      style={{ width: `${endCardLogoPx}px`, height: `${endCardLogoPx}px` }}
+                      className={`mb-3 shrink-0 shadow-[0_0_16px_rgba(255,255,255,0.2)] ${
+                        branding.logo_shape === 'circle'
+                          ? 'rounded-full object-cover'
+                          : branding.logo_shape === 'rounded'
+                            ? 'rounded-xl object-contain'
+                            : 'rounded-none object-contain'
+                      }`}
+                    />
+                  ) : (
+                    <div className="mb-3 h-4 w-4 rotate-45 bg-white shadow-[0_0_16px_rgba(255,255,255,0.45)]" />
+                  )}
                   <div className="text-xl font-bold tracking-tight text-[#FAFAFA]">
                     {branding.brand_text || config.brand_name || 'ClipForge'}
                   </div>
@@ -725,7 +750,17 @@ export function ShortsPreviewCanvas({
                     onChange ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none'
                   } ${dragState?.target === 'watermark' ? 'transition-none ring-1 ring-white/80' : 'transition-all duration-150'}`}
                 >
-                  <span className="h-2 w-2 rotate-45 bg-white" />
+                  {hasCustomLogo && branding.show_logo_in_watermark ? (
+                    <img
+                      src={branding.logo_data_url}
+                      alt="Brand logo"
+                      data-testid="preview-watermark-logo"
+                      style={{ width: `${wmLogoPx}px`, height: `${wmLogoPx}px` }}
+                      className={`shrink-0 ${logoShapeClass}`}
+                    />
+                  ) : (
+                    <span className="h-2 w-2 rotate-45 bg-white" />
+                  )}
                   <span className="text-[10px] font-bold tracking-tight whitespace-nowrap text-white">
                     {branding.brand_text || config.brand_name || 'ClipForge'}
                   </span>

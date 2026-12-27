@@ -374,10 +374,30 @@ def _merge_branding(
         patch.get("end_card_subtitle") if patch.get("end_card_subtitle") is not None else base.end_card_subtitle
     ).strip() or base.end_card_subtitle
 
+    logo_shape = base.logo_shape
+    if "logo_shape" in patch and patch["logo_shape"] is not None:
+        cand_shape = str(patch["logo_shape"]).strip().lower()
+        if cand_shape in {"original", "rounded", "circle"}:
+            logo_shape = cand_shape
+
+    logo_data_url = base.logo_data_url
+    if "logo_data_url" in patch and patch["logo_data_url"] is not None:
+        logo_data_url = str(patch["logo_data_url"]).strip()
+
+    logo_path = base.logo_path
+    if "logo_path" in patch and patch["logo_path"] is not None:
+        logo_path = str(patch["logo_path"]).strip()
+
     return replace(
         base,
         enabled=bool(patch.get("enabled", base.enabled)),
         brand_text=brand_text,
+        logo_data_url=logo_data_url,
+        logo_path=logo_path,
+        logo_shape=logo_shape,
+        logo_size=_clamp_int(patch.get("logo_size", base.logo_size), 14, 96, base.logo_size),
+        show_logo_in_watermark=bool(patch.get("show_logo_in_watermark", base.show_logo_in_watermark)),
+        show_logo_in_end_card=bool(patch.get("show_logo_in_end_card", base.show_logo_in_end_card)),
         watermark_position=wm_pos,
         watermark_x_percent=wm_x,
         watermark_y_percent=wm_y,

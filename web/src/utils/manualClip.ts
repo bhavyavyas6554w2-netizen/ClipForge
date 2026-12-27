@@ -3,6 +3,8 @@ import {
   normalizeFacecamLayout,
   normalizeFacecamPosition,
   normalizeHexColor,
+  normalizeLogoDataUrl,
+  normalizeLogoShape,
   normalizeSubtitleAnimation,
   normalizeSubtitleFilter,
   normalizeSubtitleFont,
@@ -279,6 +281,15 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
     branding: {
       enabled: Boolean(branding.enabled),
       brand_text: branding.brand_text.trim() || config.brand_name.trim() || 'ClipForge',
+      ...(normalizeLogoDataUrl(branding.logo_data_url).value &&
+      branding.logo_data_url.length <= 45_000
+        ? { logo_data_url: normalizeLogoDataUrl(branding.logo_data_url).value }
+        : {}),
+      ...(branding.logo_path.trim() ? { logo_path: branding.logo_path.trim() } : {}),
+      logo_shape: normalizeLogoShape(branding.logo_shape),
+      logo_size: Math.min(96, Math.max(14, Math.round(branding.logo_size ?? 28))),
+      show_logo_in_watermark: Boolean(branding.show_logo_in_watermark),
+      show_logo_in_end_card: Boolean(branding.show_logo_in_end_card),
       watermark_position: wmPos,
       ...(wmPos === 'custom' ||
       branding.watermark_x_percent != null ||

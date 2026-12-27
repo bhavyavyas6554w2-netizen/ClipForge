@@ -354,6 +354,7 @@ def edit_clip(
                 out_path=work_dir / "watermark.png",
                 opacity=editor_cfg.branding.watermark_opacity,
                 font_path=resolved_font.font_path if resolved_font else None,
+                branding_cfg=editor_cfg.branding,
             )
             wm_pos_norm = editor_cfg.branding.watermark_position.strip().lower().replace("-", "_")
             avoid_corner = (

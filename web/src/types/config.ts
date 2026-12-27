@@ -56,6 +56,8 @@ export type WatermarkPosition =
   | 'custom'
   | 'none';
 
+export type BrandLogoShape = 'original' | 'rounded' | 'circle';
+
 export type SocialPlatform = 'youtube' | 'instagram' | 'facebook';
 
 export type SourcePlatform = 'youtube' | 'kick' | 'twitch' | 'custom';
@@ -326,6 +328,12 @@ export interface SubtitlesConfig {
 export interface BrandingConfig {
   enabled: boolean;
   brand_text: string;
+  logo_data_url: string;
+  logo_path: string;
+  logo_shape: BrandLogoShape;
+  logo_size: number;
+  show_logo_in_watermark: boolean;
+  show_logo_in_end_card: boolean;
   watermark_position: WatermarkPosition;
   watermark_x_percent?: number;
   watermark_y_percent?: number;
@@ -420,6 +428,20 @@ export interface HealerConfig {
   notify_gmail_on_escalation: boolean;
 }
 
+export interface DirectUploadConfig {
+  enabled: boolean;
+  drive_folder: string;
+  skip_clipping_pipeline: boolean;
+  delete_after_upload: boolean;
+  use_ai_metadata: boolean;
+  default_hashtags: string[];
+  title_template: string;
+  description_template: string;
+  platforms: string[];
+  max_uploads_per_run: number;
+  history_filename: string;
+}
+
 export interface ClipForgeConfig {
   brand_name: string;
   channels: ChannelConfig[];
@@ -435,6 +457,7 @@ export interface ClipForgeConfig {
   custom_platforms: CustomPlatformConfig[];
   campaigns: CampaignsConfig;
   healer: HealerConfig;
+  direct_upload: DirectUploadConfig;
 }
 
 export type StudioSectionId =

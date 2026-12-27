@@ -5,6 +5,7 @@ import {
 } from '../data/presets';
 import type {
   AIProviderId,
+  BrandLogoShape,
   CampaignBrief,
   CampaignMarketplace,
   ChannelConfig,
@@ -123,6 +124,37 @@ const WATERMARK_POSITIONS = new Set<WatermarkPosition>([
   'custom',
   'none',
 ]);
+
+const LOGO_SHAPE_SET = new Set<BrandLogoShape>(['original', 'rounded', 'circle']);
+const LOGO_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const MAX_LOGO_DATA_URL_CHARS = 300_000;
+
+export function normalizeLogoShape(raw: unknown): BrandLogoShape {
+  if (typeof raw === 'string') {
+    const k = raw.trim().toLowerCase() as BrandLogoShape;
+    if (LOGO_SHAPE_SET.has(k)) return k;
+  }
+  return 'rounded';
+}
+
+export function normalizeLogoDataUrl(raw: unknown): { value: string; warning?: string } {
+  if (typeof raw !== 'string') return { value: '' };
+  const trimmed = raw.trim();
+  if (!trimmed) return { value: '' };
+  if (trimmed.length > MAX_LOGO_DATA_URL_CHARS) {
+    return {
+      value: '',
+      warning: 'Ignored branding.logo_data_url exceeding 300 KB limit.',
+    };
+  }
+  if (!LOGO_DATA_URL_RE.test(trimmed)) {
+    return {
+      value: '',
+      warning: 'Ignored invalid branding.logo_data_url (must be base64 PNG/JPEG/WebP data URL).',
+    };
+  }
+  return { value: trimmed.replace(/\s+/g, '') };
+}
 
 const PLATFORM_SET = new Set<SocialPlatform>(['youtube', 'instagram', 'facebook']);
 const SOURCE_PLATFORM_SET = new Set<SourcePlatform>(['youtube', 'kick', 'twitch', 'custom']);
@@ -669,6 +701,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
 
   const hasCustomX = facecamRaw.x_offset !== undefined && facecamRaw.x_offset !== null;
   const hasCustomY = facecamRaw.y_offset !== undefined && facecamRaw.y_offset !== null;
+  const directUploadRaw = asRecord(data.direct_upload);
+  const logoDataRes = normalizeLogoDataUrl(brandingRaw.logo_data_url);
+  if (logoDataRes.warning) {
+    warnings.push(logoDataRes.warning);
+  }
 
   const normalized: ClipForgeConfig = {
     brand_name,
@@ -961,6 +998,23 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       branding: {
         enabled: asBool(brandingRaw.enabled, defaults.editor.branding.enabled),
         brand_text: asStr(brandingRaw.brand_text, brand_name),
+        logo_data_url: logoDataRes.value,
+        logo_path: asStrAllowEmpty(brandingRaw.logo_path, defaults.editor.branding.logo_path).trim(),
+        logo_shape: normalizeLogoShape(
+          brandingRaw.logo_shape ?? defaults.editor.branding.logo_shape,
+        ),
+        logo_size: Math.min(
+          96,
+          Math.max(14, asInt(brandingRaw.logo_size, defaults.editor.branding.logo_size)),
+        ),
+        show_logo_in_watermark: asBool(
+          brandingRaw.show_logo_in_watermark,
+          defaults.editor.branding.show_logo_in_watermark,
+        ),
+        show_logo_in_end_card: asBool(
+          brandingRaw.show_logo_in_end_card,
+          defaults.editor.branding.show_logo_in_end_card,
+        ),
         watermark_position: normalizeWatermarkPosition(
           brandingRaw.watermark_position ?? defaults.editor.branding.watermark_position,
         ),
@@ -1231,6 +1285,48 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         defaults.healer.notify_gmail_on_escalation,
       ),
     },
+    direct_upload: {
+      enabled: asBool(directUploadRaw.enabled, defaults.direct_upload.enabled),
+      drive_folder:
+        asStr(directUploadRaw.drive_folder, defaults.direct_upload.drive_folder).trim() ||
+        'CVideo',
+      skip_clipping_pipeline: asBool(
+        directUploadRaw.skip_clipping_pipeline,
+        defaults.direct_upload.skip_clipping_pipeline,
+      ),
+      delete_after_upload: asBool(
+        directUploadRaw.delete_after_upload,
+        defaults.direct_upload.delete_after_upload,
+      ),
+      use_ai_metadata: asBool(
+        directUploadRaw.use_ai_metadata,
+        defaults.direct_upload.use_ai_metadata,
+      ),
+      default_hashtags:
+        directUploadRaw.default_hashtags !== undefined
+          ? normalizeCampaignHashtags(directUploadRaw.default_hashtags)
+          : [...defaults.direct_upload.default_hashtags],
+      title_template: asStrAllowEmpty(
+        directUploadRaw.title_template,
+        defaults.direct_upload.title_template,
+      ),
+      description_template: asStrAllowEmpty(
+        directUploadRaw.description_template,
+        defaults.direct_upload.description_template,
+      ),
+      platforms: Array.isArray(directUploadRaw.platforms)
+        ? directUploadRaw.platforms
+            .map((p) => String(p ?? '').trim().toLowerCase())
+            .filter(Boolean)
+        : [...defaults.direct_upload.platforms],
+      max_uploads_per_run: Math.max(
+        1,
+        asInt(directUploadRaw.max_uploads_per_run, defaults.direct_upload.max_uploads_per_run),
+      ),
+      history_filename:
+        asStr(directUploadRaw.history_filename, defaults.direct_upload.history_filename).trim() ||
+        'direct_upload_history.json',
+    },
   };
 
   return { config: normalized, warnings };
@@ -1439,6 +1535,12 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       branding: {
         enabled: Boolean(cfg.editor.branding.enabled),
         brand_text: cfg.editor.branding.brand_text.trim() || cfg.brand_name.trim() || 'ClipForge',
+        logo_data_url: normalizeLogoDataUrl(cfg.editor.branding.logo_data_url).value,
+        logo_path: cfg.editor.branding.logo_path.trim(),
+        logo_shape: normalizeLogoShape(cfg.editor.branding.logo_shape),
+        logo_size: Math.min(96, Math.max(14, Math.round(cfg.editor.branding.logo_size ?? 28))),
+        show_logo_in_watermark: Boolean(cfg.editor.branding.show_logo_in_watermark),
+        show_logo_in_end_card: Boolean(cfg.editor.branding.show_logo_in_end_card),
         watermark_position: normalizeWatermarkPosition(cfg.editor.branding.watermark_position),
         ...(normalizeWatermarkPosition(cfg.editor.branding.watermark_position) === 'custom' ||
         cfg.editor.branding.watermark_x_percent != null ||
@@ -1602,6 +1704,25 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       notify_gmail_on_fix: Boolean(cfg.healer.notify_gmail_on_fix),
       notify_gmail_on_escalation: Boolean(cfg.healer.notify_gmail_on_escalation),
     },
+    direct_upload: {
+      enabled: Boolean(cfg.direct_upload.enabled),
+      drive_folder: cfg.direct_upload.drive_folder.trim() || 'CVideo',
+      skip_clipping_pipeline: Boolean(cfg.direct_upload.skip_clipping_pipeline),
+      delete_after_upload: Boolean(cfg.direct_upload.delete_after_upload),
+      use_ai_metadata: Boolean(cfg.direct_upload.use_ai_metadata),
+      default_hashtags: normalizeCampaignHashtags(cfg.direct_upload.default_hashtags),
+      title_template: cfg.direct_upload.title_template,
+      description_template: cfg.direct_upload.description_template,
+      platforms: Array.from(
+        new Set(
+          (cfg.direct_upload.platforms ?? [])
+            .map((p) => String(p ?? '').trim().toLowerCase())
+            .filter(Boolean),
+        ),
+      ),
+      max_uploads_per_run: Math.max(1, Math.round(cfg.direct_upload.max_uploads_per_run || 1)),
+      history_filename: cfg.direct_upload.history_filename.trim() || 'direct_upload_history.json',
+    },
   };
 }
 
@@ -1690,6 +1811,14 @@ export function validateConfig(cfg: ClipForgeConfig): ValidationIssue[] {
     issues.push({
       path: 'ai.base_url',
       message: 'AI Base URL must not embed credentials.',
+      severity: 'error',
+    });
+  }
+
+  if (cfg.direct_upload.enabled && !cfg.direct_upload.drive_folder.trim()) {
+    issues.push({
+      path: 'direct_upload.drive_folder',
+      message: 'Direct Upload Drive folder name cannot be empty when enabled (default: CVideo).',
       severity: 'error',
     });
   }

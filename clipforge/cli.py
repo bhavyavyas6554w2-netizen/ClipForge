@@ -43,7 +43,7 @@ from clipforge.scheduler import (
     stage2_worker,
 )
 from clipforge.storage import GoogleDriveClient, StorageQuotaGuard
-from clipforge.uploader import build_upload_metadata, upload_to_platforms
+from clipforge.uploader import build_upload_metadata, run_direct_upload, upload_to_platforms
 
 
 def _configure_logging(verbose: bool) -> None:
@@ -220,6 +220,21 @@ def main(argv: list[str] | None = None) -> int:
     upload_parser.add_argument("--video-url", type=str, default=None, help="Public video URL for Instagram Reels")
     upload_parser.add_argument("--campaign", type=str, default=None, help="Optional active campaign ID or name")
     upload_parser.add_argument("--dry-run", action="store_true", help="Validate and simulate uploads without API calls")
+
+    direct_parser = subparsers.add_parser(
+        "direct-upload",
+        help="Upload ready-made videos directly from a Google Drive folder (default: CVideo) with anti-repeat history",
+    )
+    direct_parser.add_argument("--folder", type=str, default=None, help="Override Google Drive folder name (default: CVideo)")
+    direct_parser.add_argument("--max-uploads", type=int, default=None, help="Max videos to upload per run")
+    direct_parser.add_argument("--platforms", nargs="+", default=None, help="Override target upload platforms")
+    direct_parser.add_argument(
+        "--delete-after-upload",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Override delete_after_upload setting",
+    )
+    direct_parser.add_argument("--dry-run", action="store_true", help="Simulate direct uploads without mutating Drive or history")
 
     plan_parser = subparsers.add_parser(
         "schedule-plan",
@@ -935,6 +950,19 @@ def main(argv: list[str] | None = None) -> int:
                     )
         print(json.dumps([r.to_dict() for r in results], indent=2, ensure_ascii=False))
         return 0 if all(r.success for r in results) else 1
+
+    if args.command == "direct-upload":
+        assert cfg.drive is not None
+        report = run_direct_upload(
+            cfg=cfg,
+            folder_override=args.folder,
+            max_uploads_override=args.max_uploads,
+            platforms_override=args.platforms,
+            delete_after_upload_override=args.delete_after_upload,
+            dry_run=args.dry_run,
+        )
+        print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        return 0 if report.failed_count == 0 else 1
 
     if args.command == "schedule-plan":
         assert cfg.schedule is not None

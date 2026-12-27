@@ -2,17 +2,29 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
+import io
 import logging
+import re
 import unicodedata
 from pathlib import Path
 from typing import Any, Mapping
 
 from fontTools.ttLib import TTFont
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
-from clipforge.config import BrandingConfig
+from clipforge.config import BrandingConfig, PROJECT_ROOT, SUPPORTED_LOGO_SHAPES
 
 logger = logging.getLogger(__name__)
+
+_LOGO_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+MAX_LOGO_DATA_URL_CHARS = 3 * 1024 * 1024
+MAX_LOGO_DECODED_BYTES = 2 * 1024 * 1024
+MAX_LOGO_FILE_BYTES = 5 * 1024 * 1024
 
 PLACEHOLDER_CREATOR_NAMES: frozenset[str] = frozenset(
     {
@@ -160,16 +172,143 @@ def _load_pil_font(size: int, font_path: Path | None = None) -> ImageFont.FreeTy
     return font
 
 
+def _apply_logo_shape(
+    img: Image.Image,
+    shape: str = "rounded",
+    target_size: int | None = None,
+) -> Image.Image:
+    """Resize an RGBA logo and apply crisp anti-aliased shape masking."""
+    shape_norm = str(shape or "rounded").strip().lower()
+    if shape_norm not in SUPPORTED_LOGO_SHAPES:
+        shape_norm = "rounded"
+
+    rgba = img.convert("RGBA")
+    if target_size is not None and target_size > 0:
+        if shape_norm == "circle":
+            rgba = ImageOps.fit(
+                rgba,
+                (target_size, target_size),
+                method=Image.Resampling.LANCZOS,
+            )
+        else:
+            aspect = rgba.width / float(max(1, rgba.height))
+            if aspect > 2.2:
+                new_w = max(1, int(round(target_size * 2.2)))
+                new_h = max(1, int(round(new_w / aspect)))
+            else:
+                new_h = target_size
+                new_w = max(1, int(round(target_size * aspect)))
+            rgba = rgba.resize((new_w, new_h), Image.Resampling.LANCZOS)
+    elif shape_norm == "circle" and rgba.width != rgba.height:
+        side = max(1, min(rgba.width, rgba.height))
+        rgba = ImageOps.fit(rgba, (side, side), method=Image.Resampling.LANCZOS)
+
+    if shape_norm == "original":
+        return rgba
+
+    w, h = rgba.size
+    ss = 4
+    mask = Image.new("L", (w * ss, h * ss), 0)
+    mdraw = ImageDraw.Draw(mask)
+    if shape_norm == "circle":
+        mdraw.ellipse((0, 0, w * ss - 1, h * ss - 1), fill=255)
+    else:
+        rad = max(2, int(round(min(w, h) * 0.22 * ss)))
+        mdraw.rounded_rectangle((0, 0, w * ss - 1, h * ss - 1), radius=rad, fill=255)
+
+    aa_mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+    merged_alpha = ImageChops.multiply(rgba.getchannel("A"), aa_mask)
+    out = rgba.copy()
+    out.putalpha(merged_alpha)
+    return out
+
+
+def load_brand_logo_image(
+    branding_cfg: BrandingConfig | Mapping[str, Any] | None,
+    *,
+    size: int | None = None,
+) -> Image.Image | None:
+    """Safely load a brand logo from base64 data URL or local path, returning RGBA Image or None."""
+    if branding_cfg is None:
+        return None
+    if isinstance(branding_cfg, Mapping):
+        data_url = str(branding_cfg.get("logo_data_url") or "").strip()
+        logo_path_raw = str(branding_cfg.get("logo_path") or "").strip()
+        logo_shape = str(branding_cfg.get("logo_shape") or "rounded").strip().lower()
+    else:
+        data_url = str(getattr(branding_cfg, "logo_data_url", "") or "").strip()
+        logo_path_raw = str(getattr(branding_cfg, "logo_path", "") or "").strip()
+        logo_shape = str(getattr(branding_cfg, "logo_shape", "rounded") or "rounded").strip().lower()
+
+    loaded: Image.Image | None = None
+    if data_url:
+        try:
+            if len(data_url) > MAX_LOGO_DATA_URL_CHARS:
+                raise ValueError("logo_data_url exceeds maximum allowed length")
+            match = _LOGO_DATA_URL_RE.match(data_url)
+            if not match:
+                raise ValueError("logo_data_url must be a valid base64 PNG/JPEG/WebP data URL")
+            b64_payload = re.sub(r"\s+", "", match.group(2))
+            raw_bytes = base64.b64decode(b64_payload, validate=True)
+            if not raw_bytes or len(raw_bytes) > MAX_LOGO_DECODED_BYTES:
+                raise ValueError("Decoded logo image exceeds 2 MB size limit")
+            with Image.open(io.BytesIO(raw_bytes)) as opened:
+                opened.load()
+                loaded = opened.convert("RGBA")
+        except (ValueError, binascii.Error, OSError) as exc:
+            logger.warning("Ignoring invalid branding.logo_data_url (%s); falling back.", exc)
+            loaded = None
+
+    if loaded is None and logo_path_raw:
+        try:
+            cand = Path(logo_path_raw)
+            if not cand.is_file() and not cand.is_absolute():
+                alt = PROJECT_ROOT / cand
+                if alt.is_file():
+                    cand = alt
+            if not cand.is_file():
+                raise FileNotFoundError(f"Logo file not found: {logo_path_raw}")
+            if cand.stat().st_size > MAX_LOGO_FILE_BYTES:
+                raise ValueError(f"Logo file exceeds {MAX_LOGO_FILE_BYTES} bytes limit")
+            with Image.open(cand) as opened:
+                opened.load()
+                loaded = opened.convert("RGBA")
+        except (ValueError, OSError) as exc:
+            logger.warning("Ignoring invalid branding.logo_path (%s); falling back.", exc)
+            loaded = None
+
+    if loaded is None:
+        return None
+
+    return _apply_logo_shape(loaded, shape=logo_shape, target_size=size)
+
+
 def create_watermark_png(
     brand_text: str,
     out_path: Path,
     opacity: float = 0.78,
     font_path: Path | None = None,
+    branding_cfg: BrandingConfig | None = None,
+    logo_image: Image.Image | None = None,
 ) -> tuple[Path, int, int]:
     """Generate a high-contrast ClipForge watermark pill PNG with drop shadow for bright scenes."""
     font, resolved_font_path = _load_pil_font_with_path(size=32, font_path=font_path)
     raw_label = (brand_text or "ClipForge").strip() or "ClipForge"
     label = sanitize_render_text(raw_label, font_path=resolved_font_path) or "ClipForge"
+
+    resolved_logo: Image.Image | None = None
+    if branding_cfg is None or getattr(branding_cfg, "show_logo_in_watermark", True):
+        if logo_image is not None:
+            logo_size = (
+                max(14, min(96, int(getattr(branding_cfg, "logo_size", 28) or 28)))
+                if branding_cfg is not None
+                else max(14, min(96, logo_image.height))
+            )
+            shape = getattr(branding_cfg, "logo_shape", "original") if branding_cfg else "original"
+            resolved_logo = _apply_logo_shape(logo_image, shape=shape, target_size=logo_size)
+        elif branding_cfg is not None:
+            logo_size = max(14, min(96, int(getattr(branding_cfg, "logo_size", 28) or 28)))
+            resolved_logo = load_brand_logo_image(branding_cfg, size=logo_size)
 
     dummy = Image.new("RGBA", (10, 10), (0, 0, 0, 0))
     d = ImageDraw.Draw(dummy)
@@ -179,11 +318,12 @@ def create_watermark_png(
 
     pad_x = 22
     pad_y = 14
-    icon_w = 24
+    icon_w = resolved_logo.width if resolved_logo is not None else 24
+    icon_h = resolved_logo.height if resolved_logo is not None else 24
     gap = 12
     shadow_pad = 6
     pill_w = pad_x * 2 + icon_w + gap + text_w
-    pill_h = max(56, text_h + pad_y * 2)
+    pill_h = max(56, text_h + pad_y * 2, icon_h + 16)
 
     w = pill_w + shadow_pad * 2
     h = pill_h + shadow_pad * 2
@@ -216,14 +356,23 @@ def create_watermark_png(
         width=2,
     )
 
-    # Forge diamond mark on the left
-    cx = shadow_pad + pad_x + icon_w // 2
-    cy = shadow_pad + pill_h // 2
-    r = 10
-    draw.polygon(
-        [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)],
-        fill=(255, 196, 36, fg_alpha),
-    )
+    if resolved_logo is not None:
+        logo_layer = resolved_logo.copy()
+        if fg_alpha < 255:
+            alpha_ch = logo_layer.getchannel("A").point(lambda a: int(round(a * (fg_alpha / 255.0))))
+            logo_layer.putalpha(alpha_ch)
+        lx = shadow_pad + pad_x
+        ly = shadow_pad + (pill_h - logo_layer.height) // 2
+        img.alpha_composite(logo_layer, dest=(lx, ly))
+    else:
+        # Forge diamond mark on the left
+        cx = shadow_pad + pad_x + icon_w // 2
+        cy = shadow_pad + pill_h // 2
+        r = 10
+        draw.polygon(
+            [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)],
+            fill=(255, 196, 36, fg_alpha),
+        )
 
     text_x = shadow_pad + pad_x + icon_w + gap - bbox[0]
     text_y = shadow_pad + (pill_h - text_h) // 2 - bbox[1]
@@ -305,21 +454,35 @@ def create_end_card_png(
 
     # Central accent glow band
     cx, cy = width // 2, height // 2
+    end_logo: Image.Image | None = None
+    if getattr(branding_cfg, "show_logo_in_end_card", True):
+        base_logo_size = max(14, min(96, int(getattr(branding_cfg, "logo_size", 28) or 28)))
+        scale_h = max(0.3, height / 1920.0)
+        card_logo_size = max(48, min(200, int(round(base_logo_size * 4.2 * scale_h))))
+        end_logo = load_brand_logo_image(branding_cfg, size=card_logo_size)
+
+    card_half_w = min(340, max(160, int(width * 0.34)))
+    card_top_pad = 290 if end_logo is not None else 230
     draw.rounded_rectangle(
-        (cx - 340, cy - 230, cx + 340, cy + 230),
+        (cx - card_half_w, cy - card_top_pad, cx + card_half_w, cy + 230),
         radius=42,
         fill=(18, 24, 40, 235),
         outline=(255, 200, 48, 210),
         width=4,
     )
 
-    # Forge diamond emblem above title
-    dr = 28
-    dy = cy - 120
-    draw.polygon(
-        [(cx, dy - dr), (cx + dr, dy), (cx, dy + dr), (cx - dr, dy)],
-        fill=(255, 196, 36, 255),
-    )
+    if end_logo is not None:
+        lx = cx - end_logo.width // 2
+        ly = (cy - 165) - end_logo.height // 2
+        img.alpha_composite(end_logo, dest=(lx, max(16, ly)))
+    else:
+        # Forge diamond emblem above title
+        dr = 28
+        dy = cy - 120
+        draw.polygon(
+            [(cx, dy - dr), (cx + dr, dy), (cx, dy + dr), (cx - dr, dy)],
+            fill=(255, 196, 36, 255),
+        )
 
     title_font, title_font_path = _load_pil_font_with_path(size=92, font_path=font_path)
     sub_font, sub_font_path = _load_pil_font_with_path(size=40, font_path=font_path)

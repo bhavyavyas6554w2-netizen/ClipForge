@@ -1,5 +1,7 @@
-import { WATERMARK_POSITIONS } from '../../data/presets';
-import type { ClipForgeConfig, WatermarkPosition } from '../../types/config';
+import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { ImagePlus, Replace, Trash2 } from 'lucide-react';
+import { LOGO_SHAPES, WATERMARK_POSITIONS } from '../../data/presets';
+import type { BrandLogoShape, ClipForgeConfig, WatermarkPosition } from '../../types/config';
 import {
   FieldLabel,
   PanelHeader,
@@ -7,6 +9,57 @@ import {
   StudioCard,
   ToggleSwitch,
 } from '../ui/StudioControls';
+
+const MAX_LOGO_TARGET_DIM = 256;
+const MAX_LOGO_DATA_URL_BYTES = 150 * 1024;
+const ACCEPTED_LOGO_TYPES = new Set(['image/png', 'image/webp', 'image/jpeg', 'image/jpg']);
+
+async function optimizeLogoFileToPngDataUrl(file: File): Promise<string> {
+  const mime = (file.type || '').toLowerCase();
+  const extOk = /\.(png|webp|jpe?g)$/i.test(file.name);
+  if (mime && !ACCEPTED_LOGO_TYPES.has(mime) && !extOk) {
+    throw new Error('Please upload a PNG, WebP, or JPEG image.');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Could not decode uploaded image file.'));
+      el.src = objectUrl;
+    });
+
+    const srcW = Math.max(1, img.naturalWidth || img.width);
+    const srcH = Math.max(1, img.naturalHeight || img.height);
+    const candidates = [MAX_LOGO_TARGET_DIM, 192, 128, 96];
+
+    for (const maxDim of candidates) {
+      const ratio = Math.min(1, maxDim / Math.max(srcW, srcH));
+      const outW = Math.max(1, Math.round(srcW * ratio));
+      const outH = Math.max(1, Math.round(srcH * ratio));
+      const canvas = document.createElement('canvas');
+      canvas.width = outW;
+      canvas.height = outH;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('HTML5 Canvas 2D context is unavailable.');
+      }
+      ctx.clearRect(0, 0, outW, outH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, outW, outH);
+      const dataUrl = canvas.toDataURL('image/png');
+      if (dataUrl.length <= MAX_LOGO_DATA_URL_BYTES) {
+        return dataUrl;
+      }
+    }
+
+    throw new Error('Optimized logo still exceeds 150 KB; try a simpler or smaller image.');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
 
 interface BrandingPanelProps {
   config: ClipForgeConfig;
@@ -20,6 +73,10 @@ function clamp(v: number, min: number, max: number): number {
 export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
   const { editor } = config;
   const { branding } = editor;
+  const logoInputRef = useRef<HTMLInputElement>(null);
+  const [logoDragActive, setLogoDragActive] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [logoOptimizing, setLogoOptimizing] = useState(false);
 
   const targetW = editor.target_width || 1080;
   const targetH = editor.target_height || 1920;
@@ -72,6 +129,46 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
     });
   };
 
+  const handleProcessLogoFile = async (file: File) => {
+    setLogoError(null);
+    setLogoOptimizing(true);
+    try {
+      const optimized = await optimizeLogoFileToPngDataUrl(file);
+      updateBranding({ logo_data_url: optimized });
+    } catch (err) {
+      setLogoError(err instanceof Error ? err.message : 'Failed to process logo.');
+    } finally {
+      setLogoOptimizing(false);
+    }
+  };
+
+  const handleLogoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await handleProcessLogoFile(file);
+  };
+
+  const handleLogoDrop = async (e: DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setLogoDragActive(false);
+    const file = e.dataTransfer.files?.[0];
+    if (!file) return;
+    await handleProcessLogoFile(file);
+  };
+
+  const logoSizeKb = branding.logo_data_url
+    ? Math.max(1, Math.round((branding.logo_data_url.length * 3) / 4 / 1024))
+    : 0;
+  const hasLogo = Boolean(branding.logo_data_url);
+  const previewShapeClass =
+    branding.logo_shape === 'circle'
+      ? 'rounded-full object-cover'
+      : branding.logo_shape === 'rounded'
+        ? 'rounded-lg object-contain'
+        : 'rounded-none object-contain';
+
   return (
     <div className="space-y-5">
       <PanelHeader
@@ -88,6 +185,159 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
       />
 
       <div className={!branding.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}>
+        {/* Card 0: Custom Brand Logo Upload */}
+        <StudioCard
+          title="Brand Logo Upload"
+          description="Replaces the default diamond badge in the watermark pill and 2-second end card."
+          badge={hasLogo ? `PNG · ~${logoSizeKb} KB` : 'Default Diamond'}
+        >
+          <input
+            ref={logoInputRef}
+            type="file"
+            accept="image/png,image/webp,image/jpeg"
+            aria-label="Upload brand logo image"
+            data-testid="brand-logo-file-input"
+            onChange={(e) => void handleLogoFileChange(e)}
+            className="hidden"
+          />
+
+          <div className="space-y-5">
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setLogoDragActive(true);
+              }}
+              onDragLeave={() => setLogoDragActive(false)}
+              onDrop={(e) => void handleLogoDrop(e)}
+              className={`cf-recessed-surface flex flex-col items-start justify-between gap-4 rounded-2xl border border-dashed p-4 transition-colors sm:flex-row sm:items-center ${
+                logoDragActive
+                  ? 'border-[var(--cf-outline-strong)] bg-accent/90'
+                  : 'border-border'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-3.5">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border bg-[#0A0A0A]">
+                  {hasLogo ? (
+                    <img
+                      src={branding.logo_data_url}
+                      alt="Uploaded brand logo preview"
+                      data-testid="brand-logo-thumbnail"
+                      className={`h-11 w-11 ${previewShapeClass}`}
+                    />
+                  ) : (
+                    <div className="h-4 w-4 rotate-45 bg-white shadow-[0_0_10px_rgba(255,255,255,0.45)]" />
+                  )}
+                </div>
+                <div className="min-w-0 space-y-0.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    {logoOptimizing
+                      ? 'Optimizing logo to 256×256 RGBA PNG...'
+                      : hasLogo
+                        ? 'Custom Brand Logo Active'
+                        : 'Drop PNG / WebP / JPEG logo here'}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    Transparent PNG recommended. Auto-downscaled to max 256×256 PNG inside{' '}
+                    <code className="font-mono text-foreground">config.json</code>.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="brand-logo-upload-btn"
+                  disabled={logoOptimizing}
+                  onClick={() => logoInputRef.current?.click()}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {hasLogo ? <Replace className="h-3.5 w-3.5" /> : <ImagePlus className="h-3.5 w-3.5" />}
+                  <span>{hasLogo ? 'Replace' : 'Upload Logo'}</span>
+                </button>
+                {hasLogo && (
+                  <button
+                    type="button"
+                    data-testid="brand-logo-remove-btn"
+                    onClick={() => {
+                      updateBranding({ logo_data_url: '', logo_path: '' });
+                      setLogoError(null);
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Remove</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {logoError && (
+              <p role="alert" className="text-xs font-medium text-foreground">
+                {logoError}
+              </p>
+            )}
+
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              <div className="space-y-2">
+                <FieldLabel hint="Mask applied in preview & FFmpeg">Logo Shape</FieldLabel>
+                <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Logo Shape">
+                  {LOGO_SHAPES.map((shape) => {
+                    const selected = branding.logo_shape === shape.id;
+                    return (
+                      <button
+                        key={shape.id}
+                        type="button"
+                        data-testid={`logo-shape-${shape.id}`}
+                        onClick={() => updateBranding({ logo_shape: shape.id as BrandLogoShape })}
+                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                          selected
+                            ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                            : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                        }`}
+                      >
+                        {shape.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <SliderField
+                id="branding-logo-size"
+                label="Logo Badge Size"
+                value={branding.logo_size}
+                min={16}
+                max={56}
+                step={2}
+                displayValue={`${branding.logo_size}px`}
+                hint="Scaled proportionally on End Card"
+                onChange={(logo_size) => updateBranding({ logo_size })}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-4 border-t border-border pt-4 sm:grid-cols-2">
+              <div className="cf-recessed-surface rounded-2xl p-3.5">
+                <ToggleSwitch
+                  id="branding-show-logo-watermark"
+                  checked={branding.show_logo_in_watermark}
+                  onChange={(show_logo_in_watermark) => updateBranding({ show_logo_in_watermark })}
+                  label="Show in Watermark"
+                  description="Render logo beside brand name inside watermark pill."
+                />
+              </div>
+              <div className="cf-recessed-surface rounded-2xl p-3.5">
+                <ToggleSwitch
+                  id="branding-show-logo-endcard"
+                  checked={branding.show_logo_in_end_card}
+                  onChange={(show_logo_in_end_card) => updateBranding({ show_logo_in_end_card })}
+                  label="Show in End Card"
+                  description="Render crisp logo above brand name on outro card."
+                />
+              </div>
+            </div>
+          </div>
+        </StudioCard>
+
         {/* Card 1: Watermark Pill Overlay */}
         <StudioCard
           title="Watermark Pill Overlay"

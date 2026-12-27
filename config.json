@@ -198,6 +198,12 @@
     "branding": {
       "enabled": true,
       "brand_text": "ClipForge",
+      "logo_data_url": "",
+      "logo_path": "",
+      "logo_shape": "rounded",
+      "logo_size": 28,
+      "show_logo_in_watermark": true,
+      "show_logo_in_end_card": true,
       "watermark_position": "top_left",
       "watermark_opacity": 0.78,
       "end_card_enabled": true,
@@ -317,5 +323,18 @@
     "rerun_failed_workflow": true,
     "notify_gmail_on_fix": true,
     "notify_gmail_on_escalation": true
+  },
+  "direct_upload": {
+    "enabled": false,
+    "drive_folder": "CVideo",
+    "skip_clipping_pipeline": false,
+    "delete_after_upload": false,
+    "use_ai_metadata": false,
+    "default_hashtags": ["#shorts", "#viral"],
+    "title_template": "{filename}",
+    "description_template": "",
+    "platforms": [],
+    "max_uploads_per_run": 1,
+    "history_filename": "direct_upload_history.json"
   }
 }
