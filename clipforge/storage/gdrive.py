@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
 import mimetypes
+import random
+import re
+import ssl
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
+import google_auth_httplib2
+import httplib2
+from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
 from google.oauth2 import service_account
 from google.oauth2.credentials import Credentials
@@ -19,13 +27,24 @@ from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBa
 
 from clipforge.config import DriveConfig
 from clipforge.scanner.moment_extractor import ExtractedClip
-from clipforge.security import write_private_text
+from clipforge.security import redact_secrets, write_private_text
 
 logger = logging.getLogger(__name__)
 
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 DEFAULT_CHUNK_SIZE = 5 * 1024 * 1024
+DEFAULT_DRIVE_HTTP_TIMEOUT_SECONDS = 120.0
+DEFAULT_DRIVE_MAX_ATTEMPTS = 5
+TRANSIENT_DRIVE_HTTP_STATUS_CODES: frozenset[int] = frozenset({408, 429, 500, 502, 503, 504})
+_NON_TRANSIENT_OS_ERRORS = (
+    FileNotFoundError,
+    IsADirectoryError,
+    NotADirectoryError,
+    FileExistsError,
+    PermissionError,
+)
+_HTTP_ERROR_STATUS_RE = re.compile(r"\bHttpError\s+(\d{3})\b")
 AUDIO_FILE_EXTENSIONS = (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac")
 
 
@@ -50,13 +69,80 @@ class DriveQuotaInfo:
         return round(self.limit_bytes / (1024 ** 3), 3) if self.limit_bytes is not None else None
 
 
-def _is_http_status(exc: Exception, status_code: int) -> bool:
+def _get_http_status(exc: BaseException) -> int | None:
     resp = getattr(exc, "resp", None)
     status = getattr(resp, "status", None) if resp is not None else None
-    if status == status_code or getattr(exc, "status_code", None) == status_code:
+    if isinstance(status, int):
+        return status
+    raw_sc = getattr(exc, "status_code", None)
+    if isinstance(raw_sc, int):
+        return raw_sc
+    match = _HTTP_ERROR_STATUS_RE.search(str(exc))
+    if match:
+        try:
+            return int(match.group(1))
+        except ValueError:
+            return None
+    return None
+
+
+def _is_http_status(exc: Exception, status_code: int) -> bool:
+    if _get_http_status(exc) == status_code:
         return True
     msg = str(exc)
-    return f"HttpError {status_code}" in msg or f" {status_code} " in msg or f"status {status_code}" in msg.lower()
+    return f" {status_code} " in msg or f"status {status_code}" in msg.lower()
+
+
+def _is_transient_drive_error(exc: BaseException) -> bool:
+    """Return True for transient socket/transport errors or retryable Google HTTP statuses."""
+    if isinstance(exc, (RefreshError, ValueError)):
+        return False
+    status = _get_http_status(exc)
+    if status is not None:
+        return status in TRANSIENT_DRIVE_HTTP_STATUS_CODES
+    if isinstance(
+        exc,
+        (
+            BrokenPipeError,
+            ConnectionResetError,
+            ConnectionAbortedError,
+            TimeoutError,
+            ssl.SSLError,
+            http.client.HTTPException,
+            httplib2.HttpLib2Error,
+            TransportError,
+        ),
+    ):
+        return True
+    if isinstance(exc, OSError) and not isinstance(exc, _NON_TRANSIENT_OS_ERRORS):
+        return True
+    return False
+
+
+def _close_service_transport(service: Any) -> None:
+    """Best-effort close and clear cached httplib2 connections on an existing Drive service."""
+    if service is None:
+        return
+    http_obj = getattr(service, "_http", None)
+    if http_obj is None:
+        return
+    inner = getattr(http_obj, "http", http_obj)
+    connections = getattr(inner, "connections", None)
+    if isinstance(connections, dict):
+        for conn in list(connections.values()):
+            close_fn = getattr(conn, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+        connections.clear()
+    close_outer = getattr(http_obj, "close", None)
+    if callable(close_outer):
+        try:
+            close_outer()
+        except Exception:
+            pass
 
 
 @dataclass(frozen=True)
@@ -178,13 +264,16 @@ def load_drive_credentials(
 def build_drive_service(
     drive_config: DriveConfig,
     allow_interactive_oauth: bool = True,
+    http_timeout: float = DEFAULT_DRIVE_HTTP_TIMEOUT_SECONDS,
 ) -> Any:
-    """Build and return a Google Drive v3 API service object."""
+    """Build and return a Google Drive v3 API service object with a fresh httplib2 transport."""
     creds = load_drive_credentials(
         drive_config=drive_config,
         allow_interactive_oauth=allow_interactive_oauth,
     )
-    return build("drive", "v3", credentials=creds)
+    http = httplib2.Http(timeout=http_timeout)
+    authorized_http = google_auth_httplib2.AuthorizedHttp(creds, http=http)
+    return build("drive", "v3", http=authorized_http, cache_discovery=False)
 
 
 def _escape_query_literal(value: str) -> str:
@@ -200,9 +289,25 @@ class GoogleDriveClient:
         "pclips": "pclips",
     }
 
-    def __init__(self, service: Any, config: DriveConfig) -> None:
+    def __init__(
+        self,
+        service: Any,
+        config: DriveConfig,
+        *,
+        allow_interactive_oauth: bool = True,
+        http_timeout: float = DEFAULT_DRIVE_HTTP_TIMEOUT_SECONDS,
+        max_attempts: int = DEFAULT_DRIVE_MAX_ATTEMPTS,
+        service_factory: Callable[[], Any] | None = None,
+        sleep_fn: Callable[[float], None] | None = None,
+    ) -> None:
         self.service = service
         self.config = config
+        self._allow_interactive_oauth = allow_interactive_oauth
+        self._http_timeout = float(http_timeout)
+        self._max_attempts = max(1, int(max_attempts))
+        self._service_factory = service_factory
+        self._sleep = sleep_fn or time.sleep
+        self._rebuild_count = 0
         self._folder_cache: dict[str, str] = {}
         if config.aclips_folder_id:
             self._folder_cache["aclips"] = config.aclips_folder_id
@@ -220,9 +325,143 @@ class GoogleDriveClient:
         cls,
         config: DriveConfig,
         allow_interactive_oauth: bool = True,
+        *,
+        http_timeout: float = DEFAULT_DRIVE_HTTP_TIMEOUT_SECONDS,
+        max_attempts: int = DEFAULT_DRIVE_MAX_ATTEMPTS,
     ) -> GoogleDriveClient:
-        service = build_drive_service(config, allow_interactive_oauth=allow_interactive_oauth)
-        return cls(service=service, config=config)
+        factory = lambda: build_drive_service(
+            config,
+            allow_interactive_oauth=allow_interactive_oauth,
+            http_timeout=http_timeout,
+        )
+        service = factory()
+        return cls(
+            service=service,
+            config=config,
+            allow_interactive_oauth=allow_interactive_oauth,
+            http_timeout=http_timeout,
+            max_attempts=max_attempts,
+            service_factory=factory,
+        )
+
+    def _current_http(self) -> Any | None:
+        return getattr(self.service, "_http", None)
+
+    def _refresh_service_credentials_if_needed(self) -> None:
+        http_obj = self._current_http()
+        creds = getattr(http_obj, "credentials", None)
+        if creds is None:
+            return
+        if getattr(creds, "expired", False) and getattr(creds, "refresh_token", None):
+            logger.info("Refreshing expired Google Drive OAuth token during transport reset.")
+            creds.refresh(Request())
+            if self.config.token_file.is_file() or self._service_factory is not None:
+                try:
+                    write_private_text(self.config.token_file, creds.to_json())
+                except OSError:
+                    pass
+
+    def _rebuild_service(self) -> None:
+        """Close broken transport sockets and rebuild the Drive service + OAuth transport."""
+        _close_service_transport(self.service)
+        if self._service_factory is not None:
+            self.service = self._service_factory()
+        elif self.config.credentials_file.is_file() or self.config.token_file.is_file():
+            self.service = build_drive_service(
+                self.config,
+                allow_interactive_oauth=self._allow_interactive_oauth,
+                http_timeout=self._http_timeout,
+            )
+        else:
+            self._refresh_service_credentials_if_needed()
+        self._rebuild_count += 1
+
+    @staticmethod
+    def _compute_backoff(attempt: int) -> float:
+        base = min(30.0, float(2 ** max(0, attempt - 1)))
+        return base + random.uniform(0.0, 0.5 * base)
+
+    def _execute_single_request(
+        self,
+        req: Any,
+        *,
+        max_attempts: int | None = None,
+    ) -> Any:
+        """Execute a single Drive HttpRequest (or resumable upload loop) cleanly."""
+        attempts_limit = max(1, int(max_attempts if max_attempts is not None else self._max_attempts))
+        if callable(getattr(req, "next_chunk", None)) and getattr(req, "resumable", None) is not None:
+            response = None
+            chunk_attempt = 0
+            while response is None:
+                try:
+                    _, response = req.next_chunk(http=self._current_http())
+                except Exception as chunk_exc:
+                    if not _is_transient_drive_error(chunk_exc):
+                        raise
+                    chunk_attempt += 1
+                    # If resumable session hasn't started or chunk retries are exhausted,
+                    # bubble out so _execute_with_retry recreates MediaFileUpload & request cleanly.
+                    if getattr(req, "resumable_uri", None) is None or chunk_attempt >= attempts_limit:
+                        raise
+                    delay = self._compute_backoff(chunk_attempt)
+                    logger.warning(
+                        "Google Drive resumable upload transient error (%s, chunk retry %d/%d); "
+                        "rebuilding transport and resuming in %.2fs: %s",
+                        type(chunk_exc).__name__,
+                        chunk_attempt,
+                        attempts_limit,
+                        delay,
+                        redact_secrets(str(chunk_exc)),
+                    )
+                    self._rebuild_service()
+                    if delay > 0:
+                        self._sleep(delay)
+            return response
+        if callable(getattr(req, "execute", None)):
+            return req.execute()
+        return req
+
+    def _execute_with_retry(
+        self,
+        request_factory: Callable[[], Any],
+        *,
+        max_attempts: int = DEFAULT_DRIVE_MAX_ATTEMPTS,
+    ) -> Any:
+        """Execute a Drive API request/operation with transport rebuild + exponential backoff."""
+        attempts_limit = max(1, int(max_attempts if max_attempts != DEFAULT_DRIVE_MAX_ATTEMPTS else self._max_attempts))
+        last_exc: Exception | None = None
+        for attempt in range(1, attempts_limit + 1):
+            try:
+                req = request_factory()
+                return self._execute_single_request(req, max_attempts=attempts_limit)
+            except Exception as exc:
+                last_exc = exc
+                if not _is_transient_drive_error(exc) or attempt >= attempts_limit:
+                    raise
+                delay = self._compute_backoff(attempt)
+                logger.warning(
+                    "Google Drive API transient error (%s, attempt %d/%d); "
+                    "rebuilding transport and retrying in %.2fs: %s",
+                    type(exc).__name__,
+                    attempt,
+                    attempts_limit,
+                    delay,
+                    redact_secrets(str(exc)),
+                )
+                try:
+                    self._rebuild_service()
+                except Exception as rebuild_exc:
+                    if not _is_transient_drive_error(rebuild_exc):
+                        raise
+                    logger.warning(
+                        "Google Drive transport rebuild hit transient error (%s): %s",
+                        type(rebuild_exc).__name__,
+                        redact_secrets(str(rebuild_exc)),
+                    )
+                if delay > 0:
+                    self._sleep(delay)
+        assert last_exc is not None
+        raise last_exc
 
     def _stage_folder_name(self, stage: str) -> str:
         key = stage.strip().lower()
@@ -245,26 +484,20 @@ class GoogleDriveClient:
         if parent_id:
             q_parts.append(f"'{_escape_query_literal(parent_id)}' in parents")
 
-        resp = (
-            self.service.files()
-            .list(
+        resp = self._execute_with_retry(
+            lambda: self.service.files().list(
                 q=" and ".join(q_parts),
                 fields="files(id, name)",
                 pageSize=10,
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,
             )
-            .execute()
         )
         files = resp.get("files") or []
         return str(files[0]["id"]) if files else None
 
-    def ensure_folder(self, folder_name: str, parent_id: str | None = None) -> str:
-        """Find or create a folder by name in Drive and return its folder ID."""
-        existing_id = self.find_folder(folder_name, parent_id=parent_id)
-        if existing_id:
-            return existing_id
-
+    def create_folder(self, folder_name: str, parent_id: str | None = None) -> str:
+        """Create a Google Drive folder with retry protection and return its folder ID."""
         body: dict[str, Any] = {
             "name": folder_name,
             "mimeType": FOLDER_MIME_TYPE,
@@ -272,14 +505,23 @@ class GoogleDriveClient:
         if parent_id:
             body["parents"] = [parent_id]
 
-        created = (
-            self.service.files()
-            .create(body=body, fields="id, name", supportsAllDrives=True)
-            .execute()
+        created = self._execute_with_retry(
+            lambda: self.service.files().create(
+                body=body,
+                fields="id, name",
+                supportsAllDrives=True,
+            )
         )
         folder_id = str(created["id"])
         logger.info("Created Google Drive folder '%s' (%s).", folder_name, folder_id)
         return folder_id
+
+    def ensure_folder(self, folder_name: str, parent_id: str | None = None) -> str:
+        """Find or create a folder by name in Drive and return its folder ID."""
+        existing_id = self.find_folder(folder_name, parent_id=parent_id)
+        if existing_id:
+            return existing_id
+        return self.create_folder(folder_name, parent_id=parent_id)
 
     def resolve_folder_id(self, stage_or_id: str) -> str:
         """Resolve 'Aclips'/'Cclips'/'Pclips'/'Uploaded'/'Music'/'State' or pass through a folder ID."""
@@ -336,7 +578,9 @@ class GoogleDriveClient:
 
     def get_storage_quota(self) -> DriveQuotaInfo:
         """Query Google Drive about.get(fields='storageQuota,user') for quota & free space."""
-        resp = self.service.about().get(fields="storageQuota,user").execute()
+        resp = self._execute_with_retry(
+            lambda: self.service.about().get(fields="storageQuota,user")
+        )
         sq = resp.get("storageQuota") or {}
         user = resp.get("user") or {}
         raw_limit = sq.get("limit")
@@ -439,9 +683,9 @@ class GoogleDriveClient:
         results: list[DriveFile] = []
         page_token: str | None = None
         while True:
-            resp = (
-                self.service.files()
-                .list(
+            cur_page_token = page_token
+            resp = self._execute_with_retry(
+                lambda: self.service.files().list(
                     q=" and ".join(q_parts),
                     fields=(
                         "nextPageToken, "
@@ -450,11 +694,10 @@ class GoogleDriveClient:
                     ),
                     orderBy=order_by,
                     pageSize=page_size,
-                    pageToken=page_token,
+                    pageToken=cur_page_token,
                     supportsAllDrives=True,
                     includeItemsFromAllDrives=True,
                 )
-                .execute()
             )
             for item in resp.get("files") or []:
                 results.append(DriveFile.from_api(item))
@@ -470,9 +713,8 @@ class GoogleDriveClient:
             f"'{_escape_query_literal(folder_id)}' in parents "
             f"and name = '{_escape_query_literal(filename)}' and trashed = false"
         )
-        resp = (
-            self.service.files()
-            .list(
+        resp = self._execute_with_retry(
+            lambda: self.service.files().list(
                 q=q,
                 fields=(
                     "files(id, name, mimeType, size, createdTime, modifiedTime, "
@@ -482,7 +724,6 @@ class GoogleDriveClient:
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,
             )
-            .execute()
         )
         items = resp.get("files") or []
         return DriveFile.from_api(items[0]) if items else None
@@ -497,7 +738,7 @@ class GoogleDriveClient:
         description: str | None = None,
         overwrite: bool = True,
     ) -> DriveFile:
-        """Upload a local file to a Drive stage folder (resumable upload)."""
+        """Upload a local file to a Drive stage folder (resumable upload with retry)."""
         local_path = Path(local_path)
         if not local_path.is_file():
             raise FileNotFoundError(f"Local file not found for Drive upload: {local_path}")
@@ -507,57 +748,52 @@ class GoogleDriveClient:
         guessed_mime, _ = mimetypes.guess_type(str(local_path))
         resolved_mime = mimetype or guessed_mime or "application/octet-stream"
 
-        media = MediaFileUpload(
-            str(local_path),
-            mimetype=resolved_mime,
-            chunksize=DEFAULT_CHUNK_SIZE,
-            resumable=True,
+        existing = self.find_file_in_folder(folder_id, target_name) if overwrite else None
+        metadata: dict[str, Any] = {"name": target_name}
+        if app_properties is not None:
+            metadata["appProperties"] = app_properties
+        if description is not None:
+            metadata["description"] = description
+        fields = (
+            "id, name, mimeType, size, createdTime, modifiedTime, "
+            "parents, appProperties, description"
         )
-        try:
-            existing = self.find_file_in_folder(folder_id, target_name) if overwrite else None
-            metadata: dict[str, Any] = {"name": target_name}
-            if app_properties is not None:
-                metadata["appProperties"] = app_properties
-            if description is not None:
-                metadata["description"] = description
+        if existing is not None:
+            logger.info("Updating existing Drive file '%s' (%s)...", target_name, existing.id)
+        else:
+            metadata["parents"] = [folder_id]
 
-            if existing is not None:
-                logger.info("Updating existing Drive file '%s' (%s)...", target_name, existing.id)
-                updated = (
-                    self.service.files()
-                    .update(
+        def _do_upload() -> Any:
+            media = MediaFileUpload(
+                str(local_path),
+                mimetype=resolved_mime,
+                chunksize=DEFAULT_CHUNK_SIZE,
+                resumable=True,
+            )
+            try:
+                if existing is not None:
+                    req = self.service.files().update(
                         fileId=existing.id,
                         body=metadata,
                         media_body=media,
-                        fields=(
-                            "id, name, mimeType, size, createdTime, modifiedTime, "
-                            "parents, appProperties, description"
-                        ),
+                        fields=fields,
                         supportsAllDrives=True,
                     )
-                    .execute()
-                )
-                return DriveFile.from_api(updated)
+                else:
+                    req = self.service.files().create(
+                        body=metadata,
+                        media_body=media,
+                        fields=fields,
+                        supportsAllDrives=True,
+                    )
+                return self._execute_single_request(req)
+            finally:
+                fd = getattr(media, "_fd", None)
+                if fd is not None and not fd.closed:
+                    fd.close()
 
-            metadata["parents"] = [folder_id]
-            created = (
-                self.service.files()
-                .create(
-                    body=metadata,
-                    media_body=media,
-                    fields=(
-                        "id, name, mimeType, size, createdTime, modifiedTime, "
-                        "parents, appProperties, description"
-                    ),
-                    supportsAllDrives=True,
-                )
-                .execute()
-            )
-            return DriveFile.from_api(created)
-        finally:
-            fd = getattr(media, "_fd", None)
-            if fd is not None and not fd.closed:
-                fd.close()
+        result_payload = self._execute_with_retry(_do_upload)
+        return DriveFile.from_api(result_payload)
 
     def upload_clip_with_metadata(
         self,
@@ -585,26 +821,33 @@ class GoogleDriveClient:
         return video_file, meta_file
 
     def download_file(self, file_id: str, destination_path: Path) -> Path:
-        """Download a Drive file by fileId into destination_path."""
+        """Download a Drive file by fileId into destination_path with retry protection."""
         destination_path = Path(destination_path)
         destination_path.parent.mkdir(parents=True, exist_ok=True)
-        request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
-        with io.FileIO(str(destination_path), mode="wb") as fh:
-            downloader = MediaIoBaseDownload(fh, request, chunksize=DEFAULT_CHUNK_SIZE)
-            done = False
-            while not done:
-                _, done = downloader.next_chunk()
-        return destination_path
+
+        def _do_download() -> Path:
+            request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
+            with io.FileIO(str(destination_path), mode="wb") as fh:
+                downloader = MediaIoBaseDownload(fh, request, chunksize=DEFAULT_CHUNK_SIZE)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
+            return destination_path
+
+        return self._execute_with_retry(_do_download)
 
     def read_json_file(self, file_id: str) -> dict[str, Any]:
         """Download a small JSON file from Drive into memory and parse it."""
-        request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
-        buf = io.BytesIO()
-        downloader = MediaIoBaseDownload(buf, request, chunksize=DEFAULT_CHUNK_SIZE)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        return json.loads(buf.getvalue().decode("utf-8"))
+        def _do_read_json() -> dict[str, Any]:
+            request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, request, chunksize=DEFAULT_CHUNK_SIZE)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            return json.loads(buf.getvalue().decode("utf-8"))
+
+        return self._execute_with_retry(_do_read_json)
 
     def move_file(
         self,
@@ -617,16 +860,17 @@ class GoogleDriveClient:
         if remove_from_folder:
             remove_parents = self.resolve_folder_id(remove_from_folder)
         else:
-            meta = (
-                self.service.files()
-                .get(fileId=file_id, fields="parents", supportsAllDrives=True)
-                .execute()
+            meta = self._execute_with_retry(
+                lambda: self.service.files().get(
+                    fileId=file_id,
+                    fields="parents",
+                    supportsAllDrives=True,
+                )
             )
             remove_parents = ",".join(meta.get("parents") or [])
 
-        updated = (
-            self.service.files()
-            .update(
+        updated = self._execute_with_retry(
+            lambda: self.service.files().update(
                 fileId=file_id,
                 addParents=target_id,
                 removeParents=remove_parents,
@@ -636,15 +880,13 @@ class GoogleDriveClient:
                 ),
                 supportsAllDrives=True,
             )
-            .execute()
         )
         return DriveFile.from_api(updated)
 
     def update_app_properties(self, file_id: str, app_properties: dict[str, str]) -> DriveFile:
         """Update Drive appProperties on an existing file."""
-        updated = (
-            self.service.files()
-            .update(
+        updated = self._execute_with_retry(
+            lambda: self.service.files().update(
                 fileId=file_id,
                 body={"appProperties": app_properties},
                 fields=(
@@ -653,7 +895,6 @@ class GoogleDriveClient:
                 ),
                 supportsAllDrives=True,
             )
-            .execute()
         )
         return DriveFile.from_api(updated)
 
@@ -668,8 +909,6 @@ class GoogleDriveClient:
         """Upload in-memory JSON payload directly to a Drive folder."""
         folder_id = self.resolve_folder_id(folder)
         raw_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-        buf = io.BytesIO(raw_bytes)
-        media = MediaIoBaseUpload(buf, mimetype="application/json", resumable=False)
         existing = self.find_file_in_folder(folder_id, filename) if overwrite else None
         metadata: dict[str, Any] = {"name": filename}
         if app_properties is not None:
@@ -678,36 +917,38 @@ class GoogleDriveClient:
             "id, name, mimeType, size, createdTime, modifiedTime, "
             "parents, appProperties, description"
         )
-        if existing is not None:
-            updated = (
-                self.service.files()
-                .update(
+        if existing is None:
+            metadata["parents"] = [folder_id]
+
+        def _do_upload_json() -> Any:
+            buf = io.BytesIO(raw_bytes)
+            media = MediaIoBaseUpload(buf, mimetype="application/json", resumable=False)
+            if existing is not None:
+                req = self.service.files().update(
                     fileId=existing.id,
                     body=metadata,
                     media_body=media,
                     fields=fields,
                     supportsAllDrives=True,
                 )
-                .execute()
-            )
-            return DriveFile.from_api(updated)
-        metadata["parents"] = [folder_id]
-        created = (
-            self.service.files()
-            .create(
-                body=metadata,
-                media_body=media,
-                fields=fields,
-                supportsAllDrives=True,
-            )
-            .execute()
-        )
-        return DriveFile.from_api(created)
+            else:
+                req = self.service.files().create(
+                    body=metadata,
+                    media_body=media,
+                    fields=fields,
+                    supportsAllDrives=True,
+                )
+            return self._execute_single_request(req)
+
+        result_payload = self._execute_with_retry(_do_upload_json)
+        return DriveFile.from_api(result_payload)
 
     def delete_file(self, file_id: str, trash_fallback: bool = True) -> str:
         """Permanently delete a Drive file, falling back to Trash on Shared Drive 403 permissions."""
         try:
-            self.service.files().delete(fileId=file_id, supportsAllDrives=True).execute()
+            self._execute_with_retry(
+                lambda: self.service.files().delete(fileId=file_id, supportsAllDrives=True)
+            )
             return "deleted"
         except Exception as exc:
             if _is_http_status(exc, 404):
@@ -718,11 +959,13 @@ class GoogleDriveClient:
                     "Permanent delete denied (403) for Drive file %s; falling back to Trash.",
                     file_id,
                 )
-                self.service.files().update(
-                    fileId=file_id,
-                    body={"trashed": True},
-                    supportsAllDrives=True,
-                ).execute()
+                self._execute_with_retry(
+                    lambda: self.service.files().update(
+                        fileId=file_id,
+                        body={"trashed": True},
+                        supportsAllDrives=True,
+                    )
+                )
                 return "trashed"
             raise
 
@@ -740,10 +983,12 @@ class GoogleDriveClient:
             if permanent:
                 outcomes[label] = self.delete_file(fid, trash_fallback=True)
             else:
-                self.service.files().update(
-                    fileId=fid,
-                    body={"trashed": True},
-                    supportsAllDrives=True,
-                ).execute()
+                self._execute_with_retry(
+                    lambda target_id=fid: self.service.files().update(
+                        fileId=target_id,
+                        body={"trashed": True},
+                        supportsAllDrives=True,
+                    )
+                )
                 outcomes[label] = "trashed"
         return outcomes

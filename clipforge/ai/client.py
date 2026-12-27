@@ -338,6 +338,7 @@ class UniversalLLMClient:
         http_post: Callable[..., Any] | None = None,
         http_get: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
+        include_env_fallbacks: bool = False,
     ) -> None:
         self.config = config or AIConfig()
         self._environ = environ
@@ -346,9 +347,13 @@ class UniversalLLMClient:
         self._http_post = http_post
         self._http_get = http_get
         self._sleep = sleep_fn or time.sleep
+        self._include_env_fallbacks = bool(include_env_fallbacks)
 
     def resolve_targets(self) -> list[ResolvedProviderTarget]:
-        return self.config.resolve_targets(environ=self._environ)
+        return self.config.resolve_targets(
+            environ=self._environ,
+            include_env_fallbacks=self._include_env_fallbacks,
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -412,13 +417,14 @@ class UniversalLLMClient:
         get_fn = explicit_get_fn or _DEFAULT_HTTP_GET
         secrets = self.config.all_known_secrets(environ=self._environ)
         explicit_fallbacks = bool(self.config.fallback_providers)
-        max_gemini_transient_hops = 2
 
         errors: list[str] = []
         total_attempts = 0
         tried_by_target_idx: list[set[str]] = []
 
         for target_idx, target in enumerate(targets):
+            has_later_target = target_idx < (len(targets) - 1)
+            max_gemini_transient_hops = 2 if has_later_target else len(GEMINI_FALLBACK_MODELS)
             model_queue: list[str] = [target.model]
             tried_models: set[str] = set()
             tried_by_target_idx.append(tried_models)
@@ -699,6 +705,7 @@ class UniversalLLMClient:
                 if (
                     cur_target.protocol == "gemini"
                     and not explicit_fallbacks
+                    and has_later_target
                     and transient_hops >= max_gemini_transient_hops
                 ):
                     break

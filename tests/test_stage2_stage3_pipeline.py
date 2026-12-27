@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from dataclasses import replace
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import yaml
 
 from clipforge.config import (
     DownloadConfig,
@@ -467,9 +469,54 @@ def test_stage2_plan_worker_finalize_matrix_dag_and_music_preassign(tmp_path: Pa
     assert plan["storage_mode"] == "lite_15gb"
     assert plan["worker_count"] == 3
     assert plan["selected_count"] == 5
+    assert plan["plan_file_id"]
     gh_text = gh_out.read_text(encoding="utf-8")
     assert "has_work=true" in gh_text
-    assert "worker_indices=[0, 1, 2]" in gh_text
+    assert "worker_csv=0,1,2" in gh_text
+    assert f"plan_file_id={plan['plan_file_id']}" in gh_text
+    assert "worker_indices=" not in gh_text
+    for forbidden_ch in ("[", "]", "{", "}"):
+        assert forbidden_ch not in gh_text
+
+    # Empty Aclips/ emits has_work=false and empty worker_csv='' with zero brackets/braces
+    for f in list(drive.list_files("Aclips")):
+        drive.delete_file(f.id)
+    gh_empty_out = tmp_path / "gh_output_empty.txt"
+    with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
+        empty_plan = stage2_plan(
+            cfg,
+            run_id="run_matrix_empty",
+            github_output_path=gh_empty_out,
+            drive_client=drive,
+        )
+    assert empty_plan["worker_count"] == 0
+    assert empty_plan["selected_count"] == 0
+    gh_empty_text = gh_empty_out.read_text(encoding="utf-8")
+    assert "has_work=false" in gh_empty_text
+    assert "worker_csv=\n" in gh_empty_text
+    for forbidden_ch in ("[", "]", "{", "}"):
+        assert forbidden_ch not in gh_empty_text
+
+    # Re-seed Aclips/ for worker execution below by cloning plan items from initial run
+    for i in range(5):
+        raw = _make_extracted_clip(
+            seed_dir,
+            clip_id=f"clip_mat_{i}",
+            channel_id=f"UC_{i}",
+            channel_name=f"Channel{i}",
+            video_id=f"vid_{i}",
+            start_sec=10.0 * (i + 1),
+            end_sec=40.0 * (i + 1),
+            score=0.95 - i * 0.03,
+        )
+        drive.upload_clip_with_metadata(raw, folder="Aclips")
+    with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
+        plan = stage2_plan(
+            cfg,
+            run_id="run_matrix_001",
+            manifest_output=plan_path,
+            drive_client=drive,
+        )
 
     all_shard_ids = [c["clip_id"] for w in plan["workers"] for c in w["clips"]]
     assert len(all_shard_ids) == 5
@@ -802,3 +849,180 @@ def test_manual_long_video_sections_cleanup_and_cli_lazy_imports(tmp_path: Path)
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_stage1_ingest_persists_checkpoint_when_clip_upload_exhausts_retries(tmp_path: Path) -> None:
+    """If an individual clip upload still fails after all Drive retries, ingestion_state.json is saved."""
+    cfg = load_config(Path("config.json"))
+    assert cfg.moments is not None and cfg.drive is not None and cfg.schedule is not None
+    cfg = replace(
+        cfg,
+        channels=[],
+        download=replace(
+            cfg.download,
+            output_dir=tmp_path / "dl",
+            chunks_dir=tmp_path / "ch",
+            long_video_threshold_seconds=7200,
+        ),
+        moments=replace(
+            cfg.moments,
+            clips_dir=tmp_path / "aclips",
+            clip_history_file=tmp_path / "clip_history.json",
+        ),
+        drive=replace(cfg.drive, token_file=tmp_path / "tok.json", credentials_file=tmp_path / "cred.json"),
+        schedule=replace(cfg.schedule, timezone="UTC", state_file=tmp_path / "sched.json"),
+    )
+
+    service = _QuotaAndErrorDriveService()
+    drive = GoogleDriveClient(service=service, config=cfg.drive, sleep_fn=lambda _: None, max_attempts=2)
+    video = ScannedVideo(
+        channel_name="Speed",
+        channel_id="UC_1",
+        video_id="vid_fail_upload",
+        title="Stream",
+        url="https://www.youtube.com/watch?v=vid_fail_upload",
+        live_status="was_live",
+        was_live=True,
+        duration_seconds=9000.0,
+        published_at=datetime(2026, 12, 26, 1, 0, tzinfo=timezone.utc),
+        effective_at=datetime(2026, 12, 26, 1, 0, tzinfo=timezone.utc),
+    )
+
+    def _fake_section(*_args: object, **kwargs: object) -> SectionDownloadResult:
+        s = float(kwargs["start_seconds"])
+        e = float(kwargs["end_seconds"])
+        p_idx = int(kwargs["part_index"])
+        p = tmp_path / "dl" / f"part{p_idx:03d}.mp4"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"part")
+        return SectionDownloadResult(
+            file_path=p,
+            requested_start_sec=s,
+            requested_end_sec=e,
+            actual_duration_sec=e - s,
+        )
+
+    part_call = {"count": 0}
+    checkpoint_seen_on_part0 = {"exists": False}
+
+    def _fake_extract(chunk_path: Path, moments_cfg: MomentsConfig, **kwargs: object) -> list[ExtractedClip]:
+        idx = part_call["count"]
+        part_call["count"] += 1
+        c = _make_extracted_clip(
+            moments_cfg.clips_dir,
+            clip_id=f"clip_p{idx}",
+            channel_id="UC_1",
+            channel_name="Speed",
+            video_id="vid_fail_upload",
+            start_sec=10.0 + idx * 5400.0,
+            end_sec=40.0 + idx * 5400.0,
+            score=0.9,
+        )
+        on_clip = kwargs.get("on_clip_extracted")
+        if callable(on_clip):
+            on_clip(c)
+        if idx == 0:
+            checkpoint_seen_on_part0["exists"] = (tmp_path / "ingestion_state.json").is_file()
+        return [c]
+
+    def _fail_first_clip_only(clip: ExtractedClip, folder: str = "Aclips", overwrite: bool = True) -> tuple[object, object]:
+        if clip.clip_id == "clip_p0":
+            raise BrokenPipeError(32, "Broken pipe")
+        return GoogleDriveClient.upload_clip_with_metadata(drive, clip, folder=folder, overwrite=overwrite)
+
+    with (
+        patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader),
+        patch("clipforge.scheduler.pipeline_stages.scan_channels_sequentially", return_value=[video]),
+        patch(
+            "clipforge.scheduler.pipeline_stages.extract_youtube_metadata_resilient",
+            return_value={"id": "vid_fail_upload", "duration": 9000.0},
+        ),
+        patch("clipforge.scheduler.pipeline_stages.download_video_section", side_effect=_fake_section),
+        patch("clipforge.scheduler.pipeline_stages.extract_best_moments", side_effect=_fake_extract),
+        patch.object(drive, "upload_clip_with_metadata", side_effect=_fail_first_clip_only),
+    ):
+        report = run_stage1_ingest(
+            cfg,
+            force_window=True,
+            upload_drive=True,
+            dry_run=False,
+            drive_client=drive,
+        )
+
+    assert report["executed"] is True
+    assert checkpoint_seen_on_part0["exists"] is True
+    assert report["uploaded_to_aclips"] == 1
+    assert len(report["upload_failures"]) == 1
+    assert report["upload_failures"][0]["clip_id"] == "clip_p0"
+    # Checkpoint MUST be saved locally and synced to Drive even after clip upload exhaustion
+    ing_file = tmp_path / "ingestion_state.json"
+    assert ing_file.is_file()
+    saved = json.loads(ing_file.read_text(encoding="utf-8"))
+    assert "vid_fail_upload" in saved["videos"]
+    assert "vid_fail_upload" in report["completed_videos"]
+
+
+def test_edit_pipeline_and_all_workflows_yaml_bracket_free_and_security() -> None:
+    root = Path(__file__).resolve().parent.parent
+    workflows_dir = root / ".github" / "workflows"
+    workflow_files = sorted(workflows_dir.glob("*.yml"))
+    assert len(workflow_files) == 9
+
+    for wf_path in workflow_files:
+        raw = wf_path.read_text(encoding="utf-8")
+        doc = yaml.safe_load(raw)
+        assert isinstance(doc, dict), f"{wf_path.name} failed YAML parse"
+        has_perms = "permissions" in doc or any(
+            isinstance(j, dict) and "permissions" in j for j in (doc.get("jobs") or {}).values()
+        )
+        assert has_perms, f"{wf_path.name} missing explicit permissions"
+        for job_name, job in (doc.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                run_block = step.get("run") or ""
+                assert "${{" not in run_block, (
+                    f"{wf_path.name} job '{job_name}' has expression inside run: block"
+                )
+
+    edit_raw = (workflows_dir / "edit-pipeline.yml").read_text(encoding="utf-8")
+    edit_doc = yaml.safe_load(edit_raw)
+    assert "worker_indices" not in edit_raw
+
+    plan_job = edit_doc["jobs"]["stage2-plan"]
+    assert set(plan_job["outputs"].keys()) == {
+        "run_id",
+        "has_work",
+        "worker_csv",
+        "worker_count",
+        "selected_count",
+        "plan_file_id",
+    }
+    plan_env_keys = set()
+    for step in plan_job["steps"]:
+        plan_env_keys.update((step.get("env") or {}).keys())
+    # Minimal Drive credentials only in stage2-plan
+    for forbidden_secret in (
+        "GEMINI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENAI_API_KEY",
+        "YOUTUBE_TOKEN_JSON",
+        "INSTAGRAM_ACCESS_TOKEN",
+        "FACEBOOK_ACCESS_TOKEN",
+        "GMAIL_APP_PASSWORD",
+        "YT_COOKIES_TXT",
+    ):
+        assert forbidden_secret not in plan_env_keys
+
+    edit_job = edit_doc["jobs"]["stage2-edit"]
+    assert "needs.stage2-plan.outputs.has_work == 'true'" in str(edit_job["if"])
+    assert "needs.stage2-plan.outputs.worker_csv != ''" in str(edit_job["if"])
+    assert (
+        edit_job["strategy"]["matrix"]["worker"]
+        == "${{ fromJson(format('[{0}]', needs.stage2-plan.outputs.worker_csv)) }}"
+    )
+    exec_step = next(s for s in edit_job["steps"] if "Execute Stage 2" in s.get("name", ""))
+    assert exec_step["env"]["WORKER_IDX"] == "${{ matrix.worker }}"
+
+    fin_job = edit_doc["jobs"]["stage2-finalize"]
+    assert "always()" in str(fin_job["if"])
+    assert "needs.stage2-plan.outputs.has_work == 'true'" in str(fin_job["if"])
+    assert not re.search(r"worker_indices", edit_raw)

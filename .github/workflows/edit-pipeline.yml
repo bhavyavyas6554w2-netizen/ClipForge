@@ -190,9 +190,10 @@ jobs:
     outputs:
       run_id: ${{ steps.plan.outputs.run_id }}
       has_work: ${{ steps.plan.outputs.has_work }}
-      worker_indices: ${{ steps.plan.outputs.worker_indices }}
+      worker_csv: ${{ steps.plan.outputs.worker_csv }}
       worker_count: ${{ steps.plan.outputs.worker_count }}
       selected_count: ${{ steps.plan.outputs.selected_count }}
+      plan_file_id: ${{ steps.plan.outputs.plan_file_id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -248,13 +249,13 @@ jobs:
 
   stage2-edit:
     needs: stage2-plan
-    if: ${{ vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.outputs.has_work == 'true' }}
+    if: ${{ vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.outputs.has_work == 'true' && needs.stage2-plan.outputs.worker_csv != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
       matrix:
-        worker_index: ${{ fromJson(needs.stage2-plan.outputs.worker_indices) }}
+        worker: ${{ fromJson(format('[{0}]', needs.stage2-plan.outputs.worker_csv)) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -306,7 +307,7 @@ jobs:
           CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
           DRY_RUN: ${{ inputs.dry_run }}
           RUN_ID_VAL: ${{ needs.stage2-plan.outputs.run_id }}
-          WORKER_IDX: ${{ matrix.worker_index }}
+          WORKER_IDX: ${{ matrix.worker }}
         run: |
           mkdir -p temp
           FLAGS=(--run-id "$RUN_ID_VAL" --worker-index "$WORKER_IDX")
@@ -319,7 +320,7 @@ jobs:
 
   stage2-finalize:
     needs: [stage2-plan, stage2-edit]
-    if: ${{ always() && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.outputs.has_work == 'true' }}
+    if: ${{ always() && !cancelled() && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.result == 'success' && needs.stage2-plan.outputs.has_work == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

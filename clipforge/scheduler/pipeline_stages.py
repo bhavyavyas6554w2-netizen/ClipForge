@@ -259,6 +259,14 @@ def _download_section_with_lang_fallback(
         raise
 
 
+def _clean_github_output_scalar(value: Any) -> str:
+    """Format a scalar for $GITHUB_OUTPUT without brackets/braces/newlines (immune to JSON secret scrubbing)."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    text = str("" if value is None else value)
+    return text.translate(str.maketrans("", "", "\r\n{}[]"))
+
+
 def _append_github_outputs(output_path: Path, values: dict[str, Any]) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
@@ -458,16 +466,29 @@ def run_stage1_ingest(
     aclips_cap = quota_eval.aclips_cap
     extracted_count = 0
     uploaded_count = 0
+    upload_failures: list[dict[str, str]] = []
     paused_videos: list[dict[str, str]] = []
     completed_video_ids: list[str] = []
 
     def _sync_state() -> None:
+        ingestion.save()
         if state_store is None:
             return
         if clip_history_path.is_file():
-            state_store.push_from_path("clip_history", clip_history_path)
-        ingestion.save()
-        state_store.push_from_path("ingestion_state", ingestion_state_path)
+            try:
+                state_store.push_from_path("clip_history", clip_history_path)
+            except Exception as exc:
+                logger.warning(
+                    "Failed syncing clip_history.json checkpoint to Drive: %s",
+                    redact_secrets(str(exc)),
+                )
+        try:
+            state_store.push_from_path("ingestion_state", ingestion_state_path)
+        except Exception as exc:
+            logger.warning(
+                "Failed syncing ingestion_state.json checkpoint to Drive: %s",
+                redact_secrets(str(exc)),
+            )
 
     def _process_single_chunk(
         chunk_path: Path,
@@ -480,24 +501,52 @@ def run_stage1_ingest(
 
         def _on_clip(clip: ExtractedClip) -> None:
             nonlocal pending_aclips_count, uploaded_count
+            uploaded_ok = True
             if upload_drive and client is not None:
                 try:
                     client.upload_clip_with_metadata(clip, folder="Aclips")
                     uploaded_count += 1
                     pending_aclips_count += 1
+                except Exception as exc:
+                    uploaded_ok = False
+                    safe_err = redact_secrets(str(exc))
+                    logger.error(
+                        "Failed uploading clip %s to Drive Aclips/ after retries (%s); "
+                        "persisting ingestion_state.json checkpoint.",
+                        clip.clip_id,
+                        safe_err,
+                    )
+                    upload_failures.append(
+                        {
+                            "clip_id": clip.clip_id,
+                            "video_id": cand.video_id,
+                            "error": safe_err,
+                        }
+                    )
+                    ingestion.save()
+                    if state_store is not None:
+                        try:
+                            state_store.push_from_path("ingestion_state", ingestion_state_path)
+                        except Exception as sync_exc:
+                            logger.warning(
+                                "Checkpoint upload to Drive failed after clip error (%s); "
+                                "local ingestion_state.json preserved.",
+                                redact_secrets(str(sync_exc)),
+                            )
                 finally:
                     clip.clip_path.unlink(missing_ok=True)
                     clip.metadata_path.unlink(missing_ok=True)
-            known_history.append(
-                ClipHistoryEntry(
-                    video_id=cand.video_id,
-                    start_sec=clip.start_sec if clip.start_sec is not None else (offset_seconds + clip.start_seconds),
-                    end_sec=clip.end_sec if clip.end_sec is not None else (offset_seconds + clip.end_seconds),
-                    clip_name=clip.clip_id,
-                    created_at=clip.created_at,
-                    stage="aclips",
+            if uploaded_ok:
+                known_history.append(
+                    ClipHistoryEntry(
+                        video_id=cand.video_id,
+                        start_sec=clip.start_sec if clip.start_sec is not None else (offset_seconds + clip.start_seconds),
+                        end_sec=clip.end_sec if clip.end_sec is not None else (offset_seconds + clip.end_seconds),
+                        clip_name=clip.clip_id,
+                        created_at=clip.created_at,
+                        stage="aclips",
+                    )
                 )
-            )
 
         clips = extract_best_moments(
             chunk_path=chunk_path,
@@ -810,6 +859,7 @@ def run_stage1_ingest(
         "paused_videos": paused_videos,
         "raw_clips_extracted": extracted_count,
         "uploaded_to_aclips": uploaded_count,
+        "upload_failures": upload_failures,
         "pending_aclips_after": pending_aclips_count,
     }
 
@@ -924,12 +974,15 @@ def stage2_plan(
         ],
     }
 
+    plan_file_id = ""
     if not dry_run and worker_count > 0:
-        state_store.push_json(
+        uploaded_plan = state_store.push_json(
             plan_filename,
             plan_payload,
             app_properties={"kind": "stage2_plan", "run_id": safe_run[:64]},
         )
+        plan_file_id = _clean_github_output_scalar(getattr(uploaded_plan, "id", "") or "")
+    plan_payload["plan_file_id"] = plan_file_id
 
     if manifest_output is not None:
         manifest_output = Path(manifest_output)
@@ -937,15 +990,17 @@ def stage2_plan(
         manifest_output.write_text(json.dumps(plan_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     if github_output_path is not None:
+        worker_csv = ",".join(str(i) for i in range(worker_count))
         _append_github_outputs(
             Path(github_output_path),
             {
-                "run_id": resolved_run_id,
-                "plan_filename": plan_filename,
-                "worker_count": worker_count,
-                "selected_count": len(selected_items),
+                "run_id": _clean_github_output_scalar(resolved_run_id),
+                "plan_filename": _clean_github_output_scalar(plan_filename),
+                "plan_file_id": plan_file_id,
+                "worker_count": int(worker_count),
+                "selected_count": int(len(selected_items)),
                 "has_work": worker_count > 0,
-                "worker_indices": list(range(worker_count)),
+                "worker_csv": worker_csv,
             },
         )
 

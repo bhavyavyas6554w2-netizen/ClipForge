@@ -232,6 +232,8 @@ def classify_failure(
     # Optional LLM tie-breaker for ambiguous logs (auth_or_config_error above already won if matched)
     if llm_client is not None and llm_client.is_configured:
         try:
+            raw_timeout = int(getattr(llm_client.config, "timeout_seconds", 45) or 45)
+            eff_timeout = min(45, max(10, raw_timeout))
             resp = llm_client.chat_json(
                 system_prompt=(
                     "Classify this sanitized CI failure log into exactly one category: "
@@ -243,6 +245,7 @@ def classify_failure(
                     f"Failed steps: {', '.join(parsed_log.failed_steps)}\n"
                     f"Log excerpt:\n{parsed_log.error_tail[:6000]}"
                 ),
+                timeout_seconds=eff_timeout,
                 required_keys=("category", "reason"),
             )
             data = resp.parsed_json or {}

@@ -9,7 +9,7 @@ import os
 import re
 import subprocess
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -48,6 +48,7 @@ from clipforge.storage.state_store import DriveStateStore
 logger = logging.getLogger(__name__)
 
 SUPPORTED_HEALER_MODES = frozenset({"hybrid", "auto_push", "pr", "dry_run"})
+DEFAULT_HEALER_LLM_TIMEOUT_SECONDS = 45
 _COMMIT_SIG_RE = re.compile(r"Healer-Signature:\s*([0-9a-fA-F]{8,64})")
 _COMMIT_RUN_RE = re.compile(r"Run-ID:\s*(\d+)")
 _MAX_CONTEXT_FILE_CHARS = 6000
@@ -435,6 +436,27 @@ def _gather_file_context(
     return "\n\n".join(chunks)
 
 
+def build_healer_llm_client(
+    ai_cfg: Any,
+    *,
+    environ: Mapping[str, str] | None = None,
+) -> UniversalLLMClient:
+    """Build a resilient multi-model/multi-provider LLM client bounded to 45s per attempt."""
+    raw_timeout = int(
+        getattr(ai_cfg, "timeout_seconds", DEFAULT_HEALER_LLM_TIMEOUT_SECONDS)
+        or DEFAULT_HEALER_LLM_TIMEOUT_SECONDS
+    )
+    eff_timeout = min(DEFAULT_HEALER_LLM_TIMEOUT_SECONDS, max(10, raw_timeout))
+    healer_ai_cfg = replace(ai_cfg, timeout_seconds=eff_timeout)
+    return UniversalLLMClient(
+        healer_ai_cfg,
+        environ=environ,
+        max_retries=1,
+        retry_backoff_seconds=0.5,
+        include_env_fallbacks=True,
+    )
+
+
 def _request_patch_from_llm(
     *,
     llm_client: UniversalLLMClient,
@@ -472,9 +494,15 @@ def _request_patch_from_llm(
             f"{retry_feedback}"
         )
 
+    raw_timeout = int(
+        getattr(llm_client.config, "timeout_seconds", DEFAULT_HEALER_LLM_TIMEOUT_SECONDS)
+        or DEFAULT_HEALER_LLM_TIMEOUT_SECONDS
+    )
+    eff_timeout = min(DEFAULT_HEALER_LLM_TIMEOUT_SECONDS, max(10, raw_timeout))
     resp = llm_client.chat_json(
         system_prompt=system_prompt,
         user_prompt="\n".join(parts),
+        timeout_seconds=eff_timeout,
         required_keys=("diagnosis", "edits"),
     )
     assert resp.parsed_json is not None
@@ -786,7 +814,7 @@ def heal_failed_run(
             repo_root=root,
         )
 
-    client = llm_client or UniversalLLMClient(cfg.ai)
+    client = llm_client or build_healer_llm_client(cfg.ai)
 
     # 2. Classify failure
     classification = classify_failure(parsed_log, llm_client=client)

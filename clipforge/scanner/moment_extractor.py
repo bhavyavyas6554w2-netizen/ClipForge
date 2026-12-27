@@ -49,7 +49,7 @@ HOP_LENGTH = 512
 FRAME_LENGTH = 2048
 
 
-DEFAULT_FREELM_TIMEOUT_SECONDS = 90
+DEFAULT_FREELM_TIMEOUT_SECONDS = 45
 
 
 @dataclass(frozen=True)
@@ -111,9 +111,6 @@ class ScoredMoment:
     hook_title: str
     reason: str
     tags: list[str] = field(default_factory=list)
-
-
-DEFAULT_FREELM_TIMEOUT_SECONDS = 90
 
 
 @dataclass(frozen=True)
@@ -1347,12 +1344,12 @@ def score_candidates_with_freellm(
     use_legacy_freellm_timeout = ai_cfg is None and freellm_cfg is not None
     raw_timeout = int(
         getattr(effective_ai_cfg, "timeout_seconds", None)
-        or (DEFAULT_FREELM_TIMEOUT_SECONDS if use_legacy_freellm_timeout else 45)
+        or DEFAULT_FREELM_TIMEOUT_SECONDS
     )
     eff_timeout = (
         max(DEFAULT_FREELM_TIMEOUT_SECONDS, raw_timeout)
         if use_legacy_freellm_timeout
-        else min(45, max(10, raw_timeout))
+        else min(DEFAULT_FREELM_TIMEOUT_SECONDS, max(10, raw_timeout))
     )
     try:
         client = UniversalLLMClient(

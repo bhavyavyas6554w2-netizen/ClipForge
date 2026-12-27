@@ -114,7 +114,21 @@ class _JumpingFaceDetector:
         return [DetectedFaceBox(x=x, y=y, width=60, height=60, confidence=0.9)]
 
 
-def test_quick_fixes_downloader_and_moment_extractor(tmp_path: Path) -> None:
+def test_quick_fixes_downloader_and_moment_extractor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for var in (
+        "LLM_PROVIDER",
+        "LLM_API_KEY",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "FREELLM_API_KEY",
+        "FREELLM_BASE_URL",
+        "FREELLM_MODEL",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
     dl_cfg = DownloadConfig(output_dir=tmp_path / "dl", chunks_dir=tmp_path / "ch")
     out_dir = dl_cfg.output_dir / "UC1"
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -144,7 +158,7 @@ def test_quick_fixes_downloader_and_moment_extractor(tmp_path: Path) -> None:
     assert "lang" in captured_opts.get("format_sort", [])
     assert "avc1" in captured_opts.get("format", "")
 
-    # FreeLLMAPI read timeout >= 90s even if config passes 30s
+    # FreeLLMAPI read timeout >= 45s even if config passes 30s (updated 45s timeout policy)
     cand = MomentCandidate(
         candidate_id="cand_001",
         start_seconds=0.0,
@@ -172,7 +186,8 @@ def test_quick_fixes_downloader_and_moment_extractor(tmp_path: Path) -> None:
             [cand],
             FreeLLMConfig(api_key="k", base_url="https://example.com/v1", timeout_seconds=30),
         )
-    assert mock_post.call_args.kwargs["timeout"] >= 90
+    assert mock_post.call_args.kwargs["timeout"] >= 45
+    assert mock_post.call_args.kwargs["timeout"] == 45
 
     # WhisperModel enforces device="cpu", compute_type="int8", cpu_threads=2
     moments_cfg = MomentsConfig(clips_dir=tmp_path / "aclips")

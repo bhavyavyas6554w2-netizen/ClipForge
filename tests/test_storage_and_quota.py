@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import ssl
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -280,3 +281,141 @@ def test_drive_state_store_sync_and_parallel_delta_merge(tmp_path: Path) -> None
     state_files = client.list_files("State")
     assert all(not f.name.startswith("delta_run_99_") for f in state_files)
     assert {f.name for f in state_files} == {"clip_history.json", "music_history.json"}
+
+
+def test_drive_client_rebuilds_transport_and_recovers_from_socket_errors(tmp_path: Path) -> None:
+    """GoogleDriveClient recovers from BrokenPipeError / ConnectionResetError / ssl.SSLError by rebuilding service."""
+    drive_cfg = DriveConfig(
+        credentials_file=tmp_path / "credentials.json",
+        token_file=tmp_path / "token.json",
+    )
+    # Seed a persistent underlying store shared across rebuilt service instances
+    backing_service = _QuotaAndErrorDriveService()
+    seed_client = GoogleDriveClient(backing_service, drive_cfg)
+    aclips_id = seed_client.resolve_folder_id("Aclips")
+
+    local_mp4 = tmp_path / "clip_retry.mp4"
+    local_mp4.write_bytes(b"video-bytes-for-drive-retry")
+    dl_dest = tmp_path / "downloaded_retry.mp4"
+
+    class _FlakyDriveService:
+        def __init__(self, fail_plan: dict[str, list[Exception]], service_idx: int) -> None:
+            self._fail_plan = fail_plan
+            self._idx = service_idx
+            self.closed = False
+            self._http = MagicMock()
+            self._http.http = MagicMock()
+            self._http.http.connections = {"https:www.googleapis.com:443": MagicMock()}
+
+        def _maybe_raise(self, op: str) -> None:
+            queue = self._fail_plan.get(op)
+            if queue:
+                raise queue.pop(0)
+
+        def about(self) -> _FlakyDriveService:
+            return self
+
+        def files(self) -> _FlakyDriveService:
+            return self
+
+        def get(self, **kwargs: object) -> object:
+            self._maybe_raise("get")
+            return backing_service.get(**kwargs)
+
+        def list(self, **kwargs: object) -> object:
+            q = str(kwargs.get("q") or "")
+            op = "find_file_in_folder" if "name = '" in q and "trashed = false" in q else "list_files"
+            self._maybe_raise(op)
+            return backing_service.list(**kwargs)
+
+        def create(self, **kwargs: object) -> object:
+            self._maybe_raise("upload_file")
+            return backing_service.create(**kwargs)
+
+        def update(self, **kwargs: object) -> object:
+            self._maybe_raise("upload_file")
+            return backing_service.update(**kwargs)
+
+        def get_media(self, **kwargs: object) -> object:
+            self._maybe_raise("download_file")
+            return backing_service.get_media(**kwargs)
+
+        def delete(self, **kwargs: object) -> object:
+            self._maybe_raise("delete_file")
+            return backing_service.delete(**kwargs)
+
+    fail_plan: dict[str, list[Exception]] = {
+        "find_file_in_folder": [BrokenPipeError(32, "Broken pipe")],
+        "upload_file": [ConnectionResetError(104, "Connection reset by peer")],
+        "download_file": [ssl.SSLError("EOF occurred in violation of protocol")],
+        "list_files": [TimeoutError("timed out")],
+        "get": [BrokenPipeError(32, "Broken pipe on quota")],
+        "delete_file": [ConnectionAbortedError("Software caused connection abort")],
+    }
+    built_services: list[_FlakyDriveService] = []
+
+    def _service_factory() -> _FlakyDriveService:
+        svc = _FlakyDriveService(fail_plan, len(built_services) + 1)
+        built_services.append(svc)
+        return svc
+
+    sleep_calls: list[float] = []
+    client = GoogleDriveClient(
+        service=_service_factory(),
+        config=drive_cfg,
+        service_factory=_service_factory,
+        sleep_fn=sleep_calls.append,
+        max_attempts=5,
+    )
+
+    # 1. find_file_in_folder recovers from BrokenPipeError and rebuilds service
+    assert client.find_file_in_folder(aclips_id, "missing.mp4") is None
+    assert client._rebuild_count == 1
+    assert len(built_services) == 2
+
+    # 2. upload_file recovers from ConnectionResetError (and closes/recreates MediaFileUpload cleanly)
+    uploaded = client.upload_file(local_mp4, folder=aclips_id, mimetype="video/mp4")
+    assert uploaded.name == "clip_retry.mp4"
+    assert client._rebuild_count == 2
+
+    # 3. download_file recovers from ssl.SSLError
+    with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
+        out_path = client.download_file(uploaded.id, dl_dest)
+    assert out_path.read_bytes() == b"video-bytes-for-drive-retry"
+    assert client._rebuild_count == 3
+
+    # 4. list_files, get_storage_quota, upload_json_data, and delete_file recover cleanly
+    listed = client.list_files(aclips_id)
+    assert len(listed) == 1
+    quota = client.get_storage_quota()
+    assert quota.user_email == "creator@example.com"
+    json_f = client.upload_json_data({"checkpoint": 1}, folder=aclips_id, filename="state.json")
+    assert json_f.name == "state.json"
+    assert client.delete_file(uploaded.id) == "deleted"
+    assert client._rebuild_count == 6
+    assert len(sleep_calls) == 6
+
+    # 5. Resumable next_chunk() loop also rebuilds transport mid-upload on BrokenPipeError
+    resumable_attempts = {"calls": 0}
+
+    class _ResumableReq:
+        def __init__(self, fail_on_first_chunk: bool) -> None:
+            self.resumable = object()
+            self.resumable_uri = "https://upload.googleapis.com/resumable/session_1"
+            self._fail = fail_on_first_chunk
+
+        def next_chunk(self, http: object = None) -> tuple[None, dict]:
+            resumable_attempts["calls"] += 1
+            if self._fail and resumable_attempts["calls"] == 1:
+                raise BrokenPipeError(32, "Broken pipe during media chunk")
+            return None, {
+                "id": "resumable_ok_1",
+                "name": "resumable.mp4",
+                "mimeType": "video/mp4",
+                "parents": [aclips_id],
+            }
+
+    res_out = client._execute_single_request(_ResumableReq(fail_on_first_chunk=True))
+    assert res_out["id"] == "resumable_ok_1"
+    assert resumable_attempts["calls"] == 2
+    assert client._rebuild_count == 7

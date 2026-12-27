@@ -232,9 +232,15 @@ class AIConfig:
     def resolve_targets(
         self,
         environ: Mapping[str, str] | None = None,
+        *,
+        include_env_fallbacks: bool = False,
     ) -> list[ResolvedProviderTarget]:
         """Resolve ordered primary + fallback provider targets from config and env vars."""
-        return resolve_provider_chain(self, environ=environ)
+        return resolve_provider_chain(
+            self,
+            environ=environ,
+            include_env_fallbacks=include_env_fallbacks,
+        )
 
     def all_known_secrets(
         self,
@@ -268,6 +274,8 @@ def _dedupe_keys(*groups: tuple[str, ...]) -> list[str]:
 def resolve_provider_chain(
     ai_cfg: AIConfig,
     environ: Mapping[str, str] | None = None,
+    *,
+    include_env_fallbacks: bool = False,
 ) -> list[ResolvedProviderTarget]:
     """Build ordered list of concrete provider targets (primary keys -> fallback providers).
 
@@ -412,12 +420,14 @@ def resolve_provider_chain(
         _append_provider(fb_prov, is_primary=False)
 
     # When provider is "auto" (or un-constrained "gemini" without explicit fallback_providers),
-    # allow other env-configured providers (including custom/FreeLLM) as automatic fallback targets.
+    # or when include_env_fallbacks=True (e.g. healer), allow other env-configured providers
+    # (including custom/FreeLLM) as automatic fallback targets.
     if (
         not ai_cfg.fallback_providers
         and primary_prov is not None
         and (
-            effective_provider == "auto"
+            include_env_fallbacks
+            or effective_provider == "auto"
             or (not env_provider and cfg_provider == "gemini")
         )
     ):

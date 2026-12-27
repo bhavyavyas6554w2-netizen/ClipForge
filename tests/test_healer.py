@@ -679,3 +679,96 @@ def test_config_healer_section_and_workflow_yaml_security() -> None:
         check=False,
     )
     assert proc.returncode == 0, proc.stderr
+
+
+def test_healer_survives_gemini_503_via_flash_and_provider_failover(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClipForge Fix survives Gemini HTTP 503 UNAVAILABLE via model + fallback provider failover (<=45s)."""
+    repo_root = _make_mini_repo(tmp_path, with_git=True)
+    # Simulate an older config.json with timeout_seconds=90 & provider="gemini"
+    cfg_data = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+    cfg_data["ai"] = {"provider": "gemini", "timeout_seconds": 90, "fallback_providers": []}
+    (repo_root / "config.json").write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+    cfg = load_config(repo_root / "config.json")
+
+    for var in (
+        "LLM_PROVIDER",
+        "LLM_API_KEY",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "FREELLM_API_KEY",
+        "FREELLM_BASE_URL",
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza" + "SyHealerGemini503Key12345")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_" + "HealerFallbackGroq123456")
+
+    seen_calls: list[tuple[str, float]] = []
+
+    def _post_gemini_503_then_groq(url: str, **kwargs: object) -> MagicMock:
+        seen_calls.append((url, float(kwargs.get("timeout", 0))))
+        resp = MagicMock()
+        if "generativelanguage.googleapis.com" in url:
+            resp.status_code = 503
+            resp.text = '{"error":{"code":503,"message":"This model is currently experiencing high demand","status":"UNAVAILABLE"}}'
+            return resp
+        resp.status_code = 200
+        resp.raise_for_status.return_value = None
+        resp.json.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "content": json.dumps(
+                            {
+                                "diagnosis": "Guard count == 0",
+                                "edits": [
+                                    {
+                                        "path": "clipforge/scanner/demo.py",
+                                        "search": "    return total / count",
+                                        "replace": "    return 0.0 if count == 0 else total / count",
+                                    }
+                                ],
+                            }
+                        )
+                    }
+                }
+            ]
+        }
+        resp.text = "{}"
+        return resp
+
+    with patch("clipforge.ai.client.requests.post", side_effect=_post_gemini_503_then_groq):
+        report = heal_failed_run(
+            cfg=cfg,
+            repo="clipforge6677-dev/ClipForge6677",
+            run_id=777,
+            mode_override="dry_run",
+            repo_root=repo_root,
+            raw_log_override='File "clipforge/scanner/demo.py", line 2\nZeroDivisionError: division by zero',
+            verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        )
+
+    assert report.status == "dry_run_passed"
+    assert report.modified_files == ["clipforge/scanner/demo.py"]
+    assert any("generativelanguage.googleapis.com" in u for u, _t in seen_calls)
+    assert any("api.groq.com" in u for u, _t in seen_calls)
+    assert all(t <= 45 for _u, t in seen_calls)
+
+    # Also verify clipforge-fix.yml passes fallback provider secrets via env: with zero ${{ in run:
+    wf_raw = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "clipforge-fix.yml").read_text(
+        encoding="utf-8"
+    )
+    wf_doc = yaml.safe_load(wf_raw)
+    healer_step = next(
+        s for s in wf_doc["jobs"]["clipforge-fix"]["steps"] if "self-healing agent" in s.get("name", "")
+    )
+    for key_name in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "FREELLM_API_KEY"):
+        assert key_name in healer_step["env"]
