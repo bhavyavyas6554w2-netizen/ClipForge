@@ -183,7 +183,7 @@ def test_log_fetching_parsing_and_secret_scrubbing(monkeypatch: pytest.MonkeyPat
         raise AssertionError(f"Unexpected URL: {url}")
 
     parsed = fetch_failed_run_logs(
-        repo="clipforge6677-dev/ClipForge6677",
+        repo="example-org/clipforge-private",
         run_id=42,
         github_token=secret_gh,
         http_get=_fake_http_get,
@@ -275,7 +275,7 @@ def test_auth_error_skips_patching_and_sends_gmail_alert(tmp_path: Path) -> None
     with patch("clipforge.healer.agent.send_gmail_alert", side_effect=_fake_send_gmail):
         report = heal_failed_run(
             cfg=cfg,
-            repo="clipforge6677-dev/ClipForge6677",
+            repo="example-org/clipforge-private",
             run_id=101,
             repo_root=repo_root,
             raw_log_override="google.auth.exceptions.RefreshError: invalid_grant: Token has been expired or revoked.",
@@ -748,7 +748,7 @@ def test_healer_survives_gemini_503_via_flash_and_provider_failover(
     with patch("clipforge.ai.client.requests.post", side_effect=_post_gemini_503_then_groq):
         report = heal_failed_run(
             cfg=cfg,
-            repo="clipforge6677-dev/ClipForge6677",
+            repo="example-org/clipforge-private",
             run_id=777,
             mode_override="dry_run",
             repo_root=repo_root,
@@ -879,7 +879,7 @@ def test_healer_custom_provider_order_deepseek_to_nvidia_failover(
         with patch("clipforge.ai.client.requests.post", side_effect=_fake_post):
             report = heal_failed_run(
                 cfg=cfg,
-                repo="clipforge6677-dev/ClipForge6677",
+                repo="example-org/clipforge-private",
                 run_id=801,
                 mode_override="dry_run",
                 repo_root=repo_root,
@@ -937,7 +937,7 @@ def test_healer_custom_provider_order_anthropic_to_openai_failover(
     with patch("clipforge.ai.client.requests.post", side_effect=_fake_post):
         report = heal_failed_run(
             cfg=cfg,
-            repo="clipforge6677-dev/ClipForge6677",
+            repo="example-org/clipforge-private",
             run_id=802,
             mode_override="dry_run",
             repo_root=repo_root,
@@ -1002,7 +1002,7 @@ def test_healer_auto_mode_works_without_gemini_key(
     with patch("clipforge.ai.client.requests.post", side_effect=_fake_post):
         report = heal_failed_run(
             cfg=cfg,
-            repo="clipforge6677-dev/ClipForge6677",
+            repo="example-org/clipforge-private",
             run_id=803,
             mode_override="dry_run",
             repo_root=repo_root,

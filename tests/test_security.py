@@ -251,3 +251,74 @@ def test_secret_scan_passes_repo_and_detects_violations(tmp_path: Path) -> None:
     assert len(findings) == 1
     assert "Google API Key" in findings[0]
     assert "1234567890abcd" not in findings[0]
+
+
+def test_public_template_hygiene_and_workflow_isolation_guards() -> None:
+    """Enforce zero private leaks, zero FREELLM_API_KEY in CI, and strict public/private workflow guards."""
+    import re
+    import subprocess
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+
+    # 1. Tracked files must contain zero hardcoded personal repo slugs or worker URLs.
+    tracked = subprocess.check_output(["git", "ls-files"], cwd=root, text=True).splitlines()
+    forbidden_re = re.compile(
+        r"(?i)" + ("clipforge" + "6677") + "|" + ("workers" + r"\.dev")
+    )
+    for rel in tracked:
+        fp = root / rel
+        if not fp.is_file() or fp.suffix.lower() in {".mp4", ".png", ".jpg", ".tflite"}:
+            continue
+        text = fp.read_text(encoding="utf-8", errors="replace")
+        assert not forbidden_re.search(text), f"Hardcoded private repo/worker reference leaked in {rel}"
+
+    # 2. Public config.json defaults must stay provider-agnostic with zero hardcoded credentials.
+    cfg_doc = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    assert cfg_doc["ai"]["provider"] == "auto"
+    assert "api_key" not in cfg_doc["ai"]
+
+    # 3. Audit all 9 workflows for YAML validity, permissions, SHA-pinning, zero ${{ in run:, and guards.
+    wf_dir = root / ".github" / "workflows"
+    wfs = {p.name: p for p in wf_dir.glob("*.yml")}
+    assert len(wfs) == 9
+
+    sha_pin_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
+    for name, path in wfs.items():
+        raw = path.read_text(encoding="utf-8")
+        assert "FREELLM_API_KEY" not in raw, f"FREELLM_API_KEY must stay local-only ({name})"
+        doc = yaml.safe_load(raw)
+        assert isinstance(doc, dict)
+        assert "permissions" in doc, f"Missing top-level permissions in {name}"
+        for jname, job in (doc.get("jobs") or {}).items():
+            for step in (job.get("steps") or []):
+                uses = step.get("uses")
+                if uses:
+                    assert sha_pin_re.match(str(uses).strip()), f"Action not SHA-pinned in {name}:{jname}: {uses}"
+                run_s = step.get("run") or ""
+                assert "${{" not in run_s, f"Expression injection risk in {name}:{jname}"
+
+    # Private-execution workflows must guard scheduled / workflow_run execution with private == true.
+    for priv_wf in ("edit-pipeline.yml", "upload-scheduler.yml", "backlog-alert.yml", "sync-from-upstream.yml"):
+        doc = yaml.safe_load(wfs[priv_wf].read_text(encoding="utf-8"))
+        for jname, job in doc["jobs"].items():
+            assert "github.event.repository.private == true" in str(job.get("if") or ""), (
+                f"{priv_wf}:{jname} missing private == true guard"
+            )
+
+    fix_doc = yaml.safe_load(wfs["clipforge-fix.yml"].read_text(encoding="utf-8"))
+    assert "github.event.repository.private == true" in str(fix_doc["jobs"]["clipforge-fix"]["if"])
+
+    # Public-only workflows must guard with private == false.
+    deploy_doc = yaml.safe_load(wfs["deploy-landing.yml"].read_text(encoding="utf-8"))
+    for jname, job in deploy_doc["jobs"].items():
+        assert "github.event.repository.private == false" in str(job.get("if") or "")
+
+    notify_doc = yaml.safe_load(wfs["notify-private-sync.yml"].read_text(encoding="utf-8"))
+    assert "github.event.repository.private == false" in str(notify_doc["jobs"]["notify"].get("if") or "")
+    notify_raw = wfs["notify-private-sync.yml"].read_text(encoding="utf-8")
+    assert "vars.PRIVATE_SYNC_REPO" in notify_raw
+
+    # Universal CI runs on both public and private repos without private == true restriction.
+    ci_raw = wfs["ci.yml"].read_text(encoding="utf-8")
+    assert "github.event.repository.private" not in ci_raw

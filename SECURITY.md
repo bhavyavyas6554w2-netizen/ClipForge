@@ -28,7 +28,7 @@ ClipForge is distributed as a **public GitHub template repository**. Whenever yo
 | Env variable **names** (`api_key_env_var`, `discovery_api_key_env_var`) | Yes (identifier only) | **Raw token value** stays in Secrets |
 | Google OAuth JSON & Tokens (`GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON`, `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON`) | Never | **Yes (GitHub Secrets / `chmod 600`)** |
 | Meta Graph API Tokens & IDs (`INSTAGRAM_ACCESS_TOKEN`, `FACEBOOK_ACCESS_TOKEN`) | Never | **Yes (GitHub Secrets)** |
-| LLM API Keys (`FREELLM_API_KEY`) & Campaign API Keys (`CAMPAIGN_DISCOVERY_API_KEY`) | Never | **Yes (GitHub Secrets)** |
+| Cloud AI Provider Keys (`GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `LLM_API_KEY`) & Campaign API Keys (`CAMPAIGN_DISCOVERY_API_KEY`) | Never | **Yes (GitHub Secrets)** *(Note: `FREELLM_API_KEY` is local `.env` only)* |
 | Gmail SMTP (`GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO`) | Never | **Yes (GitHub Secrets)** |
 | YouTube Cookies (`YT_COOKIES_TXT` / `cookies.txt`) | Never | **Yes (GitHub Secrets / `chmod 600`)** |
 | VPS SSH Key & Host (`VPS_SSH_KEY`, `VPS_KNOWN_HOSTS`, `VPS_HOST`, `VPS_USER`, `VPS_WORK_DIR`) | Never | **Yes (GitHub Secrets)** |

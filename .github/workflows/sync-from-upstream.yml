@@ -23,14 +23,22 @@ concurrency:
 
 jobs:
   sync-from-upstream:
+    if: ${{ github.event.repository.private == true || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check upstream self-skip guard
         id: guard
         env:
           UPSTREAM_REPO: ${{ inputs.upstream_repo || vars.UPSTREAM_REPO || 'bhavyavyas6554w2-netizen/ClipForge' }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
+          if [ -z "${UPSTREAM_REPO:-}" ]; then
+            echo "UPSTREAM_REPO is unset; skipping upstream sync."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ ! "$UPSTREAM_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
             echo "Invalid UPSTREAM_REPO format: '$UPSTREAM_REPO' (expected owner/repo)." >&2
             exit 1
@@ -38,6 +46,9 @@ jobs:
           echo "upstream_repo=$UPSTREAM_REPO" >> "$GITHUB_OUTPUT"
           if [[ "${GITHUB_REPOSITORY,,}" == "${UPSTREAM_REPO,,}" ]]; then
             echo "Running on upstream repository itself (${GITHUB_REPOSITORY}); skipping downstream sync."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          elif [ "${IS_PRIVATE_REPO:-false}" != "true" ] && [ "${EVENT_NAME:-}" != "workflow_dispatch" ]; then
+            echo "Public repository detected on scheduled sync; skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"

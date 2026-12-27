@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   edit-on-vps:
-    if: ${{ vars.CLIPFORGE_USE_VPS == 'true' }}
+    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Trigger edit window on external VPS over SSH
@@ -91,7 +91,7 @@ jobs:
         run: rm -rf ~/.ssh/vps_key ~/.ssh/known_hosts
 
   stage1-ingest:
-    if: ${{ vars.CLIPFORGE_USE_VPS != 'true' }}
+    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
     steps:
@@ -127,9 +127,19 @@ jobs:
           GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS }}
           GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           umask 077
+          if [ -z "$GOOGLE_DRIVE_CREDENTIALS_JSON" ] && [ -z "$GOOGLE_TOKEN_JSON" ] && [ "${DRY_RUN:-false}" != "true" ]; then
+            echo "Missing GOOGLE_DRIVE_CREDENTIALS or GOOGLE_TOKEN_JSON secret. Configure them in Settings -> Secrets and variables -> Actions." >&2
+            if [ "${IS_PRIVATE_REPO:-false}" != "true" ]; then
+              echo "Public template repository detected without Drive secrets; exiting cleanly."
+              exit 0
+            fi
+            exit 1
+          fi
           if [ -n "$GOOGLE_DRIVE_CREDENTIALS_JSON" ]; then
             printf '%s' "$GOOGLE_DRIVE_CREDENTIALS_JSON" > credentials.json
             chmod 600 credentials.json
@@ -192,7 +202,7 @@ jobs:
 
   stage2-plan:
     needs: stage1-ingest
-    if: ${{ always() && vars.CLIPFORGE_USE_VPS != 'true' && (needs.stage1-ingest.result == 'success' || needs.stage1-ingest.result == 'skipped') }}
+    if: ${{ always() && (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && (needs.stage1-ingest.result == 'success' || needs.stage1-ingest.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -257,7 +267,7 @@ jobs:
 
   stage2-edit:
     needs: stage2-plan
-    if: ${{ vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.outputs.has_work == 'true' && needs.stage2-plan.outputs.worker_csv != '' }}
+    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.outputs.has_work == 'true' && needs.stage2-plan.outputs.worker_csv != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -328,7 +338,7 @@ jobs:
 
   stage2-finalize:
     needs: [stage2-plan, stage2-edit]
-    if: ${{ always() && !cancelled() && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.result == 'success' && needs.stage2-plan.outputs.has_work == 'true' }}
+    if: ${{ always() && !cancelled() && (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.result == 'success' && needs.stage2-plan.outputs.has_work == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

@@ -25,7 +25,7 @@ concurrency:
 
 jobs:
   backlog-alert-on-vps:
-    if: ${{ vars.CLIPFORGE_USE_VPS == 'true' }}
+    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS == 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Run backlog alert check on external VPS over SSH
@@ -90,7 +90,7 @@ jobs:
         run: rm -rf ~/.ssh/vps_key ~/.ssh/known_hosts
 
   backlog-alert-on-github:
-    if: ${{ vars.CLIPFORGE_USE_VPS != 'true' }}
+    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository

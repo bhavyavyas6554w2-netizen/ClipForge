@@ -127,7 +127,13 @@ ClipForge/
 
 ## Quick Start
 
-### Prerequisites
+### Option A — Deploy via GitHub Template (Recommended)
+
+1. **Create Your Private Repository:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**. Never add secrets, OAuth tokens, cookies, or run live pipelines on the public template or a public fork.
+2. **Add Secrets & Any AI Provider(s):** In your private repo's **Settings → Secrets and variables → Actions → Secrets**, add your Google Drive / YouTube credentials (`GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON`) plus **any** cloud AI provider API key(s) you prefer (e.g., `DEEPSEEK_API_KEY` + `NVIDIA_API_KEY`, `ANTHROPIC_API_KEY` + `OPENAI_API_KEY`, `GEMINI_API_KEY` + `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `LLM_API_KEY`).
+3. **Optional Variables & `ClipForge Fix` Permissions:** Under **Variables**, optionally set `HEALER_PROVIDER_ORDER` / `AI_PROVIDER_ORDER` (e.g. `deepseek,nvidia` or `anthropic,openai`) and model overrides (`DEEPSEEK_MODEL`, `NVIDIA_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `GEMINI_MODEL`). Under **Settings → Actions → General → Workflow permissions**, enable **Read and write permissions** and **Allow GitHub Actions to create and approve pull requests** so `ClipForge Fix` can open PRs/auto-push verified fixes.
+
+### Prerequisites (Local & VPS)
 - **Python 3.12+**
 - **FFmpeg** (`ffmpeg` and `ffprobe` available on `PATH`)
 - **Node.js** (`20+` recommended for `yt-dlp` YouTube extraction; `22` used in CI for `web/` and `landing/`)
@@ -334,6 +340,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | `HEALER_PROVIDER_ORDER` | `auto` / unset | Optional comma-separated AI provider priority for `ClipForge Fix` (e.g. `deepseek,nvidia` or `anthropic,openai`) |
 | `AI_PROVIDER_ORDER` | `auto` / unset | Optional comma-separated AI provider priority for moment scoring & policy judge |
 | `DEEPSEEK_MODEL` / `NVIDIA_MODEL` / `OPENAI_MODEL` / `ANTHROPIC_MODEL` / `GEMINI_MODEL` / `LLM_MODEL` / `LLM_BASE_URL` | provider defaults | Optional model or custom OpenAI-compatible endpoint overrides |
+| `PRIVATE_SYNC_REPO` | unset | Optional target `owner/repo` on upstream repo for `notify-private-sync.yml` |
 | `UPSTREAM_REPO` | `bhavyavyas6554w2-netizen/ClipForge` | Upstream public repo (`owner/repo`) used by `sync-from-upstream.yml` |
 
 #### Secrets

@@ -10,12 +10,13 @@ permissions:
 
 jobs:
   notify:
+    if: ${{ github.event.repository.private == false }}
     runs-on: ubuntu-latest
     steps:
       - name: Send repository_dispatch to private deployment repo
         env:
           PRIVATE_SYNC_TOKEN: ${{ secrets.PRIVATE_SYNC_TOKEN }}
-          PRIVATE_SYNC_REPO: ${{ secrets.PRIVATE_SYNC_REPO }}
+          PRIVATE_SYNC_REPO: ${{ vars.PRIVATE_SYNC_REPO || secrets.PRIVATE_SYNC_REPO }}
         run: |
           set -euo pipefail
           if [ -z "${PRIVATE_SYNC_TOKEN:-}" ] || [ -z "${PRIVATE_SYNC_REPO:-}" ]; then
