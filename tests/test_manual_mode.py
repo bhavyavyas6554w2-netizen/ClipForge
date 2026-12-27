@@ -542,7 +542,8 @@ def test_manual_clip_workflow_yaml_and_security() -> None:
     for line in raw.splitlines():
         if re.search(r"\$\{\{\s*(?:inputs|secrets)\.", line):
             assert ":" in line and not line.strip().startswith(("run:", "- run:", "echo ", "python "))
-    assert "actions/upload-artifact@v4" in raw
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2" in raw
+    assert "if-no-files-found: ignore" in raw
     assert "retention-days: 3" in raw
     assert "if: always()" in raw
 

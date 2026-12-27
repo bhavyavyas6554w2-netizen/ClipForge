@@ -1014,7 +1014,7 @@ export function createDefaultConfig(): ClipForgeConfig {
       base_url: '',
       temperature: 0.2,
       max_tokens: 2048,
-      timeout_seconds: 90,
+      timeout_seconds: 45,
       fallback_providers: [],
     },
     drive: {

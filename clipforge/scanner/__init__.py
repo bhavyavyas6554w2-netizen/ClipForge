@@ -25,6 +25,7 @@ from clipforge.scanner.downloader import (
     estimate_video_size_bytes,
     extract_youtube_metadata_resilient,
     filter_cookie_compatible_clients,
+    load_video_info_sidecar,
     normalize_player_clients,
     plan_video_download_strategy,
 )
@@ -120,6 +121,7 @@ __all__ = [
     "load_entries_from_local_stage_dirs",
     "load_extraction_dedup_history",
     "load_selection_dedup_history",
+    "load_video_info_sidecar",
     "normalize_player_clients",
     "parse_history_entry",
     "plan_video_download_strategy",

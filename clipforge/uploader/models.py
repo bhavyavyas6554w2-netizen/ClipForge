@@ -71,8 +71,10 @@ def build_upload_metadata(
             except Exception:
                 loaded = {}
 
+    from clipforge.editor.branding import clean_creator_name, resolve_creator_name
+
     clip_id = str(loaded.get("clip_id") or video_path.stem)
-    channel_name = str(loaded.get("channel_name") or "").strip()
+    channel_name = clean_creator_name(loaded.get("channel_name")) or resolve_creator_name(loaded)
     hook_title = str(loaded.get("hook_title") or loaded.get("video_title") or clip_id).strip()
 
     if "#shorts" not in hook_title.lower():

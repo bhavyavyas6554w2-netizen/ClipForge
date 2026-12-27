@@ -96,6 +96,8 @@ class MomentCandidate:
     transcript: str
     words: list[TranscriptWord] = field(default_factory=list)
     peak_time: float | None = None
+    energy_spike_score: float | None = None
+    monotone_ratio: float | None = None
 
 
 @dataclass(frozen=True)
@@ -925,6 +927,82 @@ def _snap_to_transcript_boundaries(
     )
 
 
+def _window_energy_dynamics(
+    times: np.ndarray,
+    combined_z: np.ndarray,
+    start: float,
+    end: float,
+) -> tuple[float, float]:
+    """Return (energy_spike_score, monotone_ratio) in [0.0, 1.0] for [start, end].
+
+    Peak streamer reactions show sharp crest contrast (p95 - p50) and high-z bursts,
+    whereas flat game cutscenes or steady background music stay tight around median.
+    """
+    if times.size == 0 or combined_z.size == 0:
+        return 0.0, 0.0
+    mask = (times >= start) & (times <= end)
+    if not np.any(mask):
+        return 0.0, 0.0
+    local_z = combined_z[mask]
+    p15, p50, p95 = np.percentile(local_z, [15.0, 50.0, 95.0])
+    crest = max(0.0, float(p95 - p50))
+    dynamic_span = max(0.0, float(p95 - p15))
+    burst_frac = float(np.mean(local_z >= 1.2))
+
+    spike_raw = (
+        0.55 * min(1.0, crest / 2.0)
+        + 0.30 * min(1.0, max(0.0, float(p95)) / 2.5)
+        + 0.15 * min(1.0, burst_frac / 0.25)
+    )
+    energy_spike_score = round(float(max(0.0, min(1.0, spike_raw))), 4)
+
+    flat_frac = float(np.mean(np.abs(local_z - p50) <= 0.35))
+    low_span = max(0.0, 1.0 - dynamic_span / 1.4)
+    low_peak = max(0.0, 1.0 - max(0.0, float(p95)) / 1.2)
+    monotone_raw = 0.45 * flat_frac + 0.35 * low_span + 0.20 * low_peak
+    if crest >= 0.85 and p95 >= 1.3:
+        monotone_raw *= 0.4
+    monotone_ratio = round(float(max(0.0, min(1.0, monotone_raw))), 4)
+    return energy_spike_score, monotone_ratio
+
+
+_REACTION_HOOK_PHRASES: tuple[str, ...] = (
+    "oh my god",
+    "no way",
+    "what the",
+    "let's go",
+    "lets go",
+    "are you serious",
+    "what happened",
+    "bro ",
+    "wait wait",
+    "chat ",
+    "insane",
+    "crazy",
+    "clutch",
+    "wtf",
+    "omg",
+    "nah ",
+    "yo ",
+)
+
+
+def _transcript_excitement_bonus(transcript: str) -> float:
+    """Compute a bounded excitement hook bonus from punctuation, caps, and reaction phrases."""
+    text = (transcript or "").strip()
+    if not text:
+        return 0.0
+    exclamations = text.count("!") + text.count("?")
+    punct_bonus = min(0.10, 0.03 * exclamations)
+    lower = f" {text.lower()} "
+    phrase_hits = sum(1 for phrase in _REACTION_HOOK_PHRASES if phrase in lower)
+    phrase_bonus = min(0.10, 0.035 * phrase_hits)
+    tokens = re.findall(r"[A-Za-z]{2,}", text)
+    shout_words = sum(1 for tok in tokens if tok.isupper() and len(tok) >= 2)
+    caps_bonus = min(0.06, 0.02 * shout_words)
+    return round(float(min(0.20, punct_bonus + phrase_bonus + caps_bonus)), 4)
+
+
 def _compute_speech_score(
     transcript: str,
     words: list[TranscriptWord],
@@ -939,10 +1017,26 @@ def _compute_speech_score(
 
     words_per_sec = word_count / duration_seconds
     density_score = min(1.0, words_per_sec / 2.6)
+
+    # Burst cadence: measure densest 4s spoken run to reward sudden reactions.
+    burst_bonus = 0.0
+    if len(words) >= 6:
+        max_run = 0
+        left = 0
+        for right, rw in enumerate(words):
+            while left < right and (rw.end - words[left].start) > 4.0:
+                left += 1
+            max_run = max(max_run, right - left + 1)
+        if max_run >= 8:
+            burst_bonus = min(0.12, 0.02 * (max_run - 7))
+
     exclamations = transcript.count("!") + transcript.count("?")
-    hook_bonus = min(0.25, 0.06 * exclamations)
+    hook_bonus = min(0.25, 0.06 * exclamations) + 0.5 * _transcript_excitement_bonus(transcript)
     length_fit = max(0.0, 1.0 - abs(duration_seconds - target_seconds) / max(target_seconds, 1.0))
-    raw = 0.60 * density_score + 0.20 * length_fit + hook_bonus
+    raw = 0.55 * density_score + 0.18 * length_fit + hook_bonus + burst_bonus
+    # Penalize sparse, un-punctuated cutscene/dialogue stretches
+    if words_per_sec < 1.1 and exclamations == 0 and burst_bonus == 0.0:
+        raw *= 0.78
     return round(float(max(0.0, min(1.0, raw))), 4)
 
 
@@ -998,8 +1092,9 @@ def build_moment_candidates(
             duration_seconds=dur,
             target_seconds=moments_cfg.target_clip_seconds,
         )
-        # Recompute audio score cleanly if window shifted
+        # Recompute audio score & reaction dynamics cleanly if window shifted
         refined_a_score = max(a_score, _window_audio_score(times, combined_z, s_start, s_end))
+        spike_score, mono_ratio = _window_energy_dynamics(times, combined_z, s_start, s_end)
         candidates.append(
             MomentCandidate(
                 candidate_id=f"cand_{len(candidates) + 1:03d}",
@@ -1011,11 +1106,21 @@ def build_moment_candidates(
                 transcript=transcript,
                 words=words,
                 peak_time=peak_t,
+                energy_spike_score=spike_score,
+                monotone_ratio=mono_ratio,
             )
         )
 
-    # Deduplicate overlapping candidates (keep higher preliminary score)
-    candidates.sort(key=lambda c: (0.55 * c.audio_score + 0.45 * c.speech_score), reverse=True)
+    # Deduplicate overlapping candidates (keep higher dynamic reaction score)
+    candidates.sort(
+        key=lambda c: (
+            0.40 * c.audio_score
+            + 0.25 * float(c.energy_spike_score or 0.0)
+            + 0.35 * c.speech_score
+            - 0.20 * float(c.monotone_ratio or 0.0)
+        ),
+        reverse=True,
+    )
     kept: list[MomentCandidate] = []
     for cand in candidates:
         overlaps = False
@@ -1042,6 +1147,8 @@ def build_moment_candidates(
             transcript=c.transcript,
             words=c.words,
             peak_time=c.peak_time,
+            energy_spike_score=c.energy_spike_score,
+            monotone_ratio=c.monotone_ratio,
         )
         for idx, c in enumerate(kept, start=1)
     ]
@@ -1069,7 +1176,53 @@ def _heuristic_score_candidate(
         )
 
     brief_kws = extract_brief_keywords(brief_text) if brief_text else []
-    if brief_kws:
+    has_dynamics = (
+        cand.energy_spike_score is not None or cand.monotone_ratio is not None
+    )
+    if has_dynamics:
+        spike = float(cand.energy_spike_score or 0.0)
+        monotone = float(cand.monotone_ratio or 0.0)
+        reaction_bonus = _transcript_excitement_bonus(cand.transcript)
+        if brief_kws:
+            hay = cand.transcript.lower()
+            hits = [kw for kw in brief_kws if kw in hay]
+            brief_score = min(1.0, len(hits) / max(1.0, min(len(brief_kws), 5) * 0.6))
+            raw = (
+                0.30 * cand.audio_score
+                + 0.18 * spike
+                + 0.22 * cand.speech_score
+                + 0.30 * brief_score
+                + 0.6 * reaction_bonus
+                - 0.22 * monotone
+            )
+            composite = round(float(max(0.0, min(1.0, raw))), 4)
+            reason = (
+                f"Audio={cand.audio_score:.2f}, spike={spike:.2f}, "
+                f"speech={cand.speech_score:.2f}, monotone={monotone:.2f}, "
+                f"brief_match={brief_score:.2f} ({len(hits)} keyword hits)"
+            )
+            tags = ["campaign_brief"] + (
+                ["reaction_peak"] if spike >= 0.45 else (["audio_peak"] if cand.peak_time is not None else ["speech_highlight"])
+            )
+        else:
+            raw = (
+                0.38 * cand.audio_score
+                + 0.27 * spike
+                + 0.35 * cand.speech_score
+                + 0.7 * reaction_bonus
+                - 0.22 * monotone
+            )
+            composite = round(float(max(0.0, min(1.0, raw))), 4)
+            reason = (
+                f"Audio={cand.audio_score:.2f}, spike={spike:.2f}, "
+                f"speech={cand.speech_score:.2f}, monotone={monotone:.2f}"
+            )
+            tags = (
+                ["reaction_peak"]
+                if spike >= 0.45
+                else (["audio_peak"] if cand.peak_time is not None else ["speech_highlight"])
+            )
+    elif brief_kws:
         hay = cand.transcript.lower()
         hits = [kw for kw in brief_kws if kw in hay]
         brief_score = min(1.0, len(hits) / max(1.0, min(len(brief_kws), 5) * 0.6))
@@ -1191,16 +1344,28 @@ def score_candidates_with_freellm(
         user_payload["banned_keywords"] = list(eff_banned)
 
     llm_provider_label = "AI"
+    use_legacy_freellm_timeout = ai_cfg is None and freellm_cfg is not None
+    raw_timeout = int(
+        getattr(effective_ai_cfg, "timeout_seconds", None)
+        or (DEFAULT_FREELM_TIMEOUT_SECONDS if use_legacy_freellm_timeout else 45)
+    )
+    eff_timeout = (
+        max(DEFAULT_FREELM_TIMEOUT_SECONDS, raw_timeout)
+        if use_legacy_freellm_timeout
+        else min(45, max(10, raw_timeout))
+    )
     try:
-        client = UniversalLLMClient(effective_ai_cfg, http_post=requests.post)
+        client = UniversalLLMClient(
+            effective_ai_cfg,
+            max_retries=1,
+            retry_backoff_seconds=0.5,
+            http_post=requests.post,
+        )
         llm_resp = client.chat_json(
             system_prompt=system_prompt,
             user_prompt=json.dumps(user_payload, ensure_ascii=False),
             temperature=effective_ai_cfg.temperature if effective_ai_cfg.temperature is not None else 0.2,
-            timeout_seconds=max(
-                DEFAULT_FREELM_TIMEOUT_SECONDS,
-                int(effective_ai_cfg.timeout_seconds or DEFAULT_FREELM_TIMEOUT_SECONDS),
-            ),
+            timeout_seconds=eff_timeout,
             array_wrapper_key="scores",
             http_post=requests.post,
         )

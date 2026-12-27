@@ -19,9 +19,6 @@ from clipforge.config import (
     MomentsConfig,
     SubtitlesConfig,
 )
-from clipforge.editor.facecam import normalize_facecam_layout
-from clipforge.editor.subtitles import normalize_animation_name, normalize_filter_name
-
 if TYPE_CHECKING:
     from clipforge.editor import EditedClipResult
 
@@ -37,7 +34,7 @@ from clipforge.scanner import (
     plan_video_download_strategy,
     split_into_chunks,
 )
-from clipforge.scanner.downloader import YouTubeDownloadError
+from clipforge.scanner.downloader import YouTubeDownloadError, load_video_info_sidecar
 from clipforge.scanner.moment_extractor import ExtractedClip
 from clipforge.scanner.selector import ClipCandidateRecord, rank_clips
 from clipforge.security import redact_secrets, validate_http_url
@@ -98,6 +95,11 @@ class ManualClipReport:
     drive_uploaded_count: int
     auto_upload: bool
     candidates_extracted: int
+    creator_name: str = ""
+    video_title: str = ""
+    drive_folder_name: str | None = None
+    drive_folder_id: str | None = None
+    drive_folder_url: str | None = None
     edited_clips: list[dict[str, Any]] = field(default_factory=list)
     youtube_uploads: list[dict[str, Any]] = field(default_factory=list)
 
@@ -211,6 +213,8 @@ def _merge_facecam(base: FacecamConfig, patch: Mapping[str, Any], target_w: int,
         return base
     layout = base.layout
     if "layout" in patch and patch["layout"] is not None:
+        from clipforge.editor.facecam import normalize_facecam_layout
+
         layout = normalize_facecam_layout(str(patch["layout"]))
 
     position = base.position
@@ -289,10 +293,14 @@ def _merge_subtitles(base: SubtitlesConfig, patch: Mapping[str, Any]) -> Subtitl
 
     anim = base.animation
     if "animation" in patch and patch["animation"] is not None:
+        from clipforge.editor.subtitles import normalize_animation_name
+
         anim = normalize_animation_name(str(patch["animation"]))
 
     sub_filter = base.filter
     if "filter" in patch and patch["filter"] is not None:
+        from clipforge.editor.subtitles import normalize_filter_name
+
         sub_filter = normalize_filter_name(str(patch["filter"]))
 
     font = base.font
@@ -508,9 +516,54 @@ def _extracted_to_candidate(clip: ExtractedClip) -> ClipCandidateRecord:
     )
 
 
-def _edited_summary_dict(edited: EditedClipResult) -> dict[str, Any]:
+def _resolve_manual_video_metadata(
+    probe_info: Mapping[str, Any] | None,
+    sidecar_info: Mapping[str, Any] | None,
+    clean_url: str,
+    fallback_video_id: str,
+) -> tuple[str, str, str, str]:
+    """Resolve (creator_name, channel_id_slug, video_title, source_url) from yt-dlp metadata."""
+    from clipforge.editor.branding import resolve_creator_name
+
+    merged: dict[str, Any] = {}
+    for src in (probe_info, sidecar_info):
+        if isinstance(src, Mapping):
+            for k, v in src.items():
+                if v not in (None, "", []):
+                    merged[k] = v
+
+    creator_name = resolve_creator_name(merged)
+    channel_id_raw = str(merged.get("channel_id") or "").strip()
+    if creator_name:
+        slug_source = re.sub(r"[^a-zA-Z0-9_-]+", "_", creator_name).strip("_").lower()
+        channel_id = channel_id_raw or slug_source or "creator"
+    else:
+        channel_id = "manual"
+
+    video_title = ""
+    for key in ("title", "fulltitle", "alt_title"):
+        cand = str(merged.get(key) or "").strip()
+        if cand and cand.lower() not in {"na", "n/a", "none", "null", "unknown"}:
+            video_title = cand
+            break
+    if not video_title:
+        video_title = fallback_video_id
+
+    source_url = str(merged.get("webpage_url") or merged.get("original_url") or clean_url).strip() or clean_url
+    return creator_name, channel_id, video_title, source_url
+
+
+def _edited_summary_dict(edited: Any) -> dict[str, Any]:
+    from clipforge.editor.branding import clean_creator_name
+
+    drive_view_url = (
+        f"https://drive.google.com/file/d/{edited.drive_video_file_id}/view"
+        if edited.drive_video_file_id
+        else None
+    )
     return {
         "clip_id": edited.clip_id,
+        "creator_name": clean_creator_name(edited.channel_name) or None,
         "output_path": str(edited.output_path),
         "metadata_path": str(edited.metadata_path),
         "resolution": f"{edited.width}x{edited.height}",
@@ -524,6 +577,8 @@ def _edited_summary_dict(edited: EditedClipResult) -> dict[str, Any]:
         "end_card_applied": edited.end_card_applied,
         "music_enabled": edited.music_track is not None,
         "drive_video_file_id": edited.drive_video_file_id,
+        "drive_metadata_file_id": edited.drive_metadata_file_id,
+        "drive_view_url": drive_view_url,
     }
 
 
@@ -659,6 +714,9 @@ def run_manual_clip(
     youtube_uploads: list[PlatformUploadResult] = []
     candidates_extracted = 0
     downloaded_path_str = ""
+    creator_name, resolved_channel_id, resolved_title, resolved_source_url = _resolve_manual_video_metadata(
+        probe_info, None, clean_url, resolved_video_id
+    )
 
     with tempfile.TemporaryDirectory(prefix="clipforge_manual_raw_") as raw_tmp_str:
         raw_clips_dir = Path(raw_tmp_str)
@@ -718,6 +776,11 @@ def run_manual_clip(
 
                 if not downloaded_path_str:
                     downloaded_path_str = str(sec_res.file_path)
+                sec_sidecar = load_video_info_sidecar(sec_res.file_path)
+                if sec_sidecar:
+                    creator_name, resolved_channel_id, resolved_title, resolved_source_url = _resolve_manual_video_metadata(
+                        probe_info, sec_sidecar, clean_url, resolved_video_id
+                    )
 
                 if sec_res.ignored_sections:
                     try:
@@ -735,11 +798,11 @@ def run_manual_clip(
                                         moments_cfg=eff_moments,
                                         freellm_cfg=eff_cfg.freellm,
                                         ai_cfg=eff_cfg.ai,
-                                        channel_name="Manual",
-                                        channel_id="manual",
+                                        channel_name=creator_name,
+                                        channel_id=resolved_channel_id,
                                         video_id=resolved_video_id,
-                                        video_title=str(probe_info.get("title") or resolved_video_id),
-                                        source_url=clean_url,
+                                        video_title=resolved_title,
+                                        source_url=resolved_source_url,
                                         output_dir=raw_clips_dir,
                                         whisper_model=whisper_model,
                                         chunk_offset_seconds=running_offset,
@@ -757,6 +820,7 @@ def run_manual_clip(
                                 chunk.unlink(missing_ok=True)
                     finally:
                         sec_res.file_path.unlink(missing_ok=True)
+                        sec_res.file_path.with_suffix(".info.json").unlink(missing_ok=True)
                     break
 
                 try:
@@ -765,11 +829,11 @@ def run_manual_clip(
                         moments_cfg=eff_moments,
                         freellm_cfg=eff_cfg.freellm,
                         ai_cfg=eff_cfg.ai,
-                        channel_name="Manual",
-                        channel_id="manual",
+                        channel_name=creator_name,
+                        channel_id=resolved_channel_id,
                         video_id=resolved_video_id,
-                        video_title=str(probe_info.get("title") or sec_res.file_path.stem),
-                        source_url=clean_url,
+                        video_title=resolved_title or sec_res.file_path.stem,
+                        source_url=resolved_source_url,
                         output_dir=raw_clips_dir,
                         whisper_model=whisper_model,
                         chunk_offset_seconds=start_sec,
@@ -778,6 +842,7 @@ def run_manual_clip(
                     extracted_all.extend(part_clips)
                 finally:
                     sec_res.file_path.unlink(missing_ok=True)
+                    sec_res.file_path.with_suffix(".info.json").unlink(missing_ok=True)
 
                 reached_eof = (
                     (total_dur is not None and end_sec >= total_dur - 1.0)
@@ -817,6 +882,13 @@ def run_manual_clip(
             downloaded_path_str = str(local_video)
             if resolved_video_id == "manual_video":
                 resolved_video_id = local_video.stem
+            dl_sidecar = load_video_info_sidecar(local_video)
+            if dl_sidecar or probe_info:
+                creator_name, resolved_channel_id, resolved_title, resolved_source_url = _resolve_manual_video_metadata(
+                    probe_info, dl_sidecar, clean_url, resolved_video_id
+                )
+            if resolved_title == resolved_video_id and local_video.stem and resolved_video_id == local_video.stem:
+                resolved_title = local_video.stem
             try:
                 chunk_res = split_into_chunks(
                     video_path=local_video,
@@ -832,11 +904,11 @@ def run_manual_clip(
                                 moments_cfg=eff_moments,
                                 freellm_cfg=eff_cfg.freellm,
                                 ai_cfg=eff_cfg.ai,
-                                channel_name="Manual",
-                                channel_id="manual",
+                                channel_name=creator_name,
+                                channel_id=resolved_channel_id,
                                 video_id=resolved_video_id,
-                                video_title=local_video.stem,
-                                source_url=clean_url,
+                                video_title=resolved_title or local_video.stem,
+                                source_url=resolved_source_url,
                                 output_dir=raw_clips_dir,
                                 whisper_model=whisper_model,
                                 chunk_offset_seconds=running_offset,
@@ -858,6 +930,7 @@ def run_manual_clip(
             finally:
                 if cleanup_source:
                     local_video.unlink(missing_ok=True)
+                    local_video.with_suffix(".info.json").unlink(missing_ok=True)
 
         candidates_extracted = len(extracted_all)
         by_id = {c.clip_id: c for c in extracted_all}
@@ -923,7 +996,23 @@ def run_manual_clip(
                 edited.metadata_path.unlink(missing_ok=True)
 
     drive_uploaded_count = sum(1 for e in edited_results if e.drive_video_file_id)
+    drive_folder_name: str | None = None
+    drive_folder_id: str | None = None
+    drive_folder_url: str | None = None
     if upload_drive and eff_drive_client is not None:
+        drive_folder_name = eff_cfg.drive.cclips_folder_name if eff_cfg.drive is not None else "Cclips"
+        try:
+            resolved_fid = eff_drive_client.resolve_folder_id("Cclips")
+            if isinstance(resolved_fid, str) and resolved_fid.strip():
+                drive_folder_id = resolved_fid.strip()
+        except Exception:
+            if eff_cfg.drive is not None and eff_cfg.drive.cclips_folder_id:
+                drive_folder_id = eff_cfg.drive.cclips_folder_id
+        if not drive_folder_id and eff_cfg.drive is not None and eff_cfg.drive.cclips_folder_id:
+            drive_folder_id = eff_cfg.drive.cclips_folder_id
+        if drive_folder_id:
+            drive_folder_url = f"https://drive.google.com/drive/folders/{drive_folder_id}"
+
         if not edited_results:
             drive_status = "no_clips"
         elif drive_uploaded_count == len(edited_results):
@@ -946,6 +1035,11 @@ def run_manual_clip(
         drive_uploaded_count=drive_uploaded_count,
         auto_upload=bool(auto_upload),
         candidates_extracted=candidates_extracted,
+        creator_name=creator_name,
+        video_title=resolved_title,
+        drive_folder_name=drive_folder_name,
+        drive_folder_id=drive_folder_id,
+        drive_folder_url=drive_folder_url,
         edited_clips=[_edited_summary_dict(e) for e in edited_results],
         youtube_uploads=[u.to_dict() for u in youtube_uploads],
     )

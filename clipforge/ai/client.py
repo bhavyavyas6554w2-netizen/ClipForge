@@ -388,13 +388,21 @@ class UniversalLLMClient:
                 else (self.config.max_tokens or DEFAULT_MAX_TOKENS)
             ),
         )
-        eff_timeout = max(
+        raw_timeout = max(
             10,
             int(
                 timeout_seconds
                 if timeout_seconds is not None
                 else (self.config.timeout_seconds or DEFAULT_TIMEOUT_SECONDS)
             ),
+        )
+        has_fallback_path = len(targets) > 1 or any(t.protocol == "gemini" for t in targets)
+        # Keep single-attempt wait bounded to 45s when fallback models or providers exist
+        # so an overloaded upstream endpoint cannot stall 90s x retries before failing over.
+        eff_timeout = (
+            min(raw_timeout, DEFAULT_TIMEOUT_SECONDS)
+            if has_fallback_path
+            else raw_timeout
         )
         post_fn = http_post or self._http_post or requests.post
         explicit_get_fn = http_get or self._http_get
@@ -403,24 +411,39 @@ class UniversalLLMClient:
         )
         get_fn = explicit_get_fn or _DEFAULT_HTTP_GET
         secrets = self.config.all_known_secrets(environ=self._environ)
+        explicit_fallbacks = bool(self.config.fallback_providers)
+        max_gemini_transient_hops = 2
 
         errors: list[str] = []
         total_attempts = 0
+        tried_by_target_idx: list[set[str]] = []
 
-        for target in targets:
+        for target_idx, target in enumerate(targets):
             model_queue: list[str] = [target.model]
             tried_models: set[str] = set()
+            tried_by_target_idx.append(tried_models)
             queued_static_fallbacks = False
             discovered_models = False
+            transient_hops = 0
 
-            def _enqueue_gemini_fallbacks() -> None:
+            def _enqueue_gemini_fallbacks(*, allow_discovery: bool = True) -> bool:
                 nonlocal queued_static_fallbacks, discovered_models
+                added = False
                 if not queued_static_fallbacks:
                     queued_static_fallbacks = True
                     for fb in GEMINI_FALLBACK_MODELS:
-                        if fb not in model_queue:
+                        norm_fb = fb.strip().removeprefix("models/")
+                        if fb not in model_queue and norm_fb not in tried_models:
                             model_queue.append(fb)
-                if not any(m not in tried_models for m in model_queue) and not discovered_models:
+                            added = True
+                if (
+                    allow_discovery
+                    and not any(
+                        m.strip().removeprefix("models/") not in tried_models
+                        for m in model_queue
+                    )
+                    and not discovered_models
+                ):
                     discovered_models = True
                     if can_auto_discover:
                         for disc in _discover_gemini_models(
@@ -429,8 +452,11 @@ class UniversalLLMClient:
                             timeout=eff_timeout,
                             get_fn=get_fn,
                         ):
-                            if disc not in model_queue:
+                            norm_disc = disc.strip().removeprefix("models/")
+                            if disc not in model_queue and norm_disc not in tried_models:
                                 model_queue.append(disc)
+                                added = True
+                return added
 
             while model_queue:
                 model_name = model_queue.pop(0)
@@ -483,7 +509,46 @@ class UniversalLLMClient:
                             err_snippet = redact_secrets(
                                 str(getattr(resp, "text", "") or "")[:300], secrets
                             )
-                            msg = f"{cur_target.provider} HTTP {status_code}: {err_snippet}".strip()
+                            msg = f"{cur_target.provider} ({cur_target.model}) HTTP {status_code}: {err_snippet}".strip()
+                            if (
+                                cur_target.protocol == "gemini"
+                                and not explicit_fallbacks
+                                and transient_hops < max_gemini_transient_hops
+                            ):
+                                _enqueue_gemini_fallbacks(allow_discovery=False)
+                                next_untried = next(
+                                    (
+                                        m
+                                        for m in model_queue
+                                        if m.strip().removeprefix("models/") not in tried_models
+                                    ),
+                                    None,
+                                )
+                                if next_untried is not None:
+                                    transient_hops += 1
+                                    errors.append(msg)
+                                    logger.warning(
+                                        "Gemini model '%s' returned HTTP %d; failing over immediately to '%s' (%d/%d).",
+                                        cur_target.model,
+                                        status_code,
+                                        next_untried,
+                                        transient_hops,
+                                        max_gemini_transient_hops,
+                                    )
+                                    break
+                            has_later_target = target_idx < (len(targets) - 1)
+                            if (
+                                cur_target.protocol == "gemini"
+                                and not explicit_fallbacks
+                                and transient_hops >= max_gemini_transient_hops
+                                and has_later_target
+                            ):
+                                errors.append(msg)
+                                logger.warning(
+                                    "Gemini exhausted %d model failover attempts; advancing to next configured AI provider.",
+                                    transient_hops + 1,
+                                )
+                                break
                             if attempt < self.max_retries:
                                 delay = self.retry_backoff_seconds * (2**attempt)
                                 logger.warning(
@@ -516,7 +581,7 @@ class UniversalLLMClient:
                         safe_err = redact_secrets(str(exc), secrets)
                         if cur_target.protocol == "gemini" and err_status == 404:
                             errors.append(f"{cur_target.provider} ({cur_target.model}): {safe_err}")
-                            _enqueue_gemini_fallbacks()
+                            _enqueue_gemini_fallbacks(allow_discovery=True)
                             if model_queue:
                                 logger.warning(
                                     "Gemini model '%s' returned HTTP 404; trying fallback model '%s'.",
@@ -524,6 +589,42 @@ class UniversalLLMClient:
                                     model_queue[0],
                                 )
                             break
+                        if isinstance(err_status, int) and err_status in RETRYABLE_STATUS_CODES:
+                            if (
+                                cur_target.protocol == "gemini"
+                                and not explicit_fallbacks
+                                and transient_hops < max_gemini_transient_hops
+                            ):
+                                _enqueue_gemini_fallbacks(allow_discovery=False)
+                                next_untried = next(
+                                    (
+                                        m
+                                        for m in model_queue
+                                        if m.strip().removeprefix("models/") not in tried_models
+                                    ),
+                                    None,
+                                )
+                                if next_untried is not None:
+                                    transient_hops += 1
+                                    errors.append(f"{cur_target.provider} ({cur_target.model}): {safe_err}")
+                                    logger.warning(
+                                        "Gemini model '%s' hit HTTP %d; failing over immediately to '%s' (%d/%d).",
+                                        cur_target.model,
+                                        err_status,
+                                        next_untried,
+                                        transient_hops,
+                                        max_gemini_transient_hops,
+                                    )
+                                    break
+                            has_later_target = target_idx < (len(targets) - 1)
+                            if (
+                                cur_target.protocol == "gemini"
+                                and not explicit_fallbacks
+                                and transient_hops >= max_gemini_transient_hops
+                                and has_later_target
+                            ):
+                                errors.append(f"{cur_target.provider} ({cur_target.model}): {safe_err}")
+                                break
                         if isinstance(err_status, int) and err_status in RETRYABLE_STATUS_CODES and attempt < self.max_retries:
                             delay = self.retry_backoff_seconds * (2**attempt)
                             logger.warning(
@@ -541,6 +642,41 @@ class UniversalLLMClient:
                         break
                     except requests.RequestException as exc:
                         safe_err = redact_secrets(str(exc), secrets)
+                        if (
+                            cur_target.protocol == "gemini"
+                            and not explicit_fallbacks
+                            and transient_hops < max_gemini_transient_hops
+                        ):
+                            _enqueue_gemini_fallbacks(allow_discovery=False)
+                            next_untried = next(
+                                (
+                                    m
+                                    for m in model_queue
+                                    if m.strip().removeprefix("models/") not in tried_models
+                                ),
+                                None,
+                            )
+                            if next_untried is not None:
+                                transient_hops += 1
+                                errors.append(f"{cur_target.provider} ({cur_target.model}): {safe_err}")
+                                logger.warning(
+                                    "Gemini model '%s' failed (%s); failing over immediately to '%s' (%d/%d).",
+                                    cur_target.model,
+                                    safe_err,
+                                    next_untried,
+                                    transient_hops,
+                                    max_gemini_transient_hops,
+                                )
+                                break
+                        has_later_target = target_idx < (len(targets) - 1)
+                        if (
+                            cur_target.protocol == "gemini"
+                            and not explicit_fallbacks
+                            and transient_hops >= max_gemini_transient_hops
+                            and has_later_target
+                        ):
+                            errors.append(f"{cur_target.provider} ({cur_target.model}): {safe_err}")
+                            break
                         if attempt < self.max_retries:
                             delay = self.retry_backoff_seconds * (2**attempt)
                             logger.warning(
@@ -560,6 +696,59 @@ class UniversalLLMClient:
                         safe_err = redact_secrets(str(exc), secrets)
                         errors.append(f"{cur_target.provider}: {safe_err}")
                         break
+                if (
+                    cur_target.protocol == "gemini"
+                    and not explicit_fallbacks
+                    and transient_hops >= max_gemini_transient_hops
+                ):
+                    break
+
+        # Final safety pass: if explicit fallback_providers were configured and every target failed,
+        # try alternate Gemini Flash models once on Gemini targets before giving up.
+        if explicit_fallbacks:
+            for target_idx, target in enumerate(targets):
+                if target.protocol != "gemini":
+                    continue
+                tried_set = tried_by_target_idx[target_idx]
+                for fb_model in GEMINI_FALLBACK_MODELS[:3]:
+                    norm_fb = fb_model.strip().removeprefix("models/")
+                    if norm_fb in tried_set:
+                        continue
+                    tried_set.add(norm_fb)
+                    cur_target = replace(target, model=fb_model)
+                    try:
+                        url, headers, payload = _build_provider_request(
+                            cur_target,
+                            system_prompt=system_prompt,
+                            user_prompt=user_prompt,
+                            temperature=eff_temp,
+                            max_tokens=eff_max_tokens,
+                            json_mode=json_mode,
+                        )
+                        total_attempts += 1
+                        resp = post_fn(url, headers=headers, json=payload, timeout=eff_timeout)
+                        status_code = getattr(resp, "status_code", None)
+                        if isinstance(status_code, int) and status_code in RETRYABLE_STATUS_CODES:
+                            err_snippet = redact_secrets(
+                                str(getattr(resp, "text", "") or "")[:300], secrets
+                            )
+                            errors.append(
+                                f"{cur_target.provider} ({cur_target.model}) HTTP {status_code}: {err_snippet}".strip()
+                            )
+                            continue
+                        resp.raise_for_status()
+                        text = _parse_provider_response(cur_target, resp.json())
+                        return LLMResponse(
+                            text=text,
+                            provider=cur_target.provider,
+                            model=cur_target.model,
+                            status_code=status_code if isinstance(status_code, int) else 200,
+                            attempts=total_attempts,
+                        )
+                    except Exception as exc:
+                        errors.append(
+                            f"{cur_target.provider} ({cur_target.model}): {redact_secrets(str(exc), secrets)}"
+                        )
 
         summary = " | ".join(errors) if errors else "Unknown AI provider failure"
         raise LLMError(redact_secrets(summary, secrets))

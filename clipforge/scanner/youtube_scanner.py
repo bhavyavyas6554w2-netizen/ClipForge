@@ -384,9 +384,19 @@ def _build_scanned_video_from_info(
         )
         return None
 
+    from clipforge.editor.branding import clean_creator_name, resolve_creator_name
+
+    resolved_title = str(
+        info.get("title")
+        or info.get("fulltitle")
+        or info.get("alt_title")
+        or fallback_title
+    ).strip() or fallback_title
+    resolved_channel = clean_creator_name(channel.name) or resolve_creator_name(info) or channel.name
+
     dummy_entry = RssEntry(
         video_id=str(info.get("id") or fallback_id),
-        title=str(info.get("title") or fallback_title),
+        title=resolved_title,
         url=str(info.get("webpage_url") or fallback_url),
         published_at=fallback_published_at,
         updated_at=fallback_published_at,
@@ -432,7 +442,7 @@ def _build_scanned_video_from_info(
 
     duration = info.get("duration")
     return ScannedVideo(
-        channel_name=channel.name,
+        channel_name=resolved_channel,
         channel_id=channel.channel_id or _resolve_kick_slug(channel),
         video_id=dummy_entry.video_id,
         title=dummy_entry.title,

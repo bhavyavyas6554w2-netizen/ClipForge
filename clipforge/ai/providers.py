@@ -11,13 +11,13 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_TEMPERATURE = 0.2
 DEFAULT_MAX_TOKENS = 2048
-DEFAULT_TIMEOUT_SECONDS = 90
+DEFAULT_TIMEOUT_SECONDS = 45
 DEFAULT_ANTHROPIC_VERSION = "2023-06-01"
 GEMINI_FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-3.8-flash",
     "gemini-flash-latest",
-    "gemini-3.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
     "gemini-2.0-flash",
 )
 
@@ -340,7 +340,11 @@ def resolve_provider_chain(
                     return ai_cfg.legacy_freellm_model
             return spec.default_model
         if prov == "custom":
-            return env_model or freellm_model or ai_cfg.legacy_freellm_model or spec.default_model
+            if freellm_model:
+                return freellm_model
+            if env_model and (not env_provider or env_provider == "custom"):
+                return env_model
+            return ai_cfg.legacy_freellm_model or spec.default_model
         return spec.default_model
 
     def _append_provider(prov: str, *, is_primary: bool) -> bool:
@@ -407,11 +411,24 @@ def resolve_provider_chain(
             continue
         _append_provider(fb_prov, is_primary=False)
 
-    # In auto mode with no explicit fallback list, allow other env-configured providers as fallback
-    if effective_provider == "auto" and not ai_cfg.fallback_providers and primary_prov is not None:
+    # When provider is "auto" (or un-constrained "gemini" without explicit fallback_providers),
+    # allow other env-configured providers (including custom/FreeLLM) as automatic fallback targets.
+    if (
+        not ai_cfg.fallback_providers
+        and primary_prov is not None
+        and (
+            effective_provider == "auto"
+            or (not env_provider and cfg_provider == "gemini")
+        )
+    ):
         for cand_prov in AUTO_DETECTION_ORDER:
             if cand_prov != primary_prov:
                 _append_provider(cand_prov, is_primary=False)
+        if primary_prov != "custom" and (
+            (env_api_keys and (cfg_base_url or env_base_url))
+            or (freellm_keys and (cfg_base_url or freellm_base_url))
+        ):
+            _append_provider("custom", is_primary=False)
 
     return targets
 

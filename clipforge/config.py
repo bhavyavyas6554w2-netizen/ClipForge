@@ -742,10 +742,13 @@ def load_config(
         64,
         int(DEFAULT_MAX_TOKENS if raw_max_tokens is None else raw_max_tokens),
     )
-    raw_ai_timeout = ai_raw.get("timeout_seconds", moments.freellm_timeout_seconds)
+    raw_ai_timeout = ai_raw.get(
+        "timeout_seconds",
+        moments_raw.get("freellm_timeout_seconds", DEFAULT_TIMEOUT_SECONDS),
+    )
     ai_timeout = max(
         10,
-        int(moments.freellm_timeout_seconds if raw_ai_timeout is None else raw_ai_timeout),
+        int(DEFAULT_TIMEOUT_SECONDS if raw_ai_timeout is None else raw_ai_timeout),
     )
     raw_fallbacks = ai_raw.get("fallback_providers") or []
     fallbacks: list[str] = []

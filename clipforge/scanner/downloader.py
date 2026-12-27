@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import os
 import re
@@ -775,6 +776,69 @@ def extract_youtube_metadata_resilient(
     raise YouTubeDownloadError(diagnostic)
 
 
+def _write_video_info_sidecar(
+    video_path: Path,
+    ydl: Any,
+    info: Mapping[str, Any] | None,
+) -> Path | None:
+    """Persist sanitized yt-dlp metadata next to the downloaded MP4 for creator/title resolution."""
+    if not info or not isinstance(info, Mapping):
+        return None
+    try:
+        raw_dict = dict(info)
+        sanitize_fn = getattr(ydl, "sanitize_info", None)
+        sanitized = sanitize_fn(raw_dict) if callable(sanitize_fn) else raw_dict
+        if not isinstance(sanitized, dict):
+            sanitized = raw_dict
+        compact = {
+            k: sanitized.get(k)
+            for k in (
+                "id",
+                "title",
+                "fulltitle",
+                "alt_title",
+                "channel",
+                "channel_id",
+                "channel_url",
+                "uploader",
+                "uploader_id",
+                "uploader_url",
+                "creator",
+                "creators",
+                "webpage_url",
+                "original_url",
+                "duration",
+                "live_status",
+                "was_live",
+                "language",
+            )
+            if sanitized.get(k) is not None
+        }
+        if not compact:
+            return None
+        sidecar_path = video_path.with_suffix(".info.json")
+        sidecar_path.write_text(
+            json.dumps(compact, indent=2, ensure_ascii=False, default=str),
+            encoding="utf-8",
+        )
+        return sidecar_path
+    except Exception as exc:
+        logger.debug("Could not write video info sidecar for %s: %s", video_path, exc)
+        return None
+
+
+def load_video_info_sidecar(video_path: Path) -> dict[str, Any]:
+    """Load persisted yt-dlp .info.json metadata next to ``video_path`` if available."""
+    sidecar_path = Path(video_path).with_suffix(".info.json")
+    if not sidecar_path.is_file():
+        return {}
+    try:
+        data = json.loads(sidecar_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
 def download_video(
     url: str,
     download_config: DownloadConfig,
@@ -865,6 +929,8 @@ def download_video(
 
                     if expected_mp4.is_file() and expected_mp4.stat().st_size > 0 and not overwrite:
                         logger.info("Using existing download: %s", expected_mp4)
+                        if not expected_mp4.with_suffix(".info.json").is_file():
+                            _write_video_info_sidecar(expected_mp4, ydl, info)
                         return expected_mp4
 
                     info = ydl.extract_info(url, download=True)
@@ -872,10 +938,13 @@ def download_video(
                     merged = ensure_within_dir(prepared.with_suffix(f".{safe_ext}"), target_dir)
 
                     if merged.is_file() and merged.stat().st_size > 0:
+                        _write_video_info_sidecar(merged, ydl, info)
                         return merged
                     if prepared.is_file() and prepared.stat().st_size > 0:
+                        _write_video_info_sidecar(prepared, ydl, info)
                         return prepared
                     if expected_mp4.is_file() and expected_mp4.stat().st_size > 0:
+                        _write_video_info_sidecar(expected_mp4, ydl, info)
                         return expected_mp4
 
                     raise FileNotFoundError(
@@ -1021,6 +1090,7 @@ def download_video_section(
                             f"Section download finished for {url}, but output missing in {target_dir}"
                         )
 
+                    _write_video_info_sidecar(expected_mp4, ydl, info)
                     try:
                         actual_dur = get_video_duration(expected_mp4)
                     except Exception:

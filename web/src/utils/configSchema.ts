@@ -812,7 +812,9 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         10,
         asInt(
           aiRaw.timeout_seconds,
-          asInt(momentsRaw.freellm_timeout_seconds, defaults.ai.timeout_seconds),
+          momentsRaw.freellm_timeout_seconds !== undefined
+            ? asInt(momentsRaw.freellm_timeout_seconds, defaults.ai.timeout_seconds)
+            : defaults.ai.timeout_seconds,
         ),
       ),
       fallback_providers: normalizeFallbackProviders(aiRaw.fallback_providers),

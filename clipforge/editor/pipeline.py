@@ -15,8 +15,10 @@ from clipforge.campaigns.models import CampaignBrief
 from clipforge.config import DriveConfig, EditorConfig
 from clipforge.security import ensure_within_dir, sanitize_filename_component
 from clipforge.editor.branding import (
+    clean_creator_name,
     create_end_card_png,
     create_watermark_png,
+    resolve_creator_name,
     resolve_watermark_xy,
 )
 from clipforge.editor.facecam import (
@@ -216,7 +218,7 @@ def edit_clip(
     sidecar = _load_clip_sidecar(clip_path, metadata_path)
 
     clip_id = str(sidecar.get("clip_id") or clip_path.stem)
-    channel_name = str(sidecar.get("channel_name") or "")
+    channel_name = clean_creator_name(sidecar.get("channel_name")) or resolve_creator_name(sidecar)
     hook_title = str(sidecar.get("hook_title") or clip_id)
     video_id = str(sidecar.get("video_id") or "")
     raw_start = sidecar.get("start_sec") if sidecar.get("start_sec") is not None else sidecar.get("start_seconds")
@@ -317,6 +319,7 @@ def edit_clip(
             work_dir=work_dir,
             input_index_start=len(ffmpeg_inputs),
             source_label="[src_v]",
+            fps=fps,
         )
         for p in face_inputs:
             ffmpeg_inputs.append(p)
@@ -327,8 +330,11 @@ def edit_clip(
         if vignette_path is not None:
             vig_idx = len(ffmpeg_inputs)
             ffmpeg_inputs.append(vignette_path)
-            extra_input_flags.append([])
-            filter_chains.append(f"{cur_v}[{vig_idx}:v]overlay=0:0:eof_action=repeat[v_vig]")
+            extra_input_flags.append(["-loop", "1", "-framerate", str(fps)])
+            filter_chains.append(f"[{vig_idx}:v]format=rgba,setpts=PTS-STARTPTS[vig_rgba]")
+            filter_chains.append(
+                f"{cur_v}[vig_rgba]overlay=0:0:shortest=1:eof_action=repeat:format=auto[v_vig]"
+            )
             cur_v = "[v_vig]"
 
         if ass_path is not None and resolved_font is not None:
@@ -340,6 +346,8 @@ def edit_clip(
             cur_v = "[v_sub]"
 
         end_card_applied = False
+        watermark_applied = False
+        watermark_xy: tuple[int, int] | None = None
         if editor_cfg.branding.enabled:
             wm_path, wm_w, wm_h = create_watermark_png(
                 brand_text=editor_cfg.branding.brand_text,
@@ -366,11 +374,27 @@ def edit_clip(
             if wm_xy is not None:
                 wm_idx = len(ffmpeg_inputs)
                 ffmpeg_inputs.append(wm_path)
-                extra_input_flags.append([])
+                extra_input_flags.append(["-loop", "1", "-framerate", str(fps)])
+                filter_chains.append(f"[{wm_idx}:v]format=rgba,setpts=PTS-STARTPTS[wm_rgba]")
                 filter_chains.append(
-                    f"{cur_v}[{wm_idx}:v]overlay={wm_xy[0]}:{wm_xy[1]}:eof_action=repeat[v_wm]"
+                    f"{cur_v}[wm_rgba]overlay={wm_xy[0]}:{wm_xy[1]}:shortest=1:eof_action=repeat:format=auto[v_wm]"
                 )
                 cur_v = "[v_wm]"
+                watermark_applied = True
+                watermark_xy = wm_xy
+
+        logger.info(
+            "Editing clip %s: creator=%r facecam_found=%s zone=%s layout=%s "
+            "watermark_applied=%s watermark_xy=%s trim_lead=%.3fs",
+            clip_id,
+            channel_name,
+            detection.found,
+            detection.facecam_zone,
+            applied_layout,
+            watermark_applied,
+            watermark_xy,
+            trim_lead_seconds,
+        )
 
         # Resolve optional background music track before audio stream normalization
         music_cfg = editor_cfg.music
@@ -536,6 +560,14 @@ def edit_clip(
             if cleaned and cleaned.lower() not in {t.lstrip("#").lower() for t in resolved_tags}:
                 resolved_tags.append(cleaned)
 
+    layout_raw = str(editor_cfg.facecam.layout or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if applied_layout != "none" and detection.found:
+        resolved_facecam_layout = applied_layout
+    elif not editor_cfg.facecam.enabled or layout_raw in {"none", "off", "disabled"}:
+        resolved_facecam_layout = "none"
+    else:
+        resolved_facecam_layout = f"none (configured={normalize_facecam_layout(editor_cfg.facecam.layout)})"
+
     result = EditedClipResult(
         clip_id=clip_id,
         source_clip_path=clip_path,
@@ -547,7 +579,7 @@ def edit_clip(
         height=out_h,
         duration_seconds=round(out_dur, 3),
         facecam_detected=detection.found,
-        facecam_layout=applied_layout if detection.found else f"none (configured={normalize_facecam_layout(editor_cfg.facecam.layout)})",
+        facecam_layout=resolved_facecam_layout,
         subtitle_font=resolved_font.preset_name if resolved_font else editor_cfg.subtitles.font,
         subtitle_animation=canonical_anim,
         subtitle_filter=canonical_filter,
