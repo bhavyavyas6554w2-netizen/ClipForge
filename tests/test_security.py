@@ -278,10 +278,10 @@ def test_public_template_hygiene_and_workflow_isolation_guards() -> None:
     assert cfg_doc["ai"]["provider"] == "auto"
     assert "api_key" not in cfg_doc["ai"]
 
-    # 3. Audit all 9 workflows for YAML validity, permissions, SHA-pinning, zero ${{ in run:, and guards.
+    # 3. Audit all 10 workflows for YAML validity, permissions, SHA-pinning, zero ${{ in run:, and guards.
     wf_dir = root / ".github" / "workflows"
     wfs = {p.name: p for p in wf_dir.glob("*.yml")}
-    assert len(wfs) == 9
+    assert len(wfs) == 10
 
     sha_pin_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
     for name, path in wfs.items():
@@ -299,7 +299,13 @@ def test_public_template_hygiene_and_workflow_isolation_guards() -> None:
                 assert "${{" not in run_s, f"Expression injection risk in {name}:{jname}"
 
     # Private-execution workflows must guard scheduled / workflow_run execution with private == true.
-    for priv_wf in ("edit-pipeline.yml", "upload-scheduler.yml", "backlog-alert.yml", "sync-from-upstream.yml"):
+    for priv_wf in (
+        "edit-pipeline.yml",
+        "upload-scheduler.yml",
+        "backlog-alert.yml",
+        "sync-from-upstream.yml",
+        "analytics-sync.yml",
+    ):
         doc = yaml.safe_load(wfs[priv_wf].read_text(encoding="utf-8"))
         for jname, job in doc["jobs"].items():
             assert "github.event.repository.private == true" in str(job.get("if") or ""), (
@@ -322,3 +328,36 @@ def test_public_template_hygiene_and_workflow_isolation_guards() -> None:
     # Universal CI runs on both public and private repos without private == true restriction.
     ci_raw = wfs["ci.yml"].read_text(encoding="utf-8")
     assert "github.event.repository.private" not in ci_raw
+
+
+def test_zero_fake_demo_metrics_in_web_and_landing() -> None:
+    """Verify zero hardcoded demo view counts, fake revenue, or default DEMO mode remain in web/ or landing/."""
+    import re
+
+    root = Path(__file__).resolve().parent.parent
+    assert not (root / "web" / "src" / "data" / "analyticsMock.ts").exists()
+
+    banned_patterns = [
+        re.compile(r"\b1\.78M\b"),
+        re.compile(r"\b1\.43M\b"),
+        re.compile(r"\$119\.24\b"),
+        re.compile(r"\b786\.1K\b"),
+        re.compile(r"\b571\.5K\b"),
+        re.compile(r"\b417\.7K\b"),
+        re.compile(r"generateDemoAnalyticsSnapshot"),
+        re.compile(r"generate_demo_analytics_snapshot"),
+        re.compile(r"demo_telemetry"),
+        re.compile(r"demo_clutch_01"),
+        re.compile(r"demo_founder_02"),
+        re.compile(r"10M\+ views"),
+    ]
+
+    scan_roots = [root / "web" / "src", root / "landing" / "src", root / "clipforge" / "analytics"]
+    for base in scan_roots:
+        for path in base.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in {".ts", ".tsx", ".py"}:
+                continue
+            text = path.read_text(encoding="utf-8")
+            for pat in banned_patterns:
+                assert not pat.search(text), f"Banned mock/demo pattern {pat.pattern!r} found in {path}"
+

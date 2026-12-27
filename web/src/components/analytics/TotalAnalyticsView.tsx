@@ -17,8 +17,9 @@ import { FacebookBrandIcon, InstagramBrandIcon, YouTubeBrandIcon } from './Platf
 import {
   formatCompactNumber,
   formatCurrencyUsd,
+  formatPlatformStatusLabel,
   formatWholeNumber,
-} from '../../data/analyticsMock';
+} from '../../utils/analyticsSnapshot';
 import type {
   AnalyticsPlatformTab,
   AnalyticsSnapshot,
@@ -440,9 +441,9 @@ export function TotalAnalyticsView({
                     <div>
                       <div className="text-sm font-bold text-foreground">{card.label}</div>
                       <div className="text-[11px] text-muted-foreground">
-                        {conn?.account_name || 'Connected Account'} •{' '}
+                        {conn?.account_name || 'Not Connected'} •{' '}
                         <span className="font-medium text-foreground">
-                          {conn?.connected ? 'Live API' : 'Demo Telemetry'}
+                          {formatPlatformStatusLabel(conn)}
                         </span>
                       </div>
                     </div>
@@ -509,11 +510,16 @@ export function TotalAnalyticsView({
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
         <StudioCard
           className="xl:col-span-7"
-          title="8-Channel Source Attribution"
-          description="Which source creators produce the highest combined views, retention, and engagement across your ClipForge channels."
+          title="Channel Source Attribution"
+          description="Source creator performance across synced ClipForge uploads."
           badge={`${total.source_channels.length} channels`}
         >
-          <div className="overflow-x-auto">
+          {total.source_channels.length === 0 ? (
+            <div className="cf-recessed-surface flex h-36 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+              No synced channel attribution yet. Sync live APIs after publishing clips to inspect per-channel breakdown.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
             <table className="w-full min-w-[540px] text-left text-xs">
               <thead>
                 <tr className="border-b border-border/70 text-[11px] text-muted-foreground">
@@ -573,7 +579,8 @@ export function TotalAnalyticsView({
                 })}
               </tbody>
             </table>
-          </div>
+            </div>
+          )}
         </StudioCard>
 
         <StudioCard
@@ -582,7 +589,12 @@ export function TotalAnalyticsView({
           description="Average cross-platform views per 10-min upload slot (50/50 fresh Cclips/ vs Pclips/ backlog)."
           badge="07:00 Cadence"
         >
-          <div className="space-y-3">
+          {total.slot_performance.length === 0 ? (
+            <div className="cf-recessed-surface flex h-36 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+              No synced upload slot metrics yet.
+            </div>
+          ) : (
+            <div className="space-y-3">
             {total.slot_performance.map((slot) => {
               const maxSlotViews = Math.max(
                 1,
@@ -623,7 +635,8 @@ export function TotalAnalyticsView({
                 </div>
               );
             })}
-          </div>
+            </div>
+          )}
         </StudioCard>
       </div>
 
@@ -660,7 +673,12 @@ export function TotalAnalyticsView({
           </div>
         }
       >
-        <div className="overflow-x-auto">
+        {filteredClips.length === 0 ? (
+          <div className="cf-recessed-surface flex h-32 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+            No synced video metrics yet. Sync live APIs or import a real analytics_snapshot.json to view per-video performance.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
           <table className="w-full min-w-[740px] text-left text-xs">
             <thead>
               <tr className="border-b border-border/70 text-[11px] text-muted-foreground">
@@ -732,7 +750,8 @@ export function TotalAnalyticsView({
               ))}
             </tbody>
           </table>
-        </div>
+          </div>
+        )}
       </StudioCard>
     </div>
   );

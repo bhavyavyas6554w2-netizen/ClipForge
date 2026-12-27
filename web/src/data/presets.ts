@@ -585,36 +585,7 @@ export function createDefaultCampaign(index = 1): CampaignBrief {
   };
 }
 
-export const SAMPLE_SUBMISSION_RECORDS: CampaignSubmissionRecord[] = [
-  {
-    submission_id: 'whop_creator_clash_2026_clip_01_youtube',
-    clip_id: 'mrbeast_gaming_clutch_01',
-    campaign_id: 'whop_creator_clash_2026',
-    campaign_name: 'Whop Content Rewards — Viral Gaming Clutches',
-    marketplace: 'whop',
-    platform: 'youtube',
-    published_url: 'https://youtube.com/shorts/demo_clutch_01',
-    remote_id: 'demo_clutch_01',
-    submission_page_url: 'https://whop.com/content-rewards/viral-gaming-clutches/',
-    status: 'ready_to_submit',
-    compliance_score: 94,
-    created_at: '2026-12-14T07:10:00+00:00',
-  },
-  {
-    submission_id: 'vyro_podcast_insights_q4_clip_02_instagram',
-    clip_id: 'founder_hook_02',
-    campaign_id: 'vyro_podcast_insights_q4',
-    campaign_name: 'Vyro Creator Insights & Founder Stories',
-    marketplace: 'vyro',
-    platform: 'instagram',
-    published_url: 'https://www.instagram.com/reel/demo_founder_02/',
-    remote_id: 'demo_founder_02',
-    submission_page_url: 'https://app.vyro.io/campaigns/creator-insights-q4',
-    status: 'submitted',
-    compliance_score: 91,
-    created_at: '2026-12-13T07:20:00+00:00',
-  },
-];
+export const SAMPLE_SUBMISSION_RECORDS: CampaignSubmissionRecord[] = [];
 
 export const PLATFORM_OPTIONS: Array<{
   id: SocialPlatform;

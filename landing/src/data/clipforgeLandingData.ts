@@ -10,8 +10,7 @@ export interface ShowcaseClip {
   captionWords: string[];
   facecamLayout: string;
   fontName: string;
-  viewsLabel: string;
-  hookHoldLabel: string;
+  capabilityLabel: string;
   slotLabel: string;
   gradient: string;
   accentColor: string;
@@ -29,8 +28,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     captionWords: ['WAIT', 'FOR', 'THE', 'FINAL', 'SECOND!'],
     facecamLayout: 'Round PiP',
     fontName: 'Montserrat Captions',
-    viewsLabel: '786.1K views',
-    hookHoldLabel: '74.2% stayed',
+    capabilityLabel: 'Round PiP · ASS Captions',
     slotLabel: '07:00 Cclips/',
     gradient: 'from-red-600/35 via-zinc-900 to-black',
     accentColor: '#ef4444',
@@ -46,8 +44,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     captionWords: ['1', 'SECOND', 'LEFT', 'ESCAPE', 'NOW!'],
     facecamLayout: 'Top Half Cam',
     fontName: 'Bangers',
-    viewsLabel: '571.5K plays',
-    hookHoldLabel: '24.5% skip rate',
+    capabilityLabel: 'Top Half · Bangers Font',
     slotLabel: '07:10 Pclips/',
     gradient: 'from-pink-600/35 via-purple-950/50 to-black',
     accentColor: '#ec4899',
@@ -63,8 +60,7 @@ export const HERO_SHOWCASE_CLIPS: ShowcaseClip[] = [
     captionWords: ['MILLION', 'DOLLAR', 'CHALLENGE', 'WIN!'],
     facecamLayout: 'Left Split Cam',
     fontName: 'Cinzel',
-    viewsLabel: '417.7K views',
-    hookHoldLabel: '71.4% 3s hold',
+    capabilityLabel: 'Left Split · Cinzel Font',
     slotLabel: '07:20 Cclips/',
     gradient: 'from-blue-600/35 via-zinc-900 to-black',
     accentColor: '#3b82f6',
@@ -77,7 +73,7 @@ export interface SourceCreator {
   handle: string;
   channelId: string;
   niche: string;
-  avgScore: string;
+  rssStatus: string;
   accent: string;
   initials: string;
   imageSrc: string;
@@ -89,7 +85,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@IShowSpeed',
     channelId: 'UCWsDFcIhY2DBi3GB5uykGXA',
     niche: 'IRL & Gaming Reactions',
-    avgScore: '0.94',
+    rssStatus: 'RSS 24h',
     accent: 'from-red-500/30 to-amber-500/20',
     initials: 'IS',
     imageSrc: 'creators/ishowspeed.jpg',
@@ -99,7 +95,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@MrBeastGaming',
     channelId: 'UCIPPMRA040LQr5QPyJEbmXA',
     niche: 'Challenge & Minecraft',
-    avgScore: '0.91',
+    rssStatus: 'RSS 24h',
     accent: 'from-sky-500/30 to-indigo-500/20',
     initials: 'MB',
     imageSrc: 'creators/mrbeast-gaming.jpg',
@@ -109,7 +105,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@Mikecrack',
     channelId: 'UCqJ5zFEED1hWs0KNQCQuYdQ',
     niche: 'LATAM Gaming Comedy',
-    avgScore: '0.89',
+    rssStatus: 'RSS 24h',
     accent: 'from-amber-500/30 to-orange-500/20',
     initials: 'MK',
     imageSrc: 'creators/mikecrack.jpg',
@@ -119,7 +115,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@JuegaGerman',
     channelId: 'UCYiGq8XF7YQD00x7wAd62Zg',
     niche: 'Variety Reactions',
-    avgScore: '0.87',
+    rssStatus: 'RSS 24h',
     accent: 'from-emerald-500/30 to-teal-500/20',
     initials: 'JG',
     imageSrc: 'creators/juegagerman.jpg',
@@ -129,7 +125,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@JessNoLimit',
     channelId: 'UCvh1at6xpV1ytYOAzxmqUsA',
     niche: 'SEA Mobile Esports',
-    avgScore: '0.86',
+    rssStatus: 'RSS 24h',
     accent: 'from-violet-500/30 to-purple-500/20',
     initials: 'JN',
     imageSrc: 'creators/jess-no-limit.jpg',
@@ -139,7 +135,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@Fernanfloo',
     channelId: 'UCV4xOVpbcV8SdueDCOxLXtQ',
     niche: 'Classic Viral Clips',
-    avgScore: '0.85',
+    rssStatus: 'RSS 24h',
     accent: 'from-lime-500/30 to-emerald-500/20',
     initials: 'FF',
     imageSrc: 'creators/fernanfloo.jpg',
@@ -149,7 +145,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@skibidi',
     channelId: 'UCsSsgPaZ2GSmO6il8Cb5iGA',
     niche: 'Viral SFM & Animation',
-    avgScore: '0.88',
+    rssStatus: 'RSS 24h',
     accent: 'from-cyan-500/30 to-blue-500/20',
     initials: 'ST',
     imageSrc: '',
@@ -159,7 +155,7 @@ export const SOURCE_CREATORS: SourceCreator[] = [
     handle: '@TheDonato',
     channelId: 'UCaHEdZtk6k7SVP-umnzifmQ',
     niche: 'Battle Royale Highlights',
-    avgScore: '0.82',
+    rssStatus: 'RSS 24h',
     accent: 'from-rose-500/30 to-pink-500/20',
     initials: 'TD',
     imageSrc: 'creators/thedonato.jpg',
@@ -239,7 +235,7 @@ export const DAILY_AUTOMATION_TIMELINE: ScheduleMilestone[] = [
     time: '08:00',
     phase: 'Backlog Guard',
     title: '7-day aging check + Gmail email alert',
-    detail: 'Sends a Gmail alert if any clip waits 7+ days in Pclips/, and updates analytics telemetry.',
+    detail: 'Sends a Gmail alert if any clip waits 7+ days in Pclips/, and refreshes live platform insights.',
     folder: 'Gmail Alert',
   },
 ];

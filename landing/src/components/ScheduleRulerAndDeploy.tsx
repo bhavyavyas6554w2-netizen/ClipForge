@@ -161,7 +161,7 @@ export function ScheduleRulerAndDeploy() {
                 7-Day Gmail Guard
               </div>
               <p className="mt-1 text-xs leading-relaxed text-[var(--cf-ink-soft)]">
-                Emails your Gmail alert address whenever fewer than 42 ready clips remain in queue.
+                Emails your Gmail alert address whenever any clip waits 7+ days in <code className="text-[var(--cf-ink)]">Pclips/</code> without upload.
               </p>
             </div>
             <div className="rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] p-4">

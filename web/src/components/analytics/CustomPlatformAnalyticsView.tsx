@@ -9,7 +9,7 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
-import { formatCompactNumber } from '../../data/analyticsMock';
+import { formatCompactNumber, formatPlatformStatusLabel } from '../../utils/analyticsSnapshot';
 import type { CustomPlatformAnalyticsData } from '../../types/analytics';
 import { StudioCard } from '../ui/StudioControls';
 import { KpiStatCard, TimeSeriesAreaChart } from './charts/AnalyticsCharts';
@@ -33,10 +33,11 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
       {/* Header Banner */}
       <StudioCard
         title={`${platform.name} Analytics`}
-        description="Dynamic custom API connector telemetry mapped from configured JSON paths"
+        description="Dynamic custom API connector metrics mapped from configured JSON paths"
         badge={platform.id}
         rightSlot={
           <span
+            title={platform.error || undefined}
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-semibold ${
               platform.connected
                 ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground'
@@ -48,7 +49,11 @@ export function CustomPlatformAnalyticsView({ platform }: CustomPlatformAnalytic
                 platform.connected ? 'bg-primary-foreground' : 'bg-foreground'
               }`}
             />
-            {platform.connected ? 'Live Custom API' : 'Demo Telemetry'}
+            {formatPlatformStatusLabel({
+              connected: platform.connected,
+              status: platform.status,
+              error: platform.error,
+            })}
           </span>
         }
       >

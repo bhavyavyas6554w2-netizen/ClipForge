@@ -17,8 +17,9 @@ import {
   formatCompactNumber,
   formatCurrencyUsd,
   formatDurationSec,
+  formatPlatformStatusLabel,
   formatWholeNumber,
-} from '../../data/analyticsMock';
+} from '../../utils/analyticsSnapshot';
 import type { AnalyticsSnapshot, CrossPlatformClipMetric } from '../../types/analytics';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StudioCard } from '../ui/StudioControls';
@@ -144,8 +145,11 @@ export function FacebookAnalyticsView({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-foreground">
-                Meta Business Suite — {conn?.account_name || facebook.page_summary.page_name}
+                Meta Business Suite — {conn?.account_name || facebook.page_summary.page_name || 'Not Connected'}
               </h2>
+              <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
+                {formatPlatformStatusLabel(conn)}
+              </span>
               <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
                 {formatCompactNumber(facebook.page_summary.followers_count)} followers
               </span>
@@ -405,6 +409,11 @@ export function FacebookAnalyticsView({
             title="Top Performing Facebook Reels"
             description="Click any Reel row to inspect full reactions, watch minutes, and cross-platform comparison."
           >
+            {total.top_clips.length === 0 ? (
+              <div className="cf-recessed-surface flex h-28 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+                No synced Facebook Reels metrics yet.
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[740px] text-left text-xs">
                 <thead>
@@ -469,6 +478,7 @@ export function FacebookAnalyticsView({
                 </tbody>
               </table>
             </div>
+            )}
           </StudioCard>
         </div>
       )}
@@ -578,25 +588,25 @@ export function FacebookAnalyticsView({
                 segments={[
                   {
                     label: 'Ads on Reels',
-                    value: facebook.monetization.ads_on_reels_usd,
+                    value: facebook.monetization.ads_on_reels_usd ?? 0,
                     color: 'var(--cf-primary)',
                     displayText: formatCurrencyUsd(facebook.monetization.ads_on_reels_usd),
                   },
                   {
                     label: 'In-Stream Ads',
-                    value: facebook.monetization.in_stream_ads_usd,
+                    value: facebook.monetization.in_stream_ads_usd ?? 0,
                     color: 'var(--cf-text-secondary)',
                     displayText: formatCurrencyUsd(facebook.monetization.in_stream_ads_usd),
                   },
                   {
                     label: 'Performance Bonus',
-                    value: facebook.monetization.bonus_usd,
+                    value: facebook.monetization.bonus_usd ?? 0,
                     color: 'var(--cf-muted)',
                     displayText: formatCurrencyUsd(facebook.monetization.bonus_usd),
                   },
                   {
                     label: 'Stars',
-                    value: facebook.monetization.stars_usd,
+                    value: facebook.monetization.stars_usd ?? 0,
                     color: 'var(--cf-outline-strong)',
                     displayText: formatCurrencyUsd(facebook.monetization.stars_usd),
                   },

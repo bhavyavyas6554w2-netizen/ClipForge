@@ -1,17 +1,21 @@
-"""Tests for Phase 6 multi-platform analytics (YouTube Studio, Instagram, Facebook, Total)."""
+"""Tests for real multi-platform analytics (YouTube, Instagram, Facebook, Custom, Total)."""
 
 from __future__ import annotations
 
 import json
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
 from clipforge.analytics import (
     collect_analytics_snapshot,
+    create_empty_analytics_snapshot,
     fetch_custom_platform_analytics,
-    generate_demo_analytics_snapshot,
+    fetch_facebook_analytics,
+    fetch_instagram_analytics,
+    fetch_youtube_analytics,
     resolve_dot_path,
 )
 from clipforge.analytics.server import build_analytics_handler
@@ -21,11 +25,13 @@ from clipforge.config import (
     CustomPlatformAnalyticsConfig,
     CustomPlatformConfig,
     CustomPlatformMetricsMap,
+    UploaderConfig,
     load_config,
 )
 
 
-def _make_yt_services() -> tuple[Any, Any]:
+def _make_yt_services(*, include_analytics: bool = True) -> tuple[Any, Any | None]:
+    today_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT07:00:00Z")
     yt_service = MagicMock()
     yt_service.channels.return_value.list.return_value.execute.return_value = {
         "items": [
@@ -33,18 +39,44 @@ def _make_yt_services() -> tuple[Any, Any]:
                 "id": "UC_LIVE_TEST",
                 "snippet": {"title": "ClipForge Official"},
                 "statistics": {
-                    "subscriberCount": "51200",
-                    "viewCount": "6400000",
-                    "videoCount": "210",
+                    "subscriberCount": "512",
+                    "viewCount": "64000",
+                    "videoCount": "12",
                 },
+                "contentDetails": {"relatedPlaylists": {"uploads": "UU_LIVE_TEST"}},
+            }
+        ]
+    }
+    yt_service.playlistItems.return_value.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "contentDetails": {"videoId": "vid_001"},
+                "snippet": {"resourceId": {"videoId": "vid_001"}},
             }
         ]
     }
     yt_service.videos.return_value.list.return_value.execute.return_value = {
         "items": [
-            {"id": "vid_001", "snippet": {"title": "IShowSpeed Crazy Clutch", "publishedAt": "2026-12-01T07:00:00Z"}}
+            {
+                "id": "vid_001",
+                "snippet": {
+                    "title": "Live Short #1",
+                    "description": "Real upload",
+                    "publishedAt": today_iso,
+                },
+                "statistics": {
+                    "viewCount": "1450",
+                    "likeCount": "95",
+                    "commentCount": "11",
+                },
+                "contentDetails": {"duration": "PT42S"},
+                "status": {"privacyStatus": "public"},
+            }
         ]
     }
+
+    if not include_analytics:
+        return yt_service, None
 
     yt_analytics = MagicMock()
 
@@ -95,9 +127,28 @@ def _make_yt_services() -> tuple[Any, Any]:
                 ],
                 "rows": [["US", 14000, 6500.0], ["IN", 13000, 5800.0]],
             }
+        elif dims == "video":
+            req.execute.return_value = {
+                "columnHeaders": [
+                    {"name": "video"},
+                    {"name": "views"},
+                    {"name": "estimatedMinutesWatched"},
+                    {"name": "averageViewDuration"},
+                    {"name": "averageViewPercentage"},
+                    {"name": "likes"},
+                    {"name": "comments"},
+                    {"name": "shares"},
+                    {"name": "subscribersGained"},
+                ],
+                "rows": [["vid_001", 27000, 12300.0, 27.3, 96.2, 1430, 100, 215, 190]],
+            }
         elif "estimatedRevenue" in metrics:
             req.execute.return_value = {
-                "columnHeaders": [{"name": "estimatedRevenue"}, {"name": "cpm"}, {"name": "monetizedPlaybacks"}],
+                "columnHeaders": [
+                    {"name": "estimatedRevenue"},
+                    {"name": "cpm"},
+                    {"name": "monetizedPlaybacks"},
+                ],
                 "rows": [[42.75, 2.5, 17100]],
             }
         elif not dims and not filters and "views" in metrics:
@@ -132,7 +183,14 @@ class _MockResponse:
 class _MockGraphSession:
     def get(self, url: str, params: dict[str, Any] | None = None, timeout: int = 30) -> _MockResponse:
         if url.endswith("/ig_user_123"):
-            return _MockResponse({"id": "ig_user_123", "username": "clipforge_ig", "followers_count": 33500, "media_count": 240})
+            return _MockResponse(
+                {
+                    "id": "ig_user_123",
+                    "username": "clipforge_ig",
+                    "followers_count": 335,
+                    "media_count": 24,
+                }
+            )
         if "/ig_user_123/insights" in url:
             if (params or {}).get("metric_type") == "total_value":
                 return _MockResponse(
@@ -176,7 +234,14 @@ class _MockGraphSession:
                 }
             )
         if url.endswith("/fb_page_456"):
-            return _MockResponse({"id": "fb_page_456", "name": "ClipForge FB", "followers_count": 28400, "fan_count": 24000})
+            return _MockResponse(
+                {
+                    "id": "fb_page_456",
+                    "name": "ClipForge FB",
+                    "followers_count": 284,
+                    "fan_count": 240,
+                }
+            )
         if "/fb_page_456/insights" in url:
             return _MockResponse({"data": []})
         if "/fb_page_456/video_reels" in url:
@@ -207,36 +272,126 @@ class _MockGraphSession:
         return _MockResponse({})
 
 
-def test_demo_analytics_snapshot_consistency_across_ranges() -> None:
+def test_empty_analytics_snapshot_has_zero_fabricated_metrics() -> None:
     cfg = load_config(DEFAULT_CONFIG_PATH)
-    for date_range, expected_points in [
-        ("24h", 24),
-        ("7d", 7),
-        ("28d", 28),
-        ("90d", 90),
-        ("365d", 365),
-        ("since_published", 180),
-    ]:
-        snap = generate_demo_analytics_snapshot(cfg=cfg, date_range=date_range)
+    for date_range in ("24h", "7d", "28d", "90d", "365d", "since_published"):
+        snap = create_empty_analytics_snapshot(cfg=cfg, date_range=date_range)
         assert snap["date_range"] == date_range
-        assert len(snap["total"]["daily_series"]) == expected_points
-        assert len(snap["youtube"]["daily_series"]) == expected_points
-        assert len(snap["instagram"]["daily_series"]) == expected_points
-        assert len(snap["facebook"]["daily_series"]) == expected_points
+        assert snap["mode"] == "not_connected"
+        assert snap["data_mode"] == "not_connected"
+        assert snap["total"]["kpis"]["views"]["value"] == 0
+        assert snap["total"]["kpis"]["reach"]["value"] == 0
+        assert snap["total"]["kpis"]["watch_time_hours"]["value"] == 0.0
+        assert snap["total"]["kpis"]["interactions"]["value"] == 0
+        assert snap["total"]["kpis"]["followers_gained"]["value"] == 0
+        assert snap["total"]["kpis"]["estimated_revenue_usd"]["value"] is None
+        assert snap["total"]["daily_series"] == []
+        assert snap["total"]["top_clips"] == []
+        assert snap["total"]["source_channels"] == []
+        assert snap["youtube"]["channel_summary"]["subscriber_count"] == 0
+        assert snap["youtube"]["channel_summary"]["total_channel_views"] == 0
+        assert snap["youtube"]["revenue"]["estimated_revenue_usd"] is None
+        assert snap["instagram"]["profile_summary"]["followers_count"] == 0
+        assert snap["facebook"]["page_summary"]["followers_count"] == 0
+        for plat in ("youtube", "instagram", "facebook"):
+            assert snap["connected_sources"][plat]["connected"] is False
+            assert snap["connected_sources"][plat]["status"] == "not_connected"
 
-        yt_v = snap["youtube"]["kpis"]["views"]["value"]
-        ig_v = snap["instagram"]["kpis"]["views"]["value"]
-        fb_v = snap["facebook"]["kpis"]["views"]["value"]
-        assert snap["total"]["kpis"]["views"]["value"] == yt_v + ig_v + fb_v
-        assert len(snap["youtube"]["realtime"]["hourly_48h"]) == 48
-        assert len(snap["youtube"]["audience"]["active_hours_heatmap"]) == 7
-        assert len(snap["youtube"]["audience"]["active_hours_heatmap"][0]) == 24
-        assert len(snap["youtube"]["device_types"]) >= 3
-        assert len(snap["youtube"]["external_sources"]) >= 3
-        assert "bell_enabled_pct" in snap["youtube"]["subscriber_notifications"]
-        assert len(snap["youtube"]["audience"]["watch_behavior_tiers"]) == 3
-        assert len(snap["youtube"]["comments"]) >= 3
-        assert len(snap["total"]["source_channels"]) == len([c for c in cfg.channels if c.enabled])
+
+def test_missing_tokens_return_not_connected_gracefully(tmp_path: Path, monkeypatch: Any) -> None:
+    monkeypatch.delenv("YOUTUBE_TOKEN_JSON", raising=False)
+    monkeypatch.delenv("INSTAGRAM_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("INSTAGRAM_IG_USER_ID", raising=False)
+    monkeypatch.delenv("FACEBOOK_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("FACEBOOK_PAGE_ID", raising=False)
+
+    uploader_cfg = UploaderConfig(
+        youtube_client_secrets_file=tmp_path / "missing_secrets.json",
+        youtube_token_file=tmp_path / "missing_token.json",
+    )
+
+    yt_st, yt_data = fetch_youtube_analytics(uploader_cfg, days=28)
+    ig_st, ig_data = fetch_instagram_analytics(uploader_cfg, days=28)
+    fb_st, fb_data = fetch_facebook_analytics(uploader_cfg, days=28)
+
+    assert yt_st.connected is False and yt_st.status == "not_connected" and yt_data is None
+    assert ig_st.connected is False and ig_st.status == "not_connected" and ig_data is None
+    assert fb_st.connected is False and fb_st.status == "not_connected" and fb_data is None
+
+    cfg = replace(load_config(DEFAULT_CONFIG_PATH), uploader=uploader_cfg)
+    snap = collect_analytics_snapshot(cfg=cfg, date_range="28d", dry_run=False)
+    assert snap["mode"] == "not_connected"
+    assert snap["total"]["kpis"]["views"]["value"] == 0
+    assert snap["total"]["kpis"]["estimated_revenue_usd"]["value"] is None
+
+
+def test_youtube_data_api_only_fetches_real_videos_without_inventing_watch_time_or_revenue(
+    tmp_path: Path,
+) -> None:
+    yt_service, _ = _make_yt_services(include_analytics=False)
+    cfg = replace(
+        load_config(DEFAULT_CONFIG_PATH),
+        uploader=UploaderConfig(
+            youtube_client_secrets_file=tmp_path / "missing.json",
+            youtube_token_file=tmp_path / "missing_tok.json",
+        ),
+    )
+
+    snap = collect_analytics_snapshot(
+        cfg=cfg,
+        date_range="28d",
+        dry_run=False,
+        youtube_service=yt_service,
+        yt_analytics_service=None,
+    )
+    assert snap["mode"] == "partial"
+    assert snap["connected_sources"]["youtube"]["connected"] is True
+    assert snap["connected_sources"]["youtube"]["status"] == "live"
+    assert snap["connected_sources"]["instagram"]["status"] == "not_connected"
+    assert snap["connected_sources"]["facebook"]["status"] == "not_connected"
+
+    # Real Data API v3 stats + recent video metrics
+    assert snap["youtube"]["channel_summary"]["subscriber_count"] == 512
+    assert snap["youtube"]["channel_summary"]["total_channel_views"] == 64000
+    assert snap["youtube"]["channel_summary"]["video_count"] == 12
+    assert snap["youtube"]["kpis"]["views"]["value"] == 1450
+    assert snap["youtube"]["shorts_metrics"]["likes"] == 95
+    assert snap["youtube"]["shorts_metrics"]["comments"] == 11
+
+    # Never invents watch time or revenue when Analytics v2 scope is unavailable
+    assert snap["youtube"]["kpis"]["watch_time_hours"]["value"] == 0.0
+    assert snap["youtube"]["kpis"]["estimated_revenue_usd"]["value"] is None
+    assert snap["total"]["kpis"]["estimated_revenue_usd"]["value"] is None
+    assert len(snap["notes"]) >= 1
+    assert any(c["clip_id"] == "vid_001" and c["youtube"]["views"] == 1450 for c in snap["total"]["top_clips"])
+
+
+def test_brand_new_zero_channel_stays_zero() -> None:
+    yt_service = MagicMock()
+    yt_service.channels.return_value.list.return_value.execute.return_value = {
+        "items": [
+            {
+                "id": "UC_NEW",
+                "snippet": {"title": "Brand New Channel"},
+                "statistics": {"subscriberCount": "0", "viewCount": "0", "videoCount": "0"},
+                "contentDetails": {"relatedPlaylists": {"uploads": "UU_NEW"}},
+            }
+        ]
+    }
+    yt_service.playlistItems.return_value.list.return_value.execute.return_value = {"items": []}
+
+    st, raw = fetch_youtube_analytics(
+        UploaderConfig(),
+        days=7,
+        youtube_service=yt_service,
+        yt_analytics_service=None,
+    )
+    assert st.connected is True
+    assert st.status == "live"
+    assert raw is not None
+    assert raw["channel_summary"]["subscriber_count"] == 0
+    assert raw["channel_summary"]["total_channel_views"] == 0
+    assert raw["recent_videos"] == []
 
 
 def test_live_analytics_fetch_and_cross_platform_merge() -> None:
@@ -252,7 +407,7 @@ def test_live_analytics_fetch_and_cross_platform_merge() -> None:
             facebook_page_id="fb_page_456",
         ),
     )
-    yt_service, yt_analytics = _make_yt_services()
+    yt_service, yt_analytics = _make_yt_services(include_analytics=True)
     mock_http = _MockGraphSession()
 
     snap = collect_analytics_snapshot(
@@ -264,10 +419,14 @@ def test_live_analytics_fetch_and_cross_platform_merge() -> None:
         http_session=mock_http,
     )
 
-    assert snap["data_mode"] == "live_api"
+    assert snap["mode"] == "live"
+    assert snap["data_mode"] == "live"
     assert snap["connected_sources"]["youtube"]["connected"] is True
+    assert snap["connected_sources"]["youtube"]["status"] == "live"
     assert snap["connected_sources"]["instagram"]["connected"] is True
+    assert snap["connected_sources"]["instagram"]["status"] == "live"
     assert snap["connected_sources"]["facebook"]["connected"] is True
+    assert snap["connected_sources"]["facebook"]["status"] == "live"
 
     # Merged YouTube metrics (12000 + 15000 = 27000)
     assert snap["youtube"]["kpis"]["views"]["value"] == 27000
@@ -290,22 +449,24 @@ def test_live_analytics_fetch_and_cross_platform_merge() -> None:
 
 
 def test_cli_analytics_sync_dry_run_and_server_handler(tmp_path: Path) -> None:
-    out_file = tmp_path / "analytics.json"
+    out_file = tmp_path / "analytics_snapshot.json"
     exit_code = cli_main(
-        ["analytics-sync", "--range", "7d", "--output", str(out_file), "--dry-run"]
+        ["analytics", "sync", "--range", "7d", "--output", str(out_file), "--dry-run"]
     )
     assert exit_code == 0
     assert out_file.is_file()
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert loaded["date_range"] == "7d"
-    assert loaded["data_mode"] == "demo"
-    assert loaded["total"]["kpis"]["views"]["value"] > 0
+    assert loaded["mode"] == "not_connected"
+    assert loaded["data_mode"] == "not_connected"
+    assert loaded["total"]["kpis"]["views"]["value"] == 0
+    assert loaded["total"]["kpis"]["estimated_revenue_usd"]["value"] is None
 
     handler_cls = build_analytics_handler(DEFAULT_CONFIG_PATH)
     assert callable(handler_cls)
 
 
-def test_custom_platform_analytics_dot_path_and_rollup(tmp_path: Path, monkeypatch: Any) -> None:
+def test_custom_platform_analytics_dot_path_and_rollup(monkeypatch: Any) -> None:
     payload = {
         "data": {
             "stats": [
@@ -339,17 +500,17 @@ def test_custom_platform_analytics_dot_path_and_rollup(tmp_path: Path, monkeypat
         ),
     )
 
-    # 1. Dry-run returns demo status cleanly without network
+    # 1. Dry-run returns not_connected cleanly without network
     dry_status, dry_metrics = fetch_custom_platform_analytics(cp_cfg, days=28, dry_run=True)
     assert dry_status.connected is False
-    assert dry_status.status == "demo"
+    assert dry_status.status == "not_connected"
     assert dry_metrics == {}
 
     # 2. Missing env var degrades gracefully
     monkeypatch.delenv("RUMBLE_TEST_TOKEN", raising=False)
     miss_status, _ = fetch_custom_platform_analytics(cp_cfg, days=28, dry_run=False)
     assert miss_status.connected is False
-    assert miss_status.status == "missing_credentials"
+    assert miss_status.status == "not_connected"
 
     # 3. Live endpoint call extracts dot-paths and rolls up into Total
     monkeypatch.setenv("RUMBLE_TEST_TOKEN", "rumble-secret-token")
@@ -368,6 +529,7 @@ def test_custom_platform_analytics_dot_path_and_rollup(tmp_path: Path, monkeypat
         cp_cfg, days=28, http_session=FakeHttp(), dry_run=False
     )
     assert live_status.connected is True
+    assert live_status.status == "live"
     assert live_metrics["views"] == 12500
     assert live_metrics["likes"] == 820
     assert live_metrics["interactions"] == 1000
@@ -375,7 +537,7 @@ def test_custom_platform_analytics_dot_path_and_rollup(tmp_path: Path, monkeypat
 
     cfg = load_config(DEFAULT_CONFIG_PATH)
     cfg_with_custom = replace(cfg, custom_platforms=[cp_cfg])
-    yt_service, yt_analytics = _make_yt_services()
+    yt_service, yt_analytics = _make_yt_services(include_analytics=True)
 
     class MultiFakeHttp:
         def request(self, method: str, url: str, **kwargs: object) -> MagicMock:
@@ -384,20 +546,8 @@ def test_custom_platform_analytics_dot_path_and_rollup(tmp_path: Path, monkeypat
         def get(self, url: str, params: dict | None = None, headers: dict | None = None, timeout: int = 20) -> MagicMock:
             resp = MagicMock()
             resp.raise_for_status.return_value = None
-            if "graph.facebook.com" in url and "me/accounts" in url:
-                resp.json.return_value = {"data": [{"id": "FB_PAGE", "name": "ClipForge Page", "followers_count": 29500, "fan_count": 28400}]}
-            elif "graph.facebook.com" in url and "instagram_business_account" in str(params):
-                resp.json.return_value = {"instagram_business_account": {"id": "IG_BIZ", "username": "clipforge", "followers_count": 34200, "media_count": 140}}
-            elif "graph.facebook.com" in url:
-                resp.json.return_value = {"data": []}
-            else:
-                resp.json.return_value = payload
+            resp.json.return_value = {}
             return resp
-
-    monkeypatch.setenv("IG_ACCESS_TOKEN", "ig_token")
-    monkeypatch.setenv("FB_PAGE_ACCESS_TOKEN", "fb_token")
-    monkeypatch.setenv("FB_PAGE_ID", "FB_PAGE")
-    monkeypatch.setenv("IG_USER_ID", "IG_BIZ")
 
     snap = collect_analytics_snapshot(
         cfg_with_custom,

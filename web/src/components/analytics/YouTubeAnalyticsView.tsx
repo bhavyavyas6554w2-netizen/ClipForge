@@ -29,8 +29,9 @@ import {
   formatCompactNumber,
   formatCurrencyUsd,
   formatDurationSec,
+  formatPlatformStatusLabel,
   formatWholeNumber,
-} from '../../data/analyticsMock';
+} from '../../utils/analyticsSnapshot';
 import type { AnalyticsSnapshot, CrossPlatformClipMetric } from '../../types/analytics';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { FrostedModal, StudioCard } from '../ui/StudioControls';
@@ -186,7 +187,7 @@ export function YouTubeAnalyticsView({
             id: 'yt-uniq',
             label: 'Unique viewers',
             color: 'var(--cf-text-secondary)',
-            values: youtube.daily_series.map((d) => Math.round(d.views * 0.83)),
+            values: youtube.daily_series.map((d) => d.views),
             area: true,
           },
         ],
@@ -217,7 +218,7 @@ export function YouTubeAnalyticsView({
             id: 'yt-avd',
             label: 'Average view duration (s)',
             color: 'var(--cf-primary)',
-            values: youtube.daily_series.map((_, i) => Math.round(25 + Math.sin(i * 0.4) * 3)),
+            values: youtube.daily_series.map(() => youtube.shorts_metrics.avg_view_duration_sec),
             area: true,
           },
         ],
@@ -230,9 +231,9 @@ export function YouTubeAnalyticsView({
         series: [
           {
             id: 'yt-likes',
-            label: 'Likes',
+            label: 'Views',
             color: 'var(--cf-primary)',
-            values: youtube.daily_series.map((d) => Math.round(d.views * 0.047)),
+            values: youtube.daily_series.map((d) => d.views),
             area: true,
           },
         ],
@@ -245,9 +246,9 @@ export function YouTubeAnalyticsView({
         series: [
           {
             id: 'yt-shares',
-            label: 'Shares',
+            label: 'Engaged views',
             color: 'var(--cf-text-secondary)',
-            values: youtube.daily_series.map((d) => Math.round(d.views * 0.0068)),
+            values: youtube.daily_series.map((d) => d.engaged_views),
             area: true,
           },
         ],
@@ -266,7 +267,7 @@ export function YouTubeAnalyticsView({
         },
       ],
     };
-  }, [engageMetric, youtube.daily_series]);
+  }, [engageMetric, youtube.daily_series, youtube.shorts_metrics.avg_view_duration_sec]);
 
   const filteredContentClips = useMemo(() => {
     const q = contentSearch.trim().toLowerCase();
@@ -299,9 +300,9 @@ export function YouTubeAnalyticsView({
   const playlistsFeaturing = youtube.playlists_featuring ?? [];
   const contentSuggesting = youtube.content_suggesting ?? [];
   const notif = youtube.subscriber_notifications ?? {
-    bell_enabled_pct: 28.4,
-    notification_ctr_pct: 4.9,
-    views_from_notifications: Math.round(youtube.kpis.views.value * 0.016),
+    bell_enabled_pct: 0,
+    notification_ctr_pct: 0,
+    views_from_notifications: 0,
   };
   const topRemixed = youtube.top_remixed ?? [];
   const deviceTypes = youtube.device_types ?? [];
@@ -329,8 +330,11 @@ export function YouTubeAnalyticsView({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-sm font-bold text-foreground">
-                  YouTube Studio — {conn?.account_name || `${snapshot.brand_name} Shorts`}
+                  YouTube Studio — {conn?.account_name || 'Not Connected'}
                 </h2>
+                <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
+                  {formatPlatformStatusLabel(conn)}
+                </span>
                 <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
                   {formatCompactNumber(youtube.channel_summary.subscriber_count)} subscribers
                 </span>
@@ -466,8 +470,8 @@ export function YouTubeAnalyticsView({
               description="Updating live across channel & Shorts"
               rightSlot={
                 <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-accent px-2.5 py-0.5 text-[11px] font-medium text-foreground">
-                  <Radio className="h-3 w-3 animate-pulse" />
-                  Updating live
+                  <Radio className={`h-3 w-3 ${conn?.connected ? 'animate-pulse' : ''}`} />
+                  {formatPlatformStatusLabel(conn)}
                 </span>
               }
             >
@@ -639,13 +643,17 @@ export function YouTubeAnalyticsView({
                 <div className="cf-recessed-surface flex items-center justify-between rounded-2xl px-3.5 py-2.5">
                   <span className="text-[var(--cf-text-secondary)]">Top Age Group</span>
                   <span className="font-mono font-bold text-foreground tabular-nums">
-                    18–24 ({youtube.audience.age_groups[1]?.pct ?? 44.6}%)
+                    {youtube.audience.age_groups.length > 0
+                      ? `${youtube.audience.age_groups[0].bracket} (${youtube.audience.age_groups[0].pct}%)`
+                      : '—'}
                   </span>
                 </div>
                 <div className="cf-recessed-surface flex items-center justify-between rounded-2xl px-3.5 py-2.5">
                   <span className="text-[var(--cf-text-secondary)]">Top Geography</span>
                   <span className="font-mono font-bold text-foreground tabular-nums">
-                    {youtube.audience.top_geographies[0]?.country} ({youtube.audience.top_geographies[0]?.views_pct}%)
+                    {youtube.audience.top_geographies.length > 0
+                      ? `${youtube.audience.top_geographies[0].country} (${youtube.audience.top_geographies[0].views_pct}%)`
+                      : '—'}
                   </span>
                 </div>
               </div>
@@ -656,8 +664,13 @@ export function YouTubeAnalyticsView({
           <StudioCard
             title="Your top content in this period"
             description="Click any Short to open full Video Details, Insights, Retention Curve & Comments."
-            badge={`${total.top_clips.length} Shorts`}
+            badge={`${total.top_clips.length} videos`}
           >
+            {total.top_clips.length === 0 ? (
+              <div className="cf-recessed-surface flex h-28 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+                No recent YouTube uploads synced yet.
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[700px] text-left text-xs">
                 <thead>
@@ -716,6 +729,7 @@ export function YouTubeAnalyticsView({
                 </tbody>
               </table>
             </div>
+            )}
           </StudioCard>
         </div>
       )}
@@ -791,7 +805,7 @@ export function YouTubeAnalyticsView({
                     </thead>
                     <tbody className="divide-y divide-border/40">
                       {filteredContentClips.map((clip) => {
-                        const dislikes = clip.youtube.dislikes ?? 4;
+                        const dislikes = clip.youtube.dislikes ?? 0;
                         const ratio = (
                           (clip.youtube.likes / Math.max(1, clip.youtube.likes + dislikes)) *
                           100
@@ -1581,25 +1595,25 @@ export function YouTubeAnalyticsView({
                 segments={[
                   {
                     label: 'Shorts Feed Ads',
-                    value: youtube.revenue.shorts_feed_ads_usd,
+                    value: youtube.revenue.shorts_feed_ads_usd ?? 0,
                     color: 'var(--cf-primary)',
                     displayText: formatCurrencyUsd(youtube.revenue.shorts_feed_ads_usd),
                   },
                   {
                     label: 'YouTube Premium',
-                    value: youtube.revenue.youtube_premium_usd,
+                    value: youtube.revenue.youtube_premium_usd ?? 0,
                     color: 'var(--cf-text-secondary)',
                     displayText: formatCurrencyUsd(youtube.revenue.youtube_premium_usd),
                   },
                   {
                     label: 'Watch Page Ads',
-                    value: youtube.revenue.watch_page_ads_usd,
+                    value: youtube.revenue.watch_page_ads_usd ?? 0,
                     color: 'var(--cf-muted)',
                     displayText: formatCurrencyUsd(youtube.revenue.watch_page_ads_usd),
                   },
                   {
                     label: 'Fan Funding / Super Thanks',
-                    value: youtube.revenue.fan_funding_usd,
+                    value: youtube.revenue.fan_funding_usd ?? 0,
                     color: 'var(--cf-outline-strong)',
                     displayText: formatCurrencyUsd(youtube.revenue.fan_funding_usd),
                   },

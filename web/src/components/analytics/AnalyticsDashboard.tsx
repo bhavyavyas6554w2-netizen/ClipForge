@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  AlertTriangle,
   Calendar,
   CheckCircle2,
+  Cloud,
   Database,
   Download,
+  Info,
   Layers,
   Plug,
   RefreshCw,
@@ -15,10 +18,15 @@ import {
 import { FacebookBrandIcon, InstagramBrandIcon, YouTubeBrandIcon } from './PlatformIcons';
 import {
   DATE_RANGE_OPTIONS,
+  createEmptyAnalyticsSnapshot,
+  dispatchAnalyticsSyncWorkflow,
+  fetchGitHubAnalyticsSnapshot,
   formatCompactNumber,
-  generateDemoAnalyticsSnapshot,
+  formatPlatformStatusLabel,
+  formatSyncModeLabel,
   validateAndParseAnalyticsSnapshot,
-} from '../../data/analyticsMock';
+} from '../../utils/analyticsSnapshot';
+import { loadGitHubConnection, validateGitHubConnection } from '../../utils/manualClip';
 import type {
   AnalyticsDateRange,
   AnalyticsPlatformTab,
@@ -52,15 +60,23 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         return validateAndParseAnalyticsSnapshot(JSON.parse(saved));
       }
     } catch {
-      // Ignore corrupt cached analytics
+      try {
+        window.localStorage.removeItem(ANALYTICS_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
     }
     return null;
   });
   const [apiUrl, setApiUrl] = useState('http://127.0.0.1:8765');
   const [syncing, setSyncing] = useState(false);
+  const [dispatchingCloud, setDispatchingCloud] = useState(false);
   const [showCliHelp, setShowCliHelp] = useState(false);
   const [selectedClip, setSelectedClip] = useState<CrossPlatformClipMetric | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const ghConn = useMemo(() => loadGitHubConnection(), []);
+  const isGitHubConnected = useMemo(() => validateGitHubConnection(ghConn) === null, [ghConn]);
 
   useEffect(() => {
     try {
@@ -78,10 +94,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     if (importedSnapshot && importedSnapshot.date_range === dateRange) {
       return importedSnapshot;
     }
-    return generateDemoAnalyticsSnapshot(config, dateRange);
+    return createEmptyAnalyticsSnapshot(config, dateRange);
   }, [config, dateRange, importedSnapshot]);
 
   const isCustomSnapshot = Boolean(importedSnapshot && importedSnapshot.date_range === dateRange);
+  const hasLiveData = activeSnapshot.data_mode === 'live' || activeSnapshot.data_mode === 'partial';
 
   const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -93,7 +110,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       setDateRange(parsed.date_range || '28d');
       onNotify?.(
         'success',
-        `Loaded ${parsed.data_mode} analytics snapshot (${parsed.date_range}, ${formatCompactNumber(
+        `Loaded ${formatSyncModeLabel(parsed.data_mode)} analytics snapshot (${parsed.date_range}, ${formatCompactNumber(
           parsed.total.kpis.views.value,
         )} total views).`,
       );
@@ -111,12 +128,12 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `clipforge_analytics_${activeSnapshot.date_range}.json`;
+    a.download = `analytics_snapshot_${activeSnapshot.date_range}.json`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    onNotify?.('success', `Exported clipforge_analytics_${activeSnapshot.date_range}.json`);
+    onNotify?.('success', `Exported analytics_snapshot_${activeSnapshot.date_range}.json`);
   };
 
   const handleLiveSync = async () => {
@@ -135,30 +152,86 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       if (parsedUrl.username || parsedUrl.password) {
         throw new Error('Bridge URL must not include embedded credentials.');
       }
-      const resp = await fetch(
-        `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}/api/analytics?range=${encodeURIComponent(dateRange)}`,
-      );
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status}`);
+
+      let bridgeError: string | null = null;
+      try {
+        const resp = await fetch(
+          `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}/api/analytics?range=${encodeURIComponent(dateRange)}`,
+          { cache: 'no-store' },
+        );
+        if (!resp.ok) {
+          throw new Error(`HTTP ${resp.status}`);
+        }
+        const data: unknown = await resp.json();
+        const parsed = validateAndParseAnalyticsSnapshot(data);
+        setImportedSnapshot(parsed);
+        const modeLabel = formatSyncModeLabel(parsed.data_mode);
+        if (parsed.data_mode === 'not_connected') {
+          onNotify?.(
+            'warning',
+            'Bridge reached, but no platform credentials are connected in .env yet (status: Not Connected).',
+          );
+        } else {
+          onNotify?.(
+            'success',
+            `Synced ${modeLabel} analytics (${parsed.date_range}, ${formatCompactNumber(
+              parsed.total.kpis.views.value,
+            )} views).`,
+          );
+        }
+        return;
+      } catch (err) {
+        bridgeError = err instanceof Error ? err.message : 'Connection refused';
       }
-      const data: unknown = await resp.json();
-      const parsed = validateAndParseAnalyticsSnapshot(data);
-      setImportedSnapshot(parsed);
-      onNotify?.(
-        'success',
-        `Synced analytics from local server (${parsed.data_mode}, ${parsed.date_range}).`,
+
+      // Secondary real source: user's connected private GitHub repository snapshot / artifact
+      if (isGitHubConnected) {
+        const ghSnapshot = await fetchGitHubAnalyticsSnapshot(ghConn);
+        setImportedSnapshot(ghSnapshot);
+        setDateRange(ghSnapshot.date_range || dateRange);
+        onNotify?.(
+          'success',
+          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${ghConn.repo}).`,
+        );
+        return;
+      }
+
+      throw new Error(
+        `Local analytics bridge not reachable (${bridgeError}) and no GitHub repository connected.`,
       );
     } catch (err) {
       setShowCliHelp(true);
-      const msg = err instanceof Error ? err.message : 'Connection refused';
+      const msg = err instanceof Error ? err.message : 'Sync failed';
       onNotify?.(
         'warning',
-        `Local analytics server not reachable (${msg}). Start it with "python -m clipforge.cli analytics-serve" or import temp/analytics.json.`,
+        `${msg} Start "python -m clipforge.cli analytics-serve", connect your private GitHub repo in the Manual tab, or import analytics_snapshot.json.`,
       );
     } finally {
       setSyncing(false);
     }
   };
+
+  const handleDispatchCloudSync = async () => {
+    if (!isGitHubConnected) {
+      onNotify?.('warning', 'Connect your private GitHub repo & PAT in the Manual tab first.');
+      return;
+    }
+    setDispatchingCloud(true);
+    try {
+      await dispatchAnalyticsSyncWorkflow(ghConn, dateRange);
+      onNotify?.(
+        'success',
+        `Dispatched analytics-sync.yml on ${ghConn.repo} (${dateRange}). Click Sync Live API in ~60s to load the snapshot.`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Dispatch failed';
+      onNotify?.('error', msg);
+    } finally {
+      setDispatchingCloud(false);
+    }
+  };
+
+  const updatedTimestamp = activeSnapshot.updated_at || activeSnapshot.generated_at;
 
   return (
     <div className="space-y-5" data-testid="analytics-dashboard">
@@ -166,7 +239,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         ref={fileRef}
         type="file"
         accept=".json,application/json"
-        aria-label="Import analytics.json"
+        aria-label="Import analytics_snapshot.json"
         data-testid="import-analytics-input"
         onChange={handleImportFile}
         className="hidden"
@@ -175,7 +248,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       {/* Top Analytics Control Toolbar */}
       <div className="cf-glass-panel flex flex-col gap-3.5 rounded-3xl p-4 sm:p-5">
         <div className="flex flex-col justify-between gap-3 2xl:flex-row 2xl:items-center">
-          {/* 4 Platform Sub-Tabs: Total, YouTube, Instagram, Facebook */}
+          {/* Platform Sub-Tabs: Total, YouTube, Instagram, Facebook + Custom */}
           <div className="min-w-0">
             <SegmentedControl<AnalyticsPlatformTab>
               kind="tabs"
@@ -316,70 +389,117 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                 whileTap={TACTILE_TAP}
                 onClick={() => {
                   setImportedSnapshot(null);
-                  onNotify?.('success', 'Switched back to Demo Telemetry generated from config.');
+                  onNotify?.('success', 'Cleared loaded analytics snapshot.');
                 }}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[var(--cf-outline-strong)] bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-[var(--cf-surface-elevated)]"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Reset Demo
+                Clear
               </motion.button>
             )}
           </div>
         </div>
 
-        {/* Status Strip */}
+        {/* Honest Status Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1.5 font-medium text-[var(--cf-text-secondary)]">
               <Database className="h-3.5 w-3.5 text-foreground" />
-              Data Mode:{' '}
+              Sync Status:{' '}
               <span
+                data-testid="analytics-sync-status-badge"
                 className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
-                  activeSnapshot.data_mode === 'live_api'
+                  activeSnapshot.data_mode === 'live'
                     ? 'border-[var(--cf-outline-strong)] bg-primary text-primary-foreground'
-                    : activeSnapshot.data_mode === 'hybrid'
+                    : activeSnapshot.data_mode === 'partial'
                       ? 'border-[var(--cf-outline)] bg-accent text-foreground'
                       : 'border-border bg-[var(--cf-surface-elevated)] text-[var(--cf-text-secondary)]'
                 }`}
               >
-                {activeSnapshot.data_mode}
+                {formatSyncModeLabel(activeSnapshot.data_mode)}
               </span>
             </span>
 
             {(['youtube', 'instagram', 'facebook'] as const).map((plat) => {
               const st = activeSnapshot.connected_sources[plat];
+              const label = formatPlatformStatusLabel(st);
+              const isErr = label === 'Sync Error';
               return (
-                <span key={plat} className="inline-flex items-center gap-1 text-muted-foreground">
-                  <CheckCircle2
-                    className={`h-3 w-3 ${st?.connected ? 'text-foreground' : 'text-muted-foreground/55'}`}
-                  />
+                <span
+                  key={plat}
+                  title={st?.error || st?.note || undefined}
+                  className="inline-flex items-center gap-1 text-muted-foreground"
+                >
+                  {isErr ? (
+                    <AlertTriangle className="h-3 w-3 text-foreground" />
+                  ) : (
+                    <CheckCircle2
+                      className={`h-3 w-3 ${st?.connected ? 'text-foreground' : 'text-muted-foreground/55'}`}
+                    />
+                  )}
                   <span className="capitalize">{plat}:</span>
-                  <span className="font-mono font-medium text-foreground">
-                    {st?.connected ? 'Live' : 'Demo'}
-                  </span>
+                  <span className="font-mono font-medium text-foreground">{label}</span>
                 </span>
               );
             })}
-            {(activeSnapshot.custom_platforms ?? []).map((cp) => (
-              <span key={cp.id} className="inline-flex items-center gap-1 text-muted-foreground">
-                <CheckCircle2
-                  className={`h-3 w-3 ${cp.connected ? 'text-foreground' : 'text-muted-foreground/55'}`}
-                />
-                <span>{cp.name}:</span>
-                <span className="font-mono font-medium text-foreground">
-                  {cp.connected ? 'Live' : 'Demo'}
+            {(activeSnapshot.custom_platforms ?? []).map((cp) => {
+              const label = formatPlatformStatusLabel({
+                connected: cp.connected,
+                status: cp.status,
+                error: cp.error,
+              });
+              return (
+                <span
+                  key={cp.id}
+                  title={cp.error || undefined}
+                  className="inline-flex items-center gap-1 text-muted-foreground"
+                >
+                  <CheckCircle2
+                    className={`h-3 w-3 ${cp.connected ? 'text-foreground' : 'text-muted-foreground/55'}`}
+                  />
+                  <span>{cp.name}:</span>
+                  <span className="font-mono font-medium text-foreground">{label}</span>
                 </span>
-              </span>
-            ))}
+              );
+            })}
           </div>
 
           <span className="font-mono text-[10px] text-muted-foreground">
-            Window: {activeSnapshot.date_range} ({activeSnapshot.days}d) • Updated{' '}
-            {activeSnapshot.generated_at.slice(0, 16).replace('T', ' ')} UTC
+            Window: {activeSnapshot.date_range} ({activeSnapshot.days}d)
+            {updatedTimestamp
+              ? ` • Updated ${updatedTimestamp.slice(0, 16).replace('T', ' ')} UTC`
+              : ' • Not synced yet'}
           </span>
         </div>
 
-        {/* Collapsible Live Sync CLI Guide */}
+        {/* Honest Empty / Setup Notice */}
+        {!hasLiveData && (
+          <div
+            data-testid="analytics-empty-notice"
+            className="cf-recessed-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5 text-xs text-[var(--cf-text-secondary)]"
+          >
+            <span className="inline-flex items-center gap-2">
+              <Info className="h-3.5 w-3.5 shrink-0 text-foreground" />
+              <span>
+                No live analytics synced yet. Click <strong className="text-foreground">Sync Live API</strong> or import a real <code className="font-mono text-foreground">analytics_snapshot.json</code>.
+              </span>
+            </span>
+          </div>
+        )}
+
+        {/* Scope / Partial Sync Notes */}
+        {(activeSnapshot.notes ?? []).length > 0 && (
+          <div className="cf-recessed-surface space-y-1 rounded-2xl px-3.5 py-2.5 text-[11px] text-muted-foreground">
+            {(activeSnapshot.notes ?? []).map((note, idx) => (
+              <div key={idx} className="flex items-start gap-2">
+                <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-foreground" />
+                <span>{note}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Collapsible Live Sync CLI / Cloud Guide */}
         <AnimatePresence initial={false}>
           {showCliHelp && (
             <motion.div
@@ -397,30 +517,50 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                   </span>
                   <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                     <label htmlFor="analytics-api-url" className="text-[11px] text-muted-foreground">
-                      Bridge URL:
+                      Bridge / Worker URL:
                     </label>
                     <input
                       id="analytics-api-url"
                       type="text"
                       value={apiUrl}
                       onChange={(e) => setApiUrl(e.target.value)}
-                      className="cf-glass-panel w-full rounded-lg px-2.5 py-1 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)] sm:w-44"
+                      className="cf-glass-panel w-full rounded-lg px-2.5 py-1 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)] sm:w-52"
                     />
                   </div>
                 </div>
                 <p className="text-muted-foreground">
-                  Run either command from your ClipForge Python `.venv` using your `.env` credentials:
+                  Run either command from your ClipForge Python <code className="font-mono">.venv</code> using your <code className="font-mono">.env</code> credentials, or trigger your private repository&apos;s <code className="font-mono">analytics-sync.yml</code> workflow:
                 </p>
                 <div className="grid grid-cols-1 gap-2.5 font-mono text-[11px] md:grid-cols-2">
                   <div className="cf-glass-panel overflow-x-auto rounded-xl px-3.5 py-2.5 text-foreground">
-                    <div className="mb-0.5 text-[10px] text-muted-foreground"># Live local HTTP bridge for Sync Live API:</div>
+                    <div className="mb-0.5 text-[10px] text-muted-foreground">
+                      # Live local HTTP bridge for Sync Live API:
+                    </div>
                     python -m clipforge.cli analytics-serve --port 8765
                   </div>
                   <div className="cf-glass-panel overflow-x-auto rounded-xl px-3.5 py-2.5 text-foreground">
-                    <div className="mb-0.5 text-[10px] text-muted-foreground"># Export snapshot file for Import JSON:</div>
-                    python -m clipforge.cli analytics-sync --range {dateRange} --output temp/analytics.json
+                    <div className="mb-0.5 text-[10px] text-muted-foreground">
+                      # Export snapshot file (+ save to Drive _clipforge_state/):
+                    </div>
+                    python -m clipforge.cli analytics sync --range {dateRange} --output temp/analytics_snapshot.json --save-drive
                   </div>
                 </div>
+                {isGitHubConnected && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
+                    <span className="text-[11px] text-muted-foreground">
+                      Connected private repo: <code className="font-mono text-foreground">{ghConn.repo}</code>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleDispatchCloudSync()}
+                      disabled={dispatchingCloud}
+                      className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      {dispatchingCloud ? 'Triggering...' : 'Trigger Cloud Sync (GitHub Actions)'}
+                    </button>
+                  </div>
+                )}
               </div>
             </motion.div>
           )}

@@ -20,7 +20,6 @@ import {
 import {
   CAMPAIGN_MARKETPLACES,
   CAMPAIGN_PLATFORM_OPTIONS,
-  SAMPLE_SUBMISSION_RECORDS,
   createDefaultCampaign,
 } from '../../data/presets';
 import type {
@@ -187,12 +186,14 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
     try {
       const saved = window.localStorage.getItem(SUBMISSIONS_STORAGE_KEY);
       if (saved) {
-        return parseSubmissionsPayload(JSON.parse(saved));
+        return parseSubmissionsPayload(JSON.parse(saved)).filter(
+          (rec) => !String(rec.remote_id ?? '').startsWith('demo_'),
+        );
       }
     } catch {
       // Ignore corrupt cached tracker state
     }
-    return SAMPLE_SUBMISSION_RECORDS;
+    return [];
   });
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready_to_submit' | 'submitted'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -276,67 +277,24 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   const handleDiscoverCampaigns = async () => {
     setDiscovering(true);
     try {
-      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/discover?dry_run=1');
+      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/discover');
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const payload = (await resp.json()) as { campaigns?: DiscoveredCampaignItem[] };
       const items = Array.isArray(payload.campaigns) ? payload.campaigns : [];
       setDiscovered(items);
-      onNotify?.('success', `Discovered ${items.length} campaign opportunities via ClipForge API.`);
+      if (items.length === 0) {
+        onNotify?.(
+          'warning',
+          'No live campaigns returned. Set campaigns.discovery_feed_url in config.json to scan real opportunities.',
+        );
+      } else {
+        onNotify?.('success', `Discovered ${items.length} campaign opportunities via ClipForge API.`);
+      }
     } catch {
-      const fallbackSamples: DiscoveredCampaignItem[] = [
-        {
-          id: 'whop_creator_clash_2026',
-          title: 'Whop Content Rewards — Viral Gaming Clutches',
-          marketplace: 'whop',
-          cpm_usd: 3.5,
-          budget_remaining_usd: 14500,
-          platforms: ['youtube', 'instagram'],
-          open_only: true,
-          brief_text:
-            'Clip high-energy gaming clutches, insane reactions, and funny voice-chat moments. Must show clear subtitles and no sponsor reads or gambling promos.',
-          campaign_url: 'https://whop.com/content-rewards/viral-gaming-clutches/',
-          opportunity_score: 66.9,
-          source_urls: ['https://www.youtube.com/@MrBeastGaming'],
-          required_hashtags: ['#gaming', '#shorts'],
-          required_caption_prefix: '[Gaming Clip]',
-          min_seconds: 15,
-          max_seconds: 58,
-          banned_keywords: ['sponsor', 'promo code', 'gambling'],
-          watermark_text: 'ClipForge',
-        },
-        {
-          id: 'vyro_podcast_insights_q4',
-          title: 'Vyro Creator Insights & Founder Stories',
-          marketplace: 'vyro',
-          cpm_usd: 4.25,
-          budget_remaining_usd: 8200,
-          platforms: ['youtube', 'instagram', 'tiktok'],
-          open_only: true,
-          brief_text:
-            'Extract sharp 20-50s storytelling hooks, mindset breakthroughs, and founder lessons. No political drama, no profanity, and keep subtitles centered.',
-          campaign_url: 'https://app.vyro.io/campaigns/creator-insights-q4',
-          opportunity_score: 65.19,
-          source_urls: [],
-          required_hashtags: ['#creator', '#podcast'],
-          required_caption_prefix: '',
-          min_seconds: 20,
-          max_seconds: 55,
-          banned_keywords: ['drama', 'politics', 'crypto scam'],
-          watermark_text: '',
-        },
-      ];
-      const allowedSet = new Set(campaigns.filters.allowed_platforms.map((p) => p.toLowerCase()));
-      const filtered = fallbackSamples.filter(
-        (c) =>
-          c.cpm_usd >= campaigns.filters.min_cpm_usd &&
-          c.budget_remaining_usd >= campaigns.filters.min_remaining_budget_usd &&
-          (!campaigns.filters.open_only || c.open_only) &&
-          (allowedSet.size === 0 || c.platforms.some((p) => allowedSet.has(p.toLowerCase()))),
-      );
-      setDiscovered(filtered);
+      setDiscovered([]);
       onNotify?.(
         'warning',
-        `Loaded ${filtered.length} sample fixtures (start local API or run "python -m clipforge.cli campaigns-discover --json --dry-run" for live feeds).`,
+        'Local ClipForge API not reachable. Start "python -m clipforge.cli analytics-serve" with discovery_feed_url configured to scan live campaigns.',
       );
     } finally {
       setDiscovering(false);
@@ -1098,13 +1056,15 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSubmissions(SAMPLE_SUBMISSION_RECORDS)}
-              className="cursor-pointer text-[11px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
-            >
-              Reset Sample Preview
-            </button>
+            {submissions.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSubmissions([])}
+                className="cursor-pointer text-[11px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
+              >
+                Clear List
+              </button>
+            )}
           </div>
 
           {filteredSubmissions.length === 0 ? (

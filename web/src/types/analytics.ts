@@ -2,11 +2,17 @@ import type { SocialPlatform } from './config';
 
 export type AnalyticsDateRange = '24h' | '7d' | '28d' | '90d' | '365d' | 'since_published';
 export type AnalyticsPlatformTab = 'total' | SocialPlatform | (string & {});
-export type AnalyticsDataMode = 'demo' | 'live_api' | 'hybrid';
+export type AnalyticsDataMode = 'live' | 'partial' | 'not_connected';
 
 export interface KpiMetricValue {
   value: number;
   previous: number;
+  delta_pct: number;
+}
+
+export interface NullableCurrencyKpiValue {
+  value: number | null;
+  previous: number | null;
   delta_pct: number;
 }
 
@@ -17,6 +23,7 @@ export interface ConnectedSourceStatus {
   account_id?: string | null;
   scopes?: string[];
   error?: string | null;
+  note?: string | null;
 }
 
 export interface SchedulerTelemetrySummary {
@@ -65,7 +72,7 @@ export interface PlatformShareCard {
   avg_watch_seconds: number;
   hook_hold_pct: number;
   shares_per_1k: number;
-  estimated_revenue_usd: number;
+  estimated_revenue_usd: number | null;
 }
 
 export interface SourceChannelAttribution {
@@ -166,7 +173,7 @@ export interface CrossPlatformClipMetric {
     shares: number;
     saves: number;
     net_follows: number;
-    est_earnings_usd: number;
+    est_earnings_usd: number | null;
   };
 }
 
@@ -178,7 +185,7 @@ export interface TotalAnalyticsData {
     interactions: KpiMetricValue;
     followers_gained: KpiMetricValue;
     engagement_rate_pct: KpiMetricValue;
-    estimated_revenue_usd: KpiMetricValue;
+    estimated_revenue_usd: NullableCurrencyKpiValue;
   };
   daily_series: TotalDailyPoint[];
   platform_share: PlatformShareCard[];
@@ -217,7 +224,10 @@ export interface YouTubeStudioData {
       typical_low: number;
       typical_high: number;
     };
-    estimated_revenue_usd: KpiMetricValue & { rpm_usd: number; cpm_usd: number };
+    estimated_revenue_usd: NullableCurrencyKpiValue & {
+      rpm_usd: number | null;
+      cpm_usd: number | null;
+    };
     impressions: KpiMetricValue;
     ctr_pct: KpiMetricValue;
   };
@@ -352,13 +362,13 @@ export interface YouTubeStudioData {
   }>;
   revenue: {
     monetization_enabled: boolean;
-    estimated_revenue_usd: number;
-    shorts_feed_ads_usd: number;
-    youtube_premium_usd: number;
-    watch_page_ads_usd: number;
-    fan_funding_usd: number;
-    rpm_usd: number;
-    playback_cpm_usd: number;
+    estimated_revenue_usd: number | null;
+    shorts_feed_ads_usd: number | null;
+    youtube_premium_usd: number | null;
+    watch_page_ads_usd: number | null;
+    fan_funding_usd: number | null;
+    rpm_usd: number | null;
+    playback_cpm_usd: number | null;
     ypp_progress: {
       subscribers_current: number;
       subscribers_target: number;
@@ -504,11 +514,11 @@ export interface FacebookInsightsData {
     active_hours_heatmap: number[][];
   };
   monetization: {
-    estimated_earnings_usd: number;
-    ads_on_reels_usd: number;
-    in_stream_ads_usd: number;
-    stars_usd: number;
-    bonus_usd: number;
+    estimated_earnings_usd: number | null;
+    ads_on_reels_usd: number | null;
+    in_stream_ads_usd: number | null;
+    stars_usd: number | null;
+    bonus_usd: number | null;
     eligibility: {
       followers_current: number;
       followers_target: number;
@@ -533,6 +543,7 @@ export interface CustomPlatformAnalyticsData {
   accent_color?: string;
   connected: boolean;
   status: string;
+  error?: string | null;
   endpoint_url?: string;
   metrics_map?: {
     views_path: string;
@@ -555,11 +566,14 @@ export interface CustomPlatformAnalyticsData {
 
 export interface AnalyticsSnapshot {
   schema_version: string;
+  mode?: AnalyticsDataMode;
+  updated_at?: string;
   generated_at: string;
   date_range: AnalyticsDateRange;
   days: number;
   data_mode: AnalyticsDataMode;
   brand_name: string;
+  notes?: string[];
   connected_sources: Record<string, ConnectedSourceStatus>;
   scheduler_state: SchedulerTelemetrySummary;
   total: TotalAnalyticsData;

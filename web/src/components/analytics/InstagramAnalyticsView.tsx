@@ -15,8 +15,9 @@ import { InstagramBrandIcon } from './PlatformIcons';
 import {
   formatCompactNumber,
   formatDurationSec,
+  formatPlatformStatusLabel,
   formatWholeNumber,
-} from '../../data/analyticsMock';
+} from '../../utils/analyticsSnapshot';
 import type { AnalyticsSnapshot, CrossPlatformClipMetric } from '../../types/analytics';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StudioCard } from '../ui/StudioControls';
@@ -130,7 +131,7 @@ export function InstagramAnalyticsView({
     };
   }, [instagram.daily_series, overviewMetric]);
 
-  const activeHoursForDay = instagram.audience.active_hours_by_day[activeDay] ?? [15, 12, 22, 42, 58, 72, 92, 84];
+  const activeHoursForDay = instagram.audience.active_hours_by_day[activeDay] ?? [];
 
   return (
     <div className="cf-enter-up space-y-5" data-testid="analytics-view-instagram">
@@ -143,8 +144,11 @@ export function InstagramAnalyticsView({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-bold text-foreground">
-                Instagram Insights — {conn?.account_name || instagram.profile_summary.username}
+                Instagram Insights — {conn?.account_name || instagram.profile_summary.username || 'Not Connected'}
               </h2>
+              <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
+                {formatPlatformStatusLabel(conn)}
+              </span>
               <span className="rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[10px] font-medium text-[var(--cf-text-secondary)]">
                 {formatCompactNumber(instagram.profile_summary.followers_count)} followers
               </span>
@@ -414,6 +418,11 @@ export function InstagramAnalyticsView({
             title="Top Performing Instagram Reels"
             description="Sends (DM shares) and Saves are Instagram's highest-weighted virality signals. Click any Reel to inspect."
           >
+            {total.top_clips.length === 0 ? (
+              <div className="cf-recessed-surface flex h-28 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+                No synced Instagram Reels metrics yet.
+              </div>
+            ) : (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[740px] text-left text-xs">
                 <thead>
@@ -469,6 +478,7 @@ export function InstagramAnalyticsView({
                 </tbody>
               </table>
             </div>
+            )}
           </StudioCard>
         </div>
       )}
@@ -629,22 +639,21 @@ export function InstagramAnalyticsView({
             </StudioCard>
 
             <StudioCard title="Gender" description="Follower gender distribution">
-              <DonutBreakdownChart
-                centerTop={`${instagram.audience.gender[0]?.pct ?? 70}%`}
-                centerBottom={instagram.audience.gender[0]?.label ?? 'Men'}
-                segments={[
-                  {
-                    label: instagram.audience.gender[0]?.label ?? 'Men',
-                    value: instagram.audience.gender[0]?.pct ?? 71.5,
-                    color: 'var(--cf-primary)',
-                  },
-                  {
-                    label: instagram.audience.gender[1]?.label ?? 'Women',
-                    value: instagram.audience.gender[1]?.pct ?? 28.5,
-                    color: 'var(--cf-text-secondary)',
-                  },
-                ]}
-              />
+              {instagram.audience.gender.length === 0 ? (
+                <div className="cf-recessed-surface flex h-32 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+                  No demographic breakdown returned by Instagram Graph API yet.
+                </div>
+              ) : (
+                <DonutBreakdownChart
+                  centerTop={`${instagram.audience.gender[0]?.pct ?? 0}%`}
+                  centerBottom={instagram.audience.gender[0]?.label ?? '—'}
+                  segments={instagram.audience.gender.map((g, i) => ({
+                    label: g.label,
+                    value: g.pct,
+                    color: i === 0 ? 'var(--cf-primary)' : 'var(--cf-text-secondary)',
+                  }))}
+                />
+              )}
             </StudioCard>
           </div>
         </div>

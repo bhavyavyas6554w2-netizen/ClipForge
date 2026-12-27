@@ -49,6 +49,7 @@ class ConnectedSourceStatus:
     account_id: str | None = None
     scopes: list[str] = field(default_factory=list)
     error: str | None = None
+    note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

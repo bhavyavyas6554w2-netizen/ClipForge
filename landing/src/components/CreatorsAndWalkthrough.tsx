@@ -115,7 +115,7 @@ export function CreatorsAndWalkthrough({
               <div className="mt-0.5 flex items-center gap-2 text-[11px] text-[var(--cf-ink-muted)]">
                 <span className="font-mono">{activeCreator.channelId.slice(0, 12)}…</span>
                 <span>·</span>
-                <span className="text-emerald-400">Peak {activeCreator.avgScore}</span>
+                <span className="text-emerald-400">{activeCreator.rssStatus}</span>
               </div>
             </div>
           </div>
@@ -189,7 +189,7 @@ export function CreatorsAndWalkthrough({
                         <div className="mt-0.5 flex items-center justify-between gap-1 text-[10px]">
                           <span className="truncate text-zinc-300">{creator.handle}</span>
                           <span className="shrink-0 font-mono font-semibold text-emerald-400">
-                            {creator.avgScore}
+                            {creator.rssStatus}
                           </span>
                         </div>
                       </div>
@@ -229,11 +229,11 @@ export function CreatorsAndWalkthrough({
                 Long VODs download via <code className="text-[var(--cf-ink)]">yt-dlp</code>, split cleanly at 60-minute boundaries without stream drops, and pair librosa RMS bursts with word-level transcripts scored by your OpenAI-compatible FreeLLM endpoint.
               </p>
 
-              {/* Visual Timeline Waveform Mock */}
+              {/* Visual Timeline Waveform Pipeline Preview */}
               <div className="mt-5 rounded-2xl border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] p-4">
                 <div className="flex items-center justify-between text-[11px] text-[var(--cf-ink-muted)]">
-                  <span>chunk_02_01h00m.mp4</span>
-                  <span className="text-emerald-400 font-medium">3 hooks ≥ 8.8 / 10 selected</span>
+                  <span>1h FFmpeg segment</span>
+                  <span className="text-emerald-400 font-medium">Energy Peaks + AI Scoring</span>
                 </div>
                 <div className="mt-3 flex h-12 items-end gap-1">
                   {[24, 38, 19, 86, 94, 62, 30, 44, 21, 91, 98, 70, 34, 28, 82, 88, 40, 26].map(
@@ -253,13 +253,13 @@ export function CreatorsAndWalkthrough({
                 </div>
                 <div className="mt-2.5 flex flex-wrap gap-2 text-[11px]">
                   <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-emerald-400">
-                    14:18–14:56 · 9.6 score
+                    librosa Z-Score Peaks
                   </span>
                   <span className="rounded-md border border-[var(--cf-border)] bg-[var(--cf-bg-card)] px-2 py-0.5 text-[var(--cf-ink-soft)]">
-                    32:04–32:49 · 9.2 score
+                    faster-whisper Timestamps
                   </span>
                   <span className="rounded-md border border-[var(--cf-border)] bg-[var(--cf-bg-card)] px-2 py-0.5 text-[var(--cf-ink-soft)]">
-                    51:10–51:44 · 8.9 score
+                    Multi-Provider AI Rank
                   </span>
                 </div>
               </div>
@@ -360,10 +360,10 @@ export function CreatorsAndWalkthrough({
               </div>
 
               <h3 className="mt-4 text-xl font-semibold text-[var(--cf-ink)]">
-                Auto-publish at 07:00 + inspect YouTube, IG & FB telemetry
+                Auto-publish at 07:00 + sync YouTube, IG &amp; FB insights
               </h3>
               <p className="mt-2 text-sm leading-relaxed text-[var(--cf-ink-soft)]">
-                Scheduled runners publish cleanly via YouTube Data API, Meta Graph Reels, and Facebook Pages, send Gmail alerts if processed backlog dips below 7 days, and stream full retention + reach curves into ClipForge Studio.
+                Scheduled runners publish cleanly via YouTube Data API, Meta Graph Reels, and Facebook Pages, send Gmail alerts if clips wait 7+ days in Pclips/, and sync real API insights into ClipForge Studio.
               </p>
 
               <div className="mt-4 grid grid-cols-3 gap-2.5">
@@ -372,24 +372,24 @@ export function CreatorsAndWalkthrough({
                     <YouTubeIcon className="h-4 w-4 text-red-500" />
                     YouTube
                   </div>
-                  <div className="mt-1.5 text-lg font-semibold text-[var(--cf-ink)]">8 Tabs</div>
-                  <div className="text-[11px] text-[var(--cf-ink-muted)]">Studio parity + Advanced</div>
+                  <div className="mt-1.5 text-lg font-semibold text-[var(--cf-ink)]">Data + Studio</div>
+                  <div className="text-[11px] text-[var(--cf-ink-muted)]">Channel &amp; Shorts API</div>
                 </div>
                 <div className="rounded-xl border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] p-3">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--cf-ink)]">
                     <InstagramIcon className="h-4 w-4 text-pink-400" />
                     Instagram
                   </div>
-                  <div className="mt-1.5 text-lg font-semibold text-[var(--cf-ink)]">Reels UI</div>
-                  <div className="text-[11px] text-[var(--cf-ink-muted)]">Skip rate & shares</div>
+                  <div className="mt-1.5 text-lg font-semibold text-[var(--cf-ink)]">Reels API</div>
+                  <div className="text-[11px] text-[var(--cf-ink-muted)]">Views, reach &amp; saves</div>
                 </div>
                 <div className="rounded-xl border border-[var(--cf-border)] bg-[var(--cf-bg-muted)] p-3">
                   <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--cf-ink)]">
                     <FacebookIcon className="h-4 w-4 text-sky-400" />
                     Facebook
                   </div>
-                  <div className="mt-1.5 text-lg font-semibold text-[var(--cf-ink)]">3s Hold</div>
-                  <div className="text-[11px] text-[var(--cf-ink-muted)]">1-min & RPM curves</div>
+                  <div className="mt-1.5 text-lg font-semibold text-[var(--cf-ink)]">Page Reels</div>
+                  <div className="text-[11px] text-[var(--cf-ink-muted)]">Graph API v21.0</div>
                 </div>
               </div>
             </div>

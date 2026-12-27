@@ -966,7 +966,7 @@ def test_edit_pipeline_and_all_workflows_yaml_bracket_free_and_security() -> Non
     root = Path(__file__).resolve().parent.parent
     workflows_dir = root / ".github" / "workflows"
     workflow_files = sorted(workflows_dir.glob("*.yml"))
-    assert len(workflow_files) == 9
+    assert len(workflow_files) == 10
 
     for wf_path in workflow_files:
         raw = wf_path.read_text(encoding="utf-8")

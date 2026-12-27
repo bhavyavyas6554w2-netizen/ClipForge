@@ -331,26 +331,71 @@ def main(argv: list[str] | None = None) -> int:
     # Phase 6 commands (Analytics)
     analytics_sync_parser = subparsers.add_parser(
         "analytics-sync",
-        help="Fetch YouTube, Instagram, and Facebook analytics into a unified analytics.json snapshot",
+        help="Fetch live YouTube, Instagram, and Facebook analytics into analytics_snapshot.json",
     )
-    analytics_sync_parser.add_argument(
+    for p in (analytics_sync_parser,):
+        p.add_argument(
+            "--range",
+            dest="date_range",
+            choices=["24h", "7d", "28d", "90d", "365d", "since_published"],
+            default="28d",
+            help="Reporting window (default: 28d)",
+        )
+        p.add_argument(
+            "--output",
+            type=Path,
+            default=Path("temp/analytics_snapshot.json"),
+            help="Output JSON file path (default: temp/analytics_snapshot.json)",
+        )
+        p.add_argument(
+            "--save-drive",
+            action="store_true",
+            help="Also save snapshot to Google Drive _clipforge_state/analytics_snapshot.json when Drive credentials exist",
+        )
+        p.add_argument(
+            "--dry-run",
+            action="store_true",
+            help="Generate an honest zero/not_connected snapshot without calling external APIs",
+        )
+
+    analytics_group_parser = subparsers.add_parser(
+        "analytics",
+        help="Analytics commands (sync, serve)",
+    )
+    analytics_sub = analytics_group_parser.add_subparsers(dest="analytics_action", required=True)
+    analytics_group_sync = analytics_sub.add_parser(
+        "sync",
+        help="Fetch live YouTube, Instagram, and Facebook analytics into analytics_snapshot.json",
+    )
+    analytics_group_sync.add_argument(
         "--range",
         dest="date_range",
         choices=["24h", "7d", "28d", "90d", "365d", "since_published"],
         default="28d",
         help="Reporting window (default: 28d)",
     )
-    analytics_sync_parser.add_argument(
+    analytics_group_sync.add_argument(
         "--output",
         type=Path,
-        default=Path("temp/analytics.json"),
-        help="Output JSON file path (default: temp/analytics.json)",
+        default=Path("temp/analytics_snapshot.json"),
+        help="Output JSON file path (default: temp/analytics_snapshot.json)",
     )
-    analytics_sync_parser.add_argument(
+    analytics_group_sync.add_argument(
+        "--save-drive",
+        action="store_true",
+        help="Also save snapshot to Google Drive _clipforge_state/analytics_snapshot.json when Drive credentials exist",
+    )
+    analytics_group_sync.add_argument(
         "--dry-run",
         action="store_true",
-        help="Generate offline demo snapshot from config.json without external API calls",
+        help="Generate an honest zero/not_connected snapshot without calling external APIs",
     )
+    analytics_group_serve = analytics_sub.add_parser(
+        "serve",
+        help="Run lightweight local HTTP API server for live web Analytics syncing",
+    )
+    analytics_group_serve.add_argument("--host", type=str, default="127.0.0.1")
+    analytics_group_serve.add_argument("--port", type=int, default=8765)
 
     analytics_serve_parser = subparsers.add_parser(
         "analytics-serve",
@@ -1088,7 +1133,9 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
-    if args.command == "analytics-sync":
+    if args.command == "analytics-sync" or (
+        args.command == "analytics" and getattr(args, "analytics_action", None) == "sync"
+    ):
         snapshot = collect_analytics_snapshot(
             cfg=cfg,
             date_range=args.date_range,
@@ -1097,12 +1144,27 @@ def main(argv: list[str] | None = None) -> int:
         out_path: Path = args.output
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        saved_to_drive = False
+        if getattr(args, "save_drive", False) and not args.dry_run and cfg.drive is not None:
+            try:
+                from clipforge.storage.state_store import DriveStateStore
+
+                drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+                DriveStateStore(drive_client).push_json("analytics_snapshot", snapshot)
+                saved_to_drive = True
+            except Exception as exc:
+                logger.warning("Could not save analytics_snapshot.json to Drive _clipforge_state: %s", exc)
+
         print(
             json.dumps(
                 {
                     "output": str(out_path),
+                    "saved_to_drive": saved_to_drive,
                     "date_range": snapshot["date_range"],
+                    "mode": snapshot.get("mode", snapshot["data_mode"]),
                     "data_mode": snapshot["data_mode"],
+                    "updated_at": snapshot.get("updated_at", snapshot.get("generated_at")),
                     "total_views": snapshot["total"]["kpis"]["views"]["value"],
                     "connected_sources": snapshot["connected_sources"],
                 },
@@ -1112,7 +1174,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    if args.command == "analytics-serve":
+    if args.command == "analytics-serve" or (
+        args.command == "analytics" and getattr(args, "analytics_action", None) == "serve"
+    ):
         serve_analytics_api(config_path=args.config, host=args.host, port=args.port)
         return 0
 

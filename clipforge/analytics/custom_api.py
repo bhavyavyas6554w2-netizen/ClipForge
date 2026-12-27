@@ -77,7 +77,7 @@ def fetch_custom_platform_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="demo",
+                status="not_connected",
                 account_name=platform_cfg.name,
                 account_id=platform_cfg.id,
             ),
@@ -88,7 +88,7 @@ def fetch_custom_platform_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="not_configured",
+                status="not_connected",
                 account_name=platform_cfg.name,
                 account_id=platform_cfg.id,
                 error="Missing analytics.endpoint_url",
@@ -117,7 +117,7 @@ def fetch_custom_platform_analytics(
             return (
                 ConnectedSourceStatus(
                     connected=False,
-                    status="missing_credentials",
+                    status="not_connected",
                     account_name=platform_cfg.name,
                     account_id=platform_cfg.id,
                     error=f"Missing environment variable '{env_var}'",
@@ -153,7 +153,7 @@ def fetch_custom_platform_analytics(
         return (
             ConnectedSourceStatus(
                 connected=True,
-                status="connected",
+                status="live",
                 account_name=platform_cfg.name,
                 account_id=platform_cfg.id,
             ),
@@ -173,7 +173,7 @@ def fetch_custom_platform_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="error",
+                status="sync_error",
                 account_name=platform_cfg.name,
                 account_id=platform_cfg.id,
                 error=safe_err,

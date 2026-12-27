@@ -283,7 +283,7 @@ export function HeroSection({
                   </div>
 
                   <div className="flex items-center justify-between text-[10px] text-zinc-300">
-                    <span className="font-mono text-emerald-400">{activeClip.hookHoldLabel}</span>
+                    <span className="font-mono text-emerald-400">{activeClip.capabilityLabel}</span>
                     <div className="flex items-center gap-1.5">
                       <button
                         type="button"

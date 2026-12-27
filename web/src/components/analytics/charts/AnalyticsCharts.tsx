@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { animate, motion, useMotionValue, useReducedMotion } from 'framer-motion';
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
-import { formatCompactNumber } from '../../../data/analyticsMock';
+import { formatCompactNumber } from '../../../utils/analyticsSnapshot';
 import { SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../../utils/motion';
 
 export interface ChartSeries {
@@ -227,10 +227,11 @@ export function TimeSeriesAreaChart({
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
   const count = labels.length;
-  if (count === 0 || series.length === 0) {
+  const hasAnyValues = series.some((s) => s.values.length > 0);
+  if (count === 0 || series.length === 0 || !hasAnyValues) {
     return (
-      <div className="cf-recessed-surface flex h-44 items-center justify-center rounded-2xl text-xs text-muted-foreground">
-        No time-series data for this period.
+      <div className="cf-recessed-surface flex h-44 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+        No live analytics synced yet. Click Sync Live API or import a real analytics snapshot.
       </div>
     );
   }
@@ -501,6 +502,13 @@ export function MicroBarHistogram({
   valueFormatter?: (v: number) => string;
 }) {
   const [hovered, setHovered] = useState<number | null>(null);
+  if (items.length === 0) {
+    return (
+      <div className="cf-recessed-surface flex h-24 items-center justify-center rounded-xl px-3 text-center text-[11px] text-muted-foreground">
+        No realtime histogram data available yet.
+      </div>
+    );
+  }
   const maxVal = Math.max(1, ...items.map((i) => Math.max(i.value, i.secondaryValue ?? 0)));
 
   return (
@@ -556,6 +564,13 @@ export function RetentionCurveChart({
   accentColor?: string;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  if (points.length === 0) {
+    return (
+      <div className="cf-recessed-surface flex h-40 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+        No retention curve data available. Requires YouTube Analytics retention metrics.
+      </div>
+    );
+  }
   const width = 560;
   const height = 185;
   const padL = 40;
@@ -681,6 +696,13 @@ export function ActivityHeatmapGrid({
 }) {
   const [cell, setCell] = useState<{ day: string; hour: number; value: number } | null>(null);
   const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  if (!matrix || matrix.length === 0) {
+    return (
+      <div className="cf-recessed-surface flex h-40 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+        No active-hours heatmap data synced for this account yet.
+      </div>
+    );
+  }
 
   const cellBg = (val: number) => {
     const pct = Math.max(8, Math.min(96, Math.round(val * 0.94)));
@@ -757,15 +779,16 @@ export function DonutBreakdownChart({
   centerBottom: string;
   size?: number;
 }) {
-  const total = Math.max(
-    0.001,
-    segments.reduce((s, item) => s + Math.max(0, item.value), 0),
-  );
+  const rawSum = segments.reduce((s, item) => s + Math.max(0, item.value), 0);
+  const total = Math.max(0.001, rawSum);
   const strokeW = 14;
   const radius = (size - strokeW) / 2;
   const circumference = 2 * Math.PI * radius;
 
-  const arcItems = segments.reduce<
+  const arcItems =
+    rawSum <= 0
+      ? []
+      : segments.reduce<
     Array<{ label: string; value: number; color: string; displayText?: string; dash: number; offset: number; nextCum: number }>
   >((acc, seg) => {
     const prevCum = acc.length > 0 ? acc[acc.length - 1].nextCum : 0;
@@ -814,7 +837,7 @@ export function DonutBreakdownChart({
 
       <div className="min-w-[140px] flex-1 space-y-2">
         {segments.map((seg) => {
-          const pct = ((Math.max(0, seg.value) / total) * 100).toFixed(1);
+          const pct = rawSum <= 0 ? '0.0' : ((Math.max(0, seg.value) / total) * 100).toFixed(1);
           return (
             <div key={seg.label} className="flex items-center justify-between gap-2 text-xs">
               <span className="flex min-w-0 items-center gap-2 text-[var(--cf-text-secondary)]">

@@ -90,7 +90,7 @@ def fetch_instagram_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="not_configured",
+                status="not_connected",
                 error="INSTAGRAM_ACCESS_TOKEN and INSTAGRAM_IG_USER_ID are not set in .env.",
             ),
             None,
@@ -115,7 +115,7 @@ def fetch_instagram_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="api_error",
+                status="sync_error",
                 account_id=ig_id,
                 error=redact_secrets(str(exc), [token]),
             ),
@@ -212,7 +212,7 @@ def fetch_instagram_analytics(
     username = str(profile.get("username") or ig_id)
     status = ConnectedSourceStatus(
         connected=True,
-        status="connected",
+        status="live",
         account_name=f"@{username.lstrip('@')}",
         account_id=str(profile.get("id") or ig_id),
     )

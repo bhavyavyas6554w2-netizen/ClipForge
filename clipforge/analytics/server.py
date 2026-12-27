@@ -104,7 +104,7 @@ def build_analytics_handler(config_path: Path = DEFAULT_CONFIG_PATH) -> type[Bas
                 report = discover_campaigns_report(
                     campaigns_cfg=cfg.campaigns,
                     feed_override=None,
-                    dry_run=dry_run_flag or not bool(cfg.campaigns.discovery_feed_url),
+                    dry_run=dry_run_flag,
                 )
                 self._send_json(report)
                 return

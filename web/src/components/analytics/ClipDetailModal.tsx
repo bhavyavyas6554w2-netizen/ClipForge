@@ -16,7 +16,7 @@ import {
   formatCurrencyUsd,
   formatDurationSec,
   formatWholeNumber,
-} from '../../data/analyticsMock';
+} from '../../utils/analyticsSnapshot';
 import type { CrossPlatformClipMetric } from '../../types/analytics';
 import { BOUNCY_MODAL_SPRING, TACTILE_TAP, useIsMobileSheet } from '../../utils/motion';
 import { SegmentedControl } from '../ui/SegmentedControl';

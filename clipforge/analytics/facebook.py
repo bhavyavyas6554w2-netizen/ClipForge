@@ -59,7 +59,7 @@ def fetch_facebook_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="not_configured",
+                status="not_connected",
                 error="FACEBOOK_ACCESS_TOKEN and FACEBOOK_PAGE_ID are not set in .env.",
             ),
             None,
@@ -84,7 +84,7 @@ def fetch_facebook_analytics(
         return (
             ConnectedSourceStatus(
                 connected=False,
-                status="api_error",
+                status="sync_error",
                 account_id=page_id,
                 error=redact_secrets(str(exc), [token]),
             ),
@@ -154,7 +154,7 @@ def fetch_facebook_analytics(
     page_name = str(page_info.get("name") or page_id)
     status = ConnectedSourceStatus(
         connected=True,
-        status="connected",
+        status="live",
         account_name=page_name,
         account_id=str(page_info.get("id") or page_id),
     )
