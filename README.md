@@ -163,12 +163,13 @@ cp .env.example .env
 | `YT_USE_PO_TOKEN` | `true` | Optional env override for `download.use_po_token` (`true` / `false`) |
 | `YT_POT_SERVER_URL` | `http://127.0.0.1:4416` | Optional external `bgutil-ytdlp-pot-provider` HTTP server URL override |
 | `LLM_PROVIDER` | `auto` | AI provider (`auto`, `gemini`, `openai`, `anthropic`, `nvidia`, `groq`, `openrouter`, `deepseek`, `mistral`, `xai`, `custom`) |
+| `AI_PROVIDER_ORDER` / `HEALER_PROVIDER_ORDER` | `auto` / unset | Optional comma-separated failover priority order (e.g., `deepseek,nvidia`, `anthropic,openai`, `openai,gemini`) |
 | `LLM_API_KEY` | — | Generic API key override (pair with `LLM_PROVIDER` or `LLM_BASE_URL`) |
-| `LLM_MODEL` | — | Optional model override (defaults to `ai.model` or provider default) |
-| `LLM_BASE_URL` | — | Optional base URL override for `custom` (e.g. Ollama/vLLM) or proxies |
+| `LLM_MODEL` / `<PROVIDER>_MODEL` | — | Optional model override (e.g., `DEEPSEEK_MODEL`, `NVIDIA_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `GEMINI_MODEL`) |
+| `LLM_BASE_URL` / `<PROVIDER>_BASE_URL` | — | Optional base URL override for `custom` (e.g. Ollama/vLLM) or OpenAI-compatible gateways (`DEEPSEEK_BASE_URL`, `NVIDIA_BASE_URL`, `OPENAI_BASE_URL`) |
 | `GEMINI_API_KEY` | — | Google Gemini API key (checked first in `auto` mode; default `gemini-3.8-flash`, auto-fallback on 404) |
-| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` / `MISTRAL_API_KEY` / `XAI_API_KEY` | — | Provider-specific API keys (add whichever provider you prefer; heuristic fallback used if none are set) |
-| `FREELLM_API_KEY` / `FREELLM_BASE_URL` / `FREELLM_MODEL` | — | Optional legacy FreeLLMAPI aliases (100% backward-compatible with older configs) |
+| `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `NVIDIA_API_KEY` / `GROQ_API_KEY` / `OPENROUTER_API_KEY` / `DEEPSEEK_API_KEY` / `MISTRAL_API_KEY` / `XAI_API_KEY` | — | Provider-specific API keys (plug in any combination; heuristic fallback used if none are set) |
+| `FREELLM_API_KEY` / `FREELLM_BASE_URL` / `FREELLM_MODEL` | — | Local-only legacy FreeLLMAPI aliases (kept strictly local; never wired into GitHub Actions workflows) |
 | `GOOGLE_DRIVE_CREDENTIALS_FILE` | `credentials.json` | Google OAuth2 client secrets or Service Account JSON for Google Drive v3 |
 | `GOOGLE_TOKEN_FILE` | `token.json` | Cached Google OAuth2 token file for Drive |
 | `DRIVE_ACLIPS_FOLDER_ID` | — | Optional pre-created Google Drive `Aclips/` folder ID |
@@ -191,21 +192,27 @@ cp .env.example .env
 
 ### 2a. Supported AI Providers (`clipforge/ai/` & `config.json` → `"ai"`)
 
-Configure `"ai.provider": "auto"` (default) and add **any one** provider secret to `.env` or GitHub Actions Secrets. Set `"ai.fallback_providers"` in `config.json` to automatically fail over on HTTP `429` or `5xx` errors (all API keys stay strictly in `.env` / Secrets and are redacted from logs):
+ClipForge's AI layer and `ClipForge Fix` are 100% provider-agnostic. Plug in **any single provider or combination** via GitHub Secrets / `.env` (no vendor is hardcoded; `GEMINI_API_KEY` is completely optional if another key is set). All providers automatically fail over on `401`, `402` (insufficient balance), `404` (unavailable model), `429`, `5xx`, or `45s` timeout, and all keys are redacted from logs:
+
+- **Plug-and-Play Combo Examples (via GitHub Variable `HEALER_PROVIDER_ORDER` or `AI_PROVIDER_ORDER`):**
+  - **DeepSeek + NVIDIA NIM:** Set secrets `DEEPSEEK_API_KEY` + `NVIDIA_API_KEY` and variable `HEALER_PROVIDER_ORDER=deepseek,nvidia`
+  - **Claude + GPT:** Set secrets `ANTHROPIC_API_KEY` + `OPENAI_API_KEY` and variable `HEALER_PROVIDER_ORDER=anthropic,openai`
+  - **Gemini + Groq:** Set secrets `GEMINI_API_KEY` + `GROQ_API_KEY` and variable `HEALER_PROVIDER_ORDER=gemini,groq`
+  - **Auto Mode (default):** Leave `HEALER_PROVIDER_ORDER` / `AI_PROVIDER_ORDER` unset or `auto` — ClipForge auto-detects whichever keys exist in Secrets/`.env` and builds a failover chain automatically.
 
 | Provider | Secret Name | Default Model | Notes |
 |---|---|---|---|
 | `auto` (default) | `LLM_PROVIDER` + `LLM_API_KEY` or any provider key below | Provider default | Auto-detects configured key (`GEMINI_API_KEY` → `OPENAI_API_KEY` → `ANTHROPIC_API_KEY` → `NVIDIA_API_KEY` → `GROQ_API_KEY` → `OPENROUTER_API_KEY` → `DEEPSEEK_API_KEY` → `MISTRAL_API_KEY` → `XAI_API_KEY` → `custom`) |
-| `gemini` | `GEMINI_API_KEY` | `gemini-3.8-flash` | Official Google Gemini REST API via `x-goog-api-key` |
-| `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` | Official OpenAI Chat Completions API |
-| `anthropic` | `ANTHROPIC_API_KEY` | `claude-sonnet-4-20250514` | Official Anthropic Messages API (`x-api-key` + `anthropic-version`) |
-| `nvidia` | `NVIDIA_API_KEY` | `meta/llama-3.3-70b-instruct` | NVIDIA NIM OpenAI-compatible endpoint (`integrate.api.nvidia.com/v1`) |
-| `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` | Fast Groq OpenAI-compatible endpoint (`api.groq.com/openai/v1`) |
-| `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` | Multi-model router (`openrouter.ai/api/v1`) |
-| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` | Official DeepSeek API (`api.deepseek.com/v1`) |
+| `gemini` | `GEMINI_API_KEY` (opt. `GEMINI_MODEL`) | `gemini-3.8-flash` | Official Google Gemini REST API via `x-goog-api-key` |
+| `openai` | `OPENAI_API_KEY` (opt. `OPENAI_MODEL`, `OPENAI_BASE_URL`) | `gpt-4o-mini` | Official OpenAI Chat Completions API |
+| `anthropic` | `ANTHROPIC_API_KEY` (opt. `ANTHROPIC_MODEL`) | `claude-sonnet-4-20250514` | Official Anthropic Messages API (`x-api-key` + `anthropic-version`) |
+| `nvidia` | `NVIDIA_API_KEY` (opt. `NVIDIA_MODEL`, `NVIDIA_BASE_URL`) | `meta/llama-3.3-70b-instruct` | NVIDIA NIM OpenAI-compatible endpoint (`integrate.api.nvidia.com/v1`) |
+| `groq` | `GROQ_API_KEY` (opt. `GROQ_MODEL`) | `llama-3.3-70b-versatile` | Fast Groq OpenAI-compatible endpoint (`api.groq.com/openai/v1`) |
+| `openrouter` | `OPENROUTER_API_KEY` (opt. `OPENROUTER_MODEL`) | `openai/gpt-4o-mini` | Multi-model router (`openrouter.ai/api/v1`) |
+| `deepseek` | `DEEPSEEK_API_KEY` (opt. `DEEPSEEK_MODEL`, `DEEPSEEK_BASE_URL`) | `deepseek-chat` | Official DeepSeek API (`api.deepseek.com/v1`) |
 | `mistral` | `MISTRAL_API_KEY` | `mistral-small-latest` | Official Mistral API (`api.mistral.ai/v1`) |
 | `xai` | `XAI_API_KEY` | `grok-3-mini` | Official xAI Grok API (`api.x.ai/v1`) |
-| `custom` | `LLM_API_KEY` (+ `LLM_BASE_URL`) | `gpt-4o-mini` | Any self-hosted vLLM, Ollama, LM Studio, or OpenAI-compatible server (also supports legacy `FREELLM_*` vars) |
+| `custom` | `LLM_API_KEY` (+ `LLM_BASE_URL`, `LLM_MODEL`) | `gpt-4o-mini` | Any self-hosted vLLM, Ollama, LM Studio, or OpenAI-compatible gateway |
 
 ### 2b. YouTube PO-Token Download Pipeline & Optional Cookies
 
@@ -324,6 +331,9 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 |---|---|---|
 | `CLIPFORGE_USE_VPS` | `true` / unset | Set to `true` to offload edit, upload, and backlog jobs to your VPS over SSH |
 | `CLIPFORGE_TIMEZONE` | `UTC` (default) | IANA timezone passed to the pipeline (`edit-pipeline`, `upload-scheduler`, `backlog-alert`) |
+| `HEALER_PROVIDER_ORDER` | `auto` / unset | Optional comma-separated AI provider priority for `ClipForge Fix` (e.g. `deepseek,nvidia` or `anthropic,openai`) |
+| `AI_PROVIDER_ORDER` | `auto` / unset | Optional comma-separated AI provider priority for moment scoring & policy judge |
+| `DEEPSEEK_MODEL` / `NVIDIA_MODEL` / `OPENAI_MODEL` / `ANTHROPIC_MODEL` / `GEMINI_MODEL` / `LLM_MODEL` / `LLM_BASE_URL` | provider defaults | Optional model or custom OpenAI-compatible endpoint overrides |
 | `UPSTREAM_REPO` | `bhavyavyas6554w2-netizen/ClipForge` | Upstream public repo (`owner/repo`) used by `sync-from-upstream.yml` |
 
 #### Secrets
@@ -332,7 +342,7 @@ Heavy media workloads (`faster-whisper`, `mediapipe`, `ffmpeg`) run faster and w
 | **Google Drive & YouTube** | `GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON` | Full JSON contents of `credentials.json` and `token.json` |
 | **YouTube Overrides (Optional)** | `YOUTUBE_CLIENT_SECRETS`, `YOUTUBE_TOKEN_JSON` | Separate YouTube OAuth secrets/tokens if distinct from Drive |
 | **Drive Folder IDs (Optional)** | `DRIVE_ACLIPS_FOLDER_ID`, `DRIVE_CCLIPS_FOLDER_ID`, `DRIVE_PCLIPS_FOLDER_ID`, `DRIVE_MUSIC_FOLDER_ID`, `DRIVE_STATE_FOLDER_ID` | Pin pre-created stage, music, and `_clipforge_state/` folders in Drive |
-| **AI / LLM & Fast Whisper** | `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `LLM_PROVIDER`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_BASE_URL` | `GROQ_API_KEY` unlocks `whisper-large-v3-turbo` audio transcription (falling back to local `faster-whisper`) + LLM scoring; add any provider key (`auto` detects automatically); legacy `FREELLM_*` also supported |
+| **AI / LLM & Fast Whisper** | `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `MISTRAL_API_KEY`, `XAI_API_KEY`, `LLM_API_KEY` | Add ANY one or more cloud provider secrets (`auto` detects whichever exist, or set `HEALER_PROVIDER_ORDER` / `AI_PROVIDER_ORDER`); `GROQ_API_KEY` also unlocks `whisper-large-v3-turbo` transcription |
 | **Cookies (Optional)** | `YT_COOKIES_TXT` | Optional non-mutating `cookies.txt` fallback (PO-token clients run first) |
 | **Instagram & Facebook** | `INSTAGRAM_ACCESS_TOKEN`, `INSTAGRAM_IG_USER_ID`, `PUBLIC_VIDEO_BASE_URL`, `FACEBOOK_ACCESS_TOKEN`, `FACEBOOK_PAGE_ID` | Meta Graph API credentials and public MP4 host URL for IG Reels |
 | **7-Day Gmail Alerts** | `GMAIL_ALERT_EMAIL`, `GMAIL_APP_PASSWORD`, `GMAIL_ALERT_TO` | Gmail SMTP sender, App Password, and alert recipient |

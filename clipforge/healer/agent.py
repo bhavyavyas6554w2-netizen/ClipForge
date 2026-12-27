@@ -441,20 +441,30 @@ def build_healer_llm_client(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> UniversalLLMClient:
-    """Build a resilient multi-model/multi-provider LLM client bounded to 45s per attempt."""
+    """Build a resilient multi-model/multi-provider LLM client bounded to 45s per attempt.
+
+    Honors ``HEALER_PROVIDER_ORDER`` (falling back to ``AI_PROVIDER_ORDER``) when set,
+    and otherwise auto-detects any configured cloud provider key in the environment.
+    """
     raw_timeout = int(
         getattr(ai_cfg, "timeout_seconds", DEFAULT_HEALER_LLM_TIMEOUT_SECONDS)
         or DEFAULT_HEALER_LLM_TIMEOUT_SECONDS
     )
     eff_timeout = min(DEFAULT_HEALER_LLM_TIMEOUT_SECONDS, max(10, raw_timeout))
     healer_ai_cfg = replace(ai_cfg, timeout_seconds=eff_timeout)
-    return UniversalLLMClient(
+    client = UniversalLLMClient(
         healer_ai_cfg,
         environ=environ,
         max_retries=1,
         retry_backoff_seconds=0.5,
         include_env_fallbacks=True,
+        order_env_vars=("HEALER_PROVIDER_ORDER", "AI_PROVIDER_ORDER"),
     )
+    targets = client.resolve_targets()
+    if targets:
+        chain_desc = " -> ".join(f"{t.provider}({t.model})" for t in targets)
+        logger.info("ClipForge Fix AI provider chain: %s", chain_desc)
+    return client
 
 
 def _request_patch_from_llm(

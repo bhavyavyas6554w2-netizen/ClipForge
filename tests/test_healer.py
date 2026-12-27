@@ -762,13 +762,278 @@ def test_healer_survives_gemini_503_via_flash_and_provider_failover(
     assert any("api.groq.com" in u for u, _t in seen_calls)
     assert all(t <= 45 for _u, t in seen_calls)
 
-    # Also verify clipforge-fix.yml passes fallback provider secrets via env: with zero ${{ in run:
-    wf_raw = (Path(__file__).resolve().parent.parent / ".github" / "workflows" / "clipforge-fix.yml").read_text(
-        encoding="utf-8"
-    )
+    # Also verify clipforge-fix.yml passes cloud provider secrets/vars via env: with zero ${{ in run:
+    # and zero FREELLM_API_KEY references across any .github/workflows/*.yml
+    root = Path(__file__).resolve().parent.parent
+    wf_raw = (root / ".github" / "workflows" / "clipforge-fix.yml").read_text(encoding="utf-8")
     wf_doc = yaml.safe_load(wf_raw)
     healer_step = next(
         s for s in wf_doc["jobs"]["clipforge-fix"]["steps"] if "self-healing agent" in s.get("name", "")
     )
-    for key_name in ("GEMINI_API_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY", "OPENAI_API_KEY", "FREELLM_API_KEY"):
+    for key_name in (
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "NVIDIA_API_KEY",
+        "GROQ_API_KEY",
+        "OPENROUTER_API_KEY",
+        "LLM_API_KEY",
+        "HEALER_PROVIDER_ORDER",
+        "AI_PROVIDER_ORDER",
+    ):
         assert key_name in healer_step["env"]
+
+    for wf_file in (root / ".github" / "workflows").glob("*.yml"):
+        content = wf_file.read_text(encoding="utf-8")
+        assert "FREELLM_API_KEY" not in content, f"FREELLM_API_KEY must remain local-only ({wf_file.name})"
+
+
+def _clear_all_ai_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for var in (
+        "HEALER_PROVIDER_ORDER",
+        "AI_PROVIDER_ORDER",
+        "LLM_PROVIDER",
+        "LLM_API_KEY",
+        "LLM_MODEL",
+        "LLM_BASE_URL",
+        "FREELLM_API_KEY",
+        "FREELLM_BASE_URL",
+        "FREELLM_MODEL",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "OPENAI_API_KEY",
+        "OPENAI_MODEL",
+        "OPENAI_BASE_URL",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_MODEL",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_MODEL",
+        "DEEPSEEK_BASE_URL",
+        "NVIDIA_API_KEY",
+        "NVIDIA_MODEL",
+        "NVIDIA_BASE_URL",
+        "GROQ_API_KEY",
+        "GROQ_MODEL",
+        "OPENROUTER_API_KEY",
+        "OPENROUTER_MODEL",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_healer_custom_provider_order_deepseek_to_nvidia_failover(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HEALER_PROVIDER_ORDER='deepseek,nvidia' tries DeepSeek first and fails over to NVIDIA on 402/503/timeout."""
+    import requests as _req
+
+    repo_root = _make_mini_repo(tmp_path, with_git=True)
+    cfg = load_config(repo_root / "config.json")
+    _clear_all_ai_env(monkeypatch)
+
+    deepseek_key = "sk-" + "DeepSeekHealerKey1234567890"
+    nvidia_key = "nvapi-" + "NvidiaHealerKey1234567890"
+    monkeypatch.setenv("HEALER_PROVIDER_ORDER", "deepseek,nvidia")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", deepseek_key)
+    monkeypatch.setenv("NVIDIA_API_KEY", nvidia_key)
+
+    patch_json = json.dumps(
+        {
+            "diagnosis": "Guard count == 0",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / count",
+                    "replace": "    return 0.0 if count == 0 else total / count",
+                }
+            ],
+        }
+    )
+
+    for mode_label, failure in [
+        ("http_402", 402),
+        ("http_503", 503),
+        ("timeout", "timeout"),
+    ]:
+        seen_urls: list[str] = []
+
+        def _fake_post(url: str, **_kwargs: object) -> MagicMock:
+            seen_urls.append(url)
+            if "api.deepseek.com" in url:
+                if failure == "timeout":
+                    raise _req.Timeout("DeepSeek timed out")
+                resp_err = MagicMock()
+                resp_err.status_code = int(failure)
+                resp_err.text = f"DeepSeek failed ({mode_label})"
+                return resp_err
+            resp_ok = MagicMock()
+            resp_ok.status_code = 200
+            resp_ok.raise_for_status.return_value = None
+            resp_ok.text = "{}"
+            resp_ok.json.return_value = {"choices": [{"message": {"content": patch_json}}]}
+            return resp_ok
+
+        with patch("clipforge.ai.client.requests.post", side_effect=_fake_post):
+            report = heal_failed_run(
+                cfg=cfg,
+                repo="clipforge6677-dev/ClipForge6677",
+                run_id=801,
+                mode_override="dry_run",
+                repo_root=repo_root,
+                raw_log_override='File "clipforge/scanner/demo.py", line 2\nZeroDivisionError: division by zero',
+                verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+            )
+
+        assert report.status == "dry_run_passed", mode_label
+        assert seen_urls[0] == "https://api.deepseek.com/v1/chat/completions"
+        assert seen_urls[-1] == "https://integrate.api.nvidia.com/v1/chat/completions"
+
+
+def test_healer_custom_provider_order_anthropic_to_openai_failover(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """HEALER_PROVIDER_ORDER='anthropic,openai' tries Claude first and fails over to GPT cleanly."""
+    repo_root = _make_mini_repo(tmp_path, with_git=True)
+    cfg = load_config(repo_root / "config.json")
+    _clear_all_ai_env(monkeypatch)
+
+    monkeypatch.setenv("HEALER_PROVIDER_ORDER", "anthropic,openai")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-" + "AnthropicHealerKey123456")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-" + "OpenAIHealerKey1234567890")
+
+    seen_calls: list[tuple[str, dict[str, str]]] = []
+    patch_json = json.dumps(
+        {
+            "diagnosis": "Guard count == 0",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / count",
+                    "replace": "    return 0.0 if count == 0 else total / count",
+                }
+            ],
+        }
+    )
+
+    def _fake_post(url: str, **kwargs: object) -> MagicMock:
+        headers = dict(kwargs.get("headers") or {})
+        seen_calls.append((url, headers))
+        if "api.anthropic.com" in url:
+            resp_err = MagicMock()
+            resp_err.status_code = 429
+            resp_err.text = "rate_limit_error"
+            return resp_err
+        resp_ok = MagicMock()
+        resp_ok.status_code = 200
+        resp_ok.raise_for_status.return_value = None
+        resp_ok.text = "{}"
+        resp_ok.json.return_value = {"choices": [{"message": {"content": patch_json}}]}
+        return resp_ok
+
+    with patch("clipforge.ai.client.requests.post", side_effect=_fake_post):
+        report = heal_failed_run(
+            cfg=cfg,
+            repo="clipforge6677-dev/ClipForge6677",
+            run_id=802,
+            mode_override="dry_run",
+            repo_root=repo_root,
+            raw_log_override='File "clipforge/scanner/demo.py", line 2\nZeroDivisionError: division by zero',
+            verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        )
+
+    assert report.status == "dry_run_passed"
+    assert seen_calls[0][0] == "https://api.anthropic.com/v1/messages"
+    assert "x-api-key" in seen_calls[0][1]
+    assert seen_calls[-1][0] == "https://api.openai.com/v1/chat/completions"
+
+
+@pytest.mark.parametrize(
+    ("env_var", "api_key", "expected_url"),
+    [
+        ("OPENAI_API_KEY", "sk-" + "OnlyOpenAIKey1234567890", "https://api.openai.com/v1/chat/completions"),
+        ("NVIDIA_API_KEY", "nvapi-" + "OnlyNvidiaKey1234567890", "https://integrate.api.nvidia.com/v1/chat/completions"),
+    ],
+)
+def test_healer_auto_mode_works_without_gemini_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    env_var: str,
+    api_key: str,
+    expected_url: str,
+) -> None:
+    """Auto mode (HEALER_PROVIDER_ORDER unset) works with ONLY OPENAI_API_KEY or ONLY NVIDIA_API_KEY."""
+    repo_root = _make_mini_repo(tmp_path, with_git=True)
+    # Even if config.json had provider="gemini", missing GEMINI_API_KEY must auto-detect other keys.
+    cfg_data = json.loads((repo_root / "config.json").read_text(encoding="utf-8"))
+    cfg_data["ai"] = {"provider": "gemini"}
+    (repo_root / "config.json").write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
+    cfg = load_config(repo_root / "config.json")
+
+    _clear_all_ai_env(monkeypatch)
+    monkeypatch.setenv(env_var, api_key)
+
+    seen_urls: list[str] = []
+    patch_json = json.dumps(
+        {
+            "diagnosis": "Guard count == 0",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / count",
+                    "replace": "    return 0.0 if count == 0 else total / count",
+                }
+            ],
+        }
+    )
+
+    def _fake_post(url: str, **_kwargs: object) -> MagicMock:
+        seen_urls.append(url)
+        resp_ok = MagicMock()
+        resp_ok.status_code = 200
+        resp_ok.raise_for_status.return_value = None
+        resp_ok.text = "{}"
+        resp_ok.json.return_value = {"choices": [{"message": {"content": patch_json}}]}
+        return resp_ok
+
+    with patch("clipforge.ai.client.requests.post", side_effect=_fake_post):
+        report = heal_failed_run(
+            cfg=cfg,
+            repo="clipforge6677-dev/ClipForge6677",
+            run_id=803,
+            mode_override="dry_run",
+            repo_root=repo_root,
+            raw_log_override='File "clipforge/scanner/demo.py", line 2\nZeroDivisionError: division by zero',
+            verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        )
+
+    assert report.status == "dry_run_passed"
+    assert seen_urls == [expected_url]
+
+
+def test_security_redacts_all_provider_api_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """All provider API keys (DeepSeek, NVIDIA, Anthropic, OpenAI, Gemini, Groq, OpenRouter) are redacted."""
+    from clipforge.security import redact_secrets
+
+    _clear_all_ai_env(monkeypatch)
+    keys = {
+        "DEEPSEEK_API_KEY": "sk-" + "DeepSeekSecretRedaction1234",
+        "NVIDIA_API_KEY": "nvapi-" + "NvidiaSecretRedaction1234",
+        "ANTHROPIC_API_KEY": "sk-ant-" + "AnthropicSecretRedaction1234",
+        "OPENAI_API_KEY": "sk-proj-" + "OpenAISecretRedaction1234",
+        "GEMINI_API_KEY": "AIza" + "SyGeminiSecretRedaction123456",
+        "GROQ_API_KEY": "gsk_" + "GroqSecretRedaction123456",
+        "OPENROUTER_API_KEY": "sk-or-" + "OpenRouterSecretRedaction1234",
+        "MISTRAL_API_KEY": "mistral-arbitrary-secret-99887766",
+    }
+    for env_name, val in keys.items():
+        monkeypatch.setenv(env_name, val)
+
+    blob = " ".join(f"{k}={v}" for k, v in keys.items())
+    masked = redact_secrets(blob)
+    for env_name, val in keys.items():
+        assert val not in masked, f"{env_name} leaked!"
+    assert "[REDACTED]" in masked

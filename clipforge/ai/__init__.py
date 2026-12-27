@@ -16,6 +16,7 @@ from clipforge.ai.providers import (
     SUPPORTED_AI_PROVIDERS,
     coerce_ai_config,
     normalize_provider_name,
+    parse_provider_order,
     resolve_provider_chain,
     split_api_keys,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "coerce_ai_config",
     "extract_json_payload",
     "normalize_provider_name",
+    "parse_provider_order",
     "resolve_provider_chain",
     "split_api_keys",
 ]

@@ -18,6 +18,9 @@ _QUERY_SECRET_RE = re.compile(
 _HEADER_SECRET_RE = re.compile(
     r"(?i)\b(Authorization|X-API-Key|X-Goog-API-Key|Proxy-Authorization)\s*[:=]\s*(?:Bearer\s+|Basic\s+|OAuth\s+|token\s+)?([^\s,'\"\}\]]+)"
 )
+_ENV_ASSIGNMENT_SECRET_RE = re.compile(
+    r"(?i)\b((?:GEMINI|OPENAI|ANTHROPIC|NVIDIA|GROQ|OPENROUTER|DEEPSEEK|MISTRAL|XAI|LLM|FREELLM|CAMPAIGN_DISCOVERY)_API_KEY|GMAIL_APP_PASSWORD|HEALER_PAT|GITHUB_TOKEN)\s*[:=]\s*[\"']?([^\s,'\"\}\]]+)"
+)
 _AUTH_SCHEME_RE = re.compile(
     r"(?i)\b(Bearer|OAuth|Basic)\s+([A-Za-z0-9\-._~+/]{8,}=*)"
 )
@@ -96,14 +99,46 @@ _SENSITIVE_ENV_EXACT = {
 }
 
 
+_AUTO_REDACT_ENV_VARS: tuple[str, ...] = (
+    "GEMINI_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "NVIDIA_API_KEY",
+    "GROQ_API_KEY",
+    "OPENROUTER_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "MISTRAL_API_KEY",
+    "XAI_API_KEY",
+    "LLM_API_KEY",
+    "FREELLM_API_KEY",
+    "INSTAGRAM_ACCESS_TOKEN",
+    "FACEBOOK_ACCESS_TOKEN",
+    "TELEGRAM_BOT_TOKEN",
+    "CAMPAIGN_DISCOVERY_API_KEY",
+    "GMAIL_APP_PASSWORD",
+    "GITHUB_TOKEN",
+    "HEALER_PAT",
+)
+
+
 def redact_secrets(text: str | None, extra_secrets: Iterable[str | None] = ()) -> str:
     """Mask API keys, OAuth tokens, passwords, URL credentials, and auth headers in strings."""
     if not text:
         return ""
     masked = str(text)
 
+    candidate_secrets: list[str] = [str(s) for s in extra_secrets if s]
+    for env_key in _AUTO_REDACT_ENV_VARS:
+        env_val = os.environ.get(env_key)
+        if not env_val:
+            continue
+        for part in env_val.split(","):
+            cleaned_part = part.strip()
+            if len(cleaned_part) >= 8:
+                candidate_secrets.append(cleaned_part)
+
     explicit = sorted(
-        {str(s).strip() for s in extra_secrets if s and len(str(s).strip()) >= 4},
+        {s.strip() for s in candidate_secrets if s and len(s.strip()) >= 4},
         key=len,
         reverse=True,
     )
@@ -112,6 +147,7 @@ def redact_secrets(text: str | None, extra_secrets: Iterable[str | None] = ()) -
 
     masked = _URL_CREDENTIALS_RE.sub(r"\1[REDACTED]@", masked)
     masked = _QUERY_SECRET_RE.sub(r"\1[REDACTED]", masked)
+    masked = _ENV_ASSIGNMENT_SECRET_RE.sub(r"\1=[REDACTED]", masked)
     masked = _HEADER_SECRET_RE.sub(r"\1: [REDACTED]", masked)
     masked = _AUTH_SCHEME_RE.sub(r"\1 [REDACTED]", masked)
     for pattern in _TOKEN_PREFIX_RES:

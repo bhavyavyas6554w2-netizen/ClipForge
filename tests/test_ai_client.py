@@ -623,3 +623,120 @@ def test_gemini_404_model_auto_fallback_and_dynamic_discovery(monkeypatch: pytes
     assert res_disc.model == "gemini-4.0-flash"
     assert res_disc.parsed_json == {"via": "discovery"}
     assert discovered_calls[-1].endswith("/models/gemini-4.0-flash:generateContent")
+
+
+def test_reasoning_content_and_provider_model_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    _clear_ai_env(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-" + "DeepSeekTestKey1234567890")
+    monkeypatch.setenv("DEEPSEEK_MODEL", "deepseek-reasoner")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-" + "NvidiaNimTestKey1234567890")
+    monkeypatch.setenv("NVIDIA_MODEL", "deepseek-ai/deepseek-r1")
+    monkeypatch.setenv("AI_PROVIDER_ORDER", "deepseek,nvidia")
+
+    seen: list[tuple[str, str]] = []
+
+    def fake_post(url: str, **kwargs: object) -> MagicMock:
+        payload = kwargs.get("json") or {}
+        seen.append((url, str(payload.get("model"))))
+        return _mock_response(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "reasoning_content": "Thinking step by step about the clip...",
+                            "content": '{"status": "reasoned", "score": 0.88}',
+                        }
+                    }
+                ]
+            }
+        )
+
+    client = UniversalLLMClient(AIConfig(provider="auto"), http_post=fake_post)
+    targets = client.resolve_targets()
+    assert [t.provider for t in targets] == ["deepseek", "nvidia"]
+    assert targets[0].model == "deepseek-reasoner"
+    assert targets[1].model == "deepseek-ai/deepseek-r1"
+
+    resp = client.chat_json(system_prompt="sys", user_prompt="usr")
+    assert resp.provider == "deepseek"
+    assert resp.model == "deepseek-reasoner"
+    assert resp.parsed_json == {"status": "reasoned", "score": 0.88}
+    assert seen == [("https://api.deepseek.com/v1/chat/completions", "deepseek-reasoner")]
+
+    # Fallback to reasoning_content only when content is empty/null
+    def fake_empty_content(url: str, **_kwargs: object) -> MagicMock:
+        return _mock_response(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": None,
+                            "reasoning_content": '{"fallback_from": "reasoning_content"}',
+                        }
+                    }
+                ]
+            }
+        )
+
+    resp2 = UniversalLLMClient(AIConfig(provider="auto"), http_post=fake_empty_content).chat_json(
+        system_prompt="sys",
+        user_prompt="usr",
+    )
+    assert resp2.parsed_json == {"fallback_from": "reasoning_content"}
+
+
+@pytest.mark.parametrize("fail_status", [401, 402, 404, 429, 500, 502, 503, 504])
+def test_failover_on_all_error_status_codes_and_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+    fail_status: int,
+) -> None:
+    import requests as _req
+
+    _clear_ai_env(monkeypatch)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-" + "DeepSeekFailKey1234567890")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-" + "NvidiaRecoverKey1234567890")
+    monkeypatch.setenv("AI_PROVIDER_ORDER", "deepseek,nvidia")
+
+    called_urls: list[str] = []
+
+    def fake_post(url: str, **_kwargs: object) -> MagicMock:
+        called_urls.append(url)
+        if "api.deepseek.com" in url:
+            return _mock_response({}, status_code=fail_status, text=f"HTTP {fail_status} error")
+        return _mock_response({"choices": [{"message": {"content": '{"recovered": true}'}}]})
+
+    client = UniversalLLMClient(
+        AIConfig(provider="auto"),
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+        http_post=fake_post,
+        sleep_fn=lambda _: None,
+    )
+    resp = client.chat_json(system_prompt="sys", user_prompt="usr")
+    assert resp.provider == "nvidia"
+    assert resp.parsed_json == {"recovered": True}
+    assert any("api.deepseek.com" in u for u in called_urls)
+    assert called_urls[-1] == "https://integrate.api.nvidia.com/v1/chat/completions"
+
+    # Also verify requests.Timeout fails over cleanly
+    timeout_urls: list[str] = []
+
+    def fake_timeout_post(url: str, **_kwargs: object) -> MagicMock:
+        timeout_urls.append(url)
+        if "api.deepseek.com" in url:
+            raise _req.Timeout("Read timed out after 45s")
+        return _mock_response({"choices": [{"message": {"content": '{"recovered": "timeout"}'}}]})
+
+    resp_to = UniversalLLMClient(
+        AIConfig(provider="auto"),
+        max_retries=1,
+        retry_backoff_seconds=0.0,
+        http_post=fake_timeout_post,
+        sleep_fn=lambda _: None,
+    ).chat_json(system_prompt="sys", user_prompt="usr")
+    assert resp_to.provider == "nvidia"
+    assert resp_to.parsed_json == {"recovered": "timeout"}
+    assert any("api.deepseek.com" in u for u in timeout_urls)
+    assert timeout_urls[-1] == "https://integrate.api.nvidia.com/v1/chat/completions"

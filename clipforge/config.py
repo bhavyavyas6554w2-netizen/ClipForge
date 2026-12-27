@@ -19,6 +19,7 @@ from clipforge.ai.providers import (
     DEFAULT_TIMEOUT_SECONDS,
     SUPPORTED_AI_PROVIDERS,
     normalize_provider_name,
+    parse_provider_order,
 )
 from clipforge.campaigns.models import (
     CampaignBrief,
@@ -757,6 +758,12 @@ def load_config(
             norm_fb = normalize_provider_name(str(fb), default="auto")
             if norm_fb != "auto" and norm_fb not in fallbacks:
                 fallbacks.append(norm_fb)
+    raw_provider_order = ai_raw.get("provider_order")
+    ai_provider_order = (
+        parse_provider_order(raw_provider_order)
+        if raw_provider_order not in (None, "", [])
+        else ()
+    )
     ai = AIConfig(
         provider=ai_provider,
         model=ai_model,
@@ -766,6 +773,7 @@ def load_config(
         timeout_seconds=ai_timeout,
         fallback_providers=tuple(fallbacks),
         legacy_freellm_model=moments.freellm_model,
+        provider_order=ai_provider_order,
     )
 
     editor_raw = data.get("editor", {})

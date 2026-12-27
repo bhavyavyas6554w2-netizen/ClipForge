@@ -56,7 +56,7 @@ def _normalize_content_to_text(content: Any) -> str:
             if isinstance(item, str):
                 parts.append(item)
             elif isinstance(item, dict):
-                if item.get("thought") is True or item.get("type") == "thinking":
+                if item.get("thought") is True or item.get("type") in ("thinking", "reasoning"):
                     continue
                 txt = item.get("text")
                 if isinstance(txt, str):
@@ -314,8 +314,15 @@ def _parse_provider_response(target: ResolvedProviderTarget, body: dict[str, Any
         raise ValueError(f"{target.provider} response contained no choices.")
     first_choice = choices[0] if isinstance(choices[0], dict) else {}
     message = first_choice.get("message")
-    if isinstance(message, dict) and "content" in message:
+    if isinstance(message, dict) and (
+        "content" in message or "reasoning_content" in message or "reasoning" in message
+    ):
         text = _normalize_content_to_text(message.get("content"))
+        if not text.strip():
+            fallback_reasoning = message.get("reasoning_content")
+            if fallback_reasoning is None:
+                fallback_reasoning = message.get("reasoning")
+            text = _normalize_content_to_text(fallback_reasoning)
     elif isinstance(first_choice.get("text"), str):
         text = first_choice["text"]
     else:
@@ -339,6 +346,8 @@ class UniversalLLMClient:
         http_get: Callable[..., Any] | None = None,
         sleep_fn: Callable[[float], None] | None = None,
         include_env_fallbacks: bool = False,
+        provider_order: Sequence[str] | str | None = None,
+        order_env_vars: Sequence[str] = ("AI_PROVIDER_ORDER",),
     ) -> None:
         self.config = config or AIConfig()
         self._environ = environ
@@ -348,11 +357,15 @@ class UniversalLLMClient:
         self._http_get = http_get
         self._sleep = sleep_fn or time.sleep
         self._include_env_fallbacks = bool(include_env_fallbacks)
+        self._provider_order = provider_order
+        self._order_env_vars = tuple(order_env_vars)
 
     def resolve_targets(self) -> list[ResolvedProviderTarget]:
         return self.config.resolve_targets(
             environ=self._environ,
             include_env_fallbacks=self._include_env_fallbacks,
+            provider_order=self._provider_order,
+            order_env_vars=self._order_env_vars,
         )
 
     @property
@@ -569,6 +582,20 @@ class UniversalLLMClient:
                                     self._sleep(delay)
                                 continue
                             errors.append(msg)
+                            break
+                        if isinstance(status_code, int) and status_code >= 400:
+                            err_snippet = redact_secrets(
+                                str(getattr(resp, "text", "") or "")[:300], secrets
+                            )
+                            errors.append(
+                                f"{cur_target.provider} ({cur_target.model}) HTTP {status_code}: {err_snippet}".strip()
+                            )
+                            logger.warning(
+                                "AI provider %s (%s) returned HTTP %d; failing over to next target.",
+                                cur_target.provider,
+                                cur_target.model,
+                                status_code,
+                            )
                             break
 
                         resp.raise_for_status()

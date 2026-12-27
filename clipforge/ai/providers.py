@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Mapping, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +33,22 @@ class ProviderSpec:
     default_base_url: str
     default_model: str
     notes: str = ""
+    model_env_var: str = ""
+    base_url_env_var: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.model_env_var:
+            object.__setattr__(
+                self,
+                "model_env_var",
+                "LLM_MODEL" if self.name == "custom" else f"{self.name.upper()}_MODEL",
+            )
+        if not self.base_url_env_var:
+            object.__setattr__(
+                self,
+                "base_url_env_var",
+                "LLM_BASE_URL" if self.name == "custom" else f"{self.name.upper()}_BASE_URL",
+            )
 
 
 PROVIDER_SPECS: dict[str, ProviderSpec] = {
@@ -168,6 +184,37 @@ def normalize_provider_name(raw: str | None, *, default: str = "auto") -> str:
     return default
 
 
+def parse_provider_order(raw: str | Sequence[str] | None) -> tuple[str, ...]:
+    """Parse a comma-separated provider priority string into normalized provider names.
+
+    Returns an empty tuple when unset, blank, or explicitly set to ``auto``.
+    """
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        cleaned_raw = raw.strip()
+        if not cleaned_raw or cleaned_raw.lower() == "auto":
+            return ()
+        items = [part.strip() for part in cleaned_raw.split(",")]
+    else:
+        items = [str(part).strip() for part in raw]
+
+    ordered: list[str] = []
+    for item in items:
+        if not item:
+            continue
+        norm_token = item.lower().replace("-", "_")
+        if norm_token == "auto":
+            continue
+        canonical = PROVIDER_ALIASES.get(norm_token, norm_token)
+        if canonical not in PROVIDER_SPECS:
+            logger.warning("Ignoring unknown AI provider '%s' in provider order.", item)
+            continue
+        if canonical not in ordered:
+            ordered.append(canonical)
+    return tuple(ordered)
+
+
 def split_api_keys(raw: str | None) -> tuple[str, ...]:
     """Split an optional comma-separated API key string into deduplicated non-empty keys."""
     if not raw:
@@ -223,6 +270,7 @@ class AIConfig:
     api_key: str | None = None
     extra_api_keys: tuple[str, ...] = ()
     legacy_freellm_model: str | None = None
+    provider_order: tuple[str, ...] = ()
 
     @property
     def is_configured(self) -> bool:
@@ -234,12 +282,16 @@ class AIConfig:
         environ: Mapping[str, str] | None = None,
         *,
         include_env_fallbacks: bool = False,
+        provider_order: Sequence[str] | str | None = None,
+        order_env_vars: Sequence[str] = ("AI_PROVIDER_ORDER",),
     ) -> list[ResolvedProviderTarget]:
         """Resolve ordered primary + fallback provider targets from config and env vars."""
         return resolve_provider_chain(
             self,
             environ=environ,
             include_env_fallbacks=include_env_fallbacks,
+            provider_order=provider_order,
+            order_env_vars=order_env_vars,
         )
 
     def all_known_secrets(
@@ -276,16 +328,31 @@ def resolve_provider_chain(
     environ: Mapping[str, str] | None = None,
     *,
     include_env_fallbacks: bool = False,
+    provider_order: Sequence[str] | str | None = None,
+    order_env_vars: Sequence[str] = ("AI_PROVIDER_ORDER",),
 ) -> list[ResolvedProviderTarget]:
     """Build ordered list of concrete provider targets (primary keys -> fallback providers).
 
-    Auto-detection order (when provider == 'auto'):
-      1. Explicit LLM_PROVIDER + LLM_API_KEY
-      2. GEMINI_API_KEY -> openai -> anthropic -> nvidia -> groq -> openrouter -> deepseek -> mistral -> xai
-      3. LLM_API_KEY + LLM_BASE_URL -> custom
-      4. Legacy FREELLM_API_KEY + FREELLM_BASE_URL -> custom
+    Priority resolution:
+      1. Explicit ``provider_order`` / ``AIConfig.provider_order`` / ``order_env_vars``
+         (e.g. ``HEALER_PROVIDER_ORDER`` or ``AI_PROVIDER_ORDER``), skipping providers
+         whose API key is unset and optionally appending remaining env keys at the end.
+      2. Explicit ``LLM_PROVIDER`` + ``LLM_API_KEY`` or configured ``AIConfig.provider``.
+      3. Auto-detection across all supported providers in ``AUTO_DETECTION_ORDER`` -> ``custom`` -> legacy ``FREELLM_*``.
     """
     env = os.environ if environ is None else environ
+
+    explicit_order: tuple[str, ...] = ()
+    if provider_order is not None:
+        explicit_order = parse_provider_order(provider_order)
+    elif ai_cfg.provider_order:
+        explicit_order = parse_provider_order(ai_cfg.provider_order)
+    else:
+        for env_name in order_env_vars:
+            raw_order = (env.get(env_name) or "").strip()
+            if raw_order:
+                explicit_order = parse_provider_order(raw_order)
+                break
 
     env_provider_raw = (env.get("LLM_PROVIDER") or "").strip()
     env_provider = normalize_provider_name(env_provider_raw, default="auto") if env_provider_raw else ""
@@ -302,6 +369,7 @@ def resolve_provider_chain(
     cfg_base_url = (ai_cfg.base_url or "").strip()
     cfg_model = (ai_cfg.model or "").strip()
     explicit_cfg_keys = _dedupe_keys(split_api_keys(ai_cfg.api_key), ai_cfg.extra_api_keys)
+    order_active = bool(explicit_order)
 
     targets: list[ResolvedProviderTarget] = []
 
@@ -313,7 +381,7 @@ def resolve_provider_chain(
                 return _dedupe_keys(explicit_cfg_keys, env_api_keys, freellm_keys)
             if env_provider == prov and env_api_keys:
                 return _dedupe_keys(explicit_cfg_keys, env_api_keys, dedicated)
-            if cfg_provider == prov and env_api_keys:
+            if not order_active and cfg_provider == prov and env_api_keys:
                 return _dedupe_keys(explicit_cfg_keys, env_api_keys, dedicated)
             return _dedupe_keys(explicit_cfg_keys, dedicated)
         if prov == "custom":
@@ -322,38 +390,47 @@ def resolve_provider_chain(
 
     def _base_url_for_provider(prov: str, *, is_primary: bool) -> str:
         spec = PROVIDER_SPECS[prov]
-        if is_primary:
-            if cfg_base_url:
-                return cfg_base_url
-            if (env_provider == prov or cfg_provider == prov or prov == "custom") and env_base_url:
-                return env_base_url
-            if prov == "custom" and freellm_base_url:
-                return freellm_base_url
-            return spec.default_base_url
+        prov_base_url = (env.get(spec.base_url_env_var) or "").strip() if spec.base_url_env_var else ""
         if prov == "custom":
-            return cfg_base_url or env_base_url or freellm_base_url
-        return spec.default_base_url
+            if is_primary and cfg_base_url and (not order_active or cfg_provider in ("custom", "auto")):
+                return cfg_base_url
+            return env_base_url or freellm_base_url or cfg_base_url
+        if is_primary:
+            if not order_active and cfg_base_url and cfg_provider in (prov, "auto"):
+                return cfg_base_url
+            if env_provider == prov and env_base_url:
+                return env_base_url
+            if prov_base_url:
+                return prov_base_url
+            if not order_active and cfg_provider == prov and env_base_url:
+                return env_base_url
+            return spec.default_base_url
+        return prov_base_url or spec.default_base_url
 
     def _model_for_provider(prov: str, *, is_primary: bool) -> str:
         spec = PROVIDER_SPECS[prov]
-        if is_primary:
+        prov_model = (env.get(spec.model_env_var) or "").strip() if spec.model_env_var else ""
+        if prov == "custom":
             if env_model:
                 return env_model
-            if cfg_model:
+            if is_primary and cfg_model and (not order_active or cfg_provider in ("custom", "auto")):
                 return cfg_model
-            if prov == "custom":
-                if freellm_model:
-                    return freellm_model
-                if ai_cfg.legacy_freellm_model:
-                    return ai_cfg.legacy_freellm_model
-            return spec.default_model
-        if prov == "custom":
             if freellm_model:
                 return freellm_model
-            if env_model and (not env_provider or env_provider == "custom"):
+            if ai_cfg.legacy_freellm_model:
+                return ai_cfg.legacy_freellm_model
+            return spec.default_model
+        if is_primary:
+            if env_provider == prov and env_model:
                 return env_model
-            return ai_cfg.legacy_freellm_model or spec.default_model
-        return spec.default_model
+            if prov_model:
+                return prov_model
+            if not order_active and env_model:
+                return env_model
+            if cfg_model and (cfg_provider == prov or (cfg_provider == "auto" and not order_active)):
+                return cfg_model
+            return spec.default_model
+        return prov_model or spec.default_model
 
     def _append_provider(prov: str, *, is_primary: bool) -> bool:
         if prov not in PROVIDER_SPECS:
@@ -366,7 +443,7 @@ def resolve_provider_chain(
                 return False
             # Allow local unauthenticated servers (e.g. Ollama) only when custom is explicitly selected
             if not keys:
-                if is_primary and effective_provider == "custom":
+                if is_primary and (effective_provider == "custom" or prov in explicit_order):
                     keys = [""]
                 else:
                     return False
@@ -387,7 +464,12 @@ def resolve_provider_chain(
         return True
 
     primary_prov: str | None = None
-    if effective_provider != "auto":
+    if explicit_order:
+        for ordered_prov in explicit_order:
+            if _append_provider(ordered_prov, is_primary=(primary_prov is None)):
+                if primary_prov is None:
+                    primary_prov = ordered_prov
+    elif effective_provider != "auto":
         if _append_provider(effective_provider, is_primary=True):
             primary_prov = effective_provider
     else:
@@ -396,18 +478,31 @@ def resolve_provider_chain(
             inferred = "custom" if (cfg_base_url or env_base_url) else _infer_provider_from_key(explicit_cfg_keys[0])
             if _append_provider(inferred, is_primary=True):
                 primary_prov = inferred
-        # 2. Explicit LLM_PROVIDER + LLM_API_KEY already handled when effective_provider != "auto"
-        # 3. Standard provider env vars in priority order
+        # 2. Standard provider env vars in priority order
         if primary_prov is None:
             for cand_prov in AUTO_DETECTION_ORDER:
                 if _append_provider(cand_prov, is_primary=True):
                     primary_prov = cand_prov
                     break
-        # 4. Generic custom OpenAI-compatible env vars (LLM_API_KEY + LLM_BASE_URL)
+        # 3. Generic custom OpenAI-compatible env vars (LLM_API_KEY + LLM_BASE_URL)
         if primary_prov is None and env_api_keys and (cfg_base_url or env_base_url):
             if _append_provider("custom", is_primary=True):
                 primary_prov = "custom"
-        # 5. Legacy FreeLLMAPI env vars (FREELLM_API_KEY + FREELLM_BASE_URL)
+        # 4. Legacy FreeLLMAPI env vars (FREELLM_API_KEY + FREELLM_BASE_URL)
+        if primary_prov is None and freellm_keys and (cfg_base_url or freellm_base_url):
+            if _append_provider("custom", is_primary=True):
+                primary_prov = "custom"
+
+    # If configured provider key was missing and env fallbacks are allowed (e.g. healer auto-recovery),
+    # fall back to auto-detecting any configured provider in the environment.
+    if primary_prov is None and include_env_fallbacks:
+        for cand_prov in AUTO_DETECTION_ORDER:
+            if _append_provider(cand_prov, is_primary=True):
+                primary_prov = cand_prov
+                break
+        if primary_prov is None and env_api_keys and (cfg_base_url or env_base_url):
+            if _append_provider("custom", is_primary=True):
+                primary_prov = "custom"
         if primary_prov is None and freellm_keys and (cfg_base_url or freellm_base_url):
             if _append_provider("custom", is_primary=True):
                 primary_prov = "custom"
