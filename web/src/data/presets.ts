@@ -1049,6 +1049,9 @@ export function createDefaultConfig(): ClipForgeConfig {
         max_words_per_line: 4,
         primary_color: '#FFFFFF',
         highlight_color: '#FFE600',
+        profanity_filter_enabled: true,
+        profanity_filter_mode: 'mask',
+        custom_blocked_words: [],
       },
       branding: {
         enabled: true,

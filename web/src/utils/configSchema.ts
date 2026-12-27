@@ -22,6 +22,7 @@ import type {
   MusicTrackConfig,
   MusicVolumeMode,
   PoTokenMode,
+  ProfanityFilterMode,
   SocialPlatform,
   SourcePlatform,
   StorageMode,
@@ -321,6 +322,16 @@ export function normalizeHexColor(raw: unknown, fallback: string): string {
     return `#${cleaned.toUpperCase()}`;
   }
   return fallback;
+}
+
+export function normalizeProfanityFilterMode(raw: unknown): ProfanityFilterMode {
+  if (typeof raw === 'string') {
+    const key = normalizeSlug(raw);
+    if (key === 'mask' || key === 'remove' || key === 'off') {
+      return key;
+    }
+  }
+  return 'mask';
 }
 
 export function normalizeFacecamLayout(raw: unknown): FacecamLayout {
@@ -994,6 +1005,18 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         subtitlesRaw.whisper_model.trim() !== ''
           ? { whisper_model: subtitlesRaw.whisper_model.trim() }
           : {}),
+        profanity_filter_enabled: asBool(
+          subtitlesRaw.profanity_filter_enabled,
+          defaults.editor.subtitles.profanity_filter_enabled ?? true,
+        ),
+        profanity_filter_mode: normalizeProfanityFilterMode(
+          subtitlesRaw.profanity_filter_mode ??
+            defaults.editor.subtitles.profanity_filter_mode,
+        ),
+        custom_blocked_words: normalizeStringList(
+          subtitlesRaw.custom_blocked_words ??
+            defaults.editor.subtitles.custom_blocked_words,
+        ),
       },
       branding: {
         enabled: asBool(brandingRaw.enabled, defaults.editor.branding.enabled),
@@ -1384,6 +1407,13 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     max_words_per_line: Math.max(1, Math.round(cfg.editor.subtitles.max_words_per_line)),
     primary_color: normalizeHexColor(cfg.editor.subtitles.primary_color, '#FFFFFF'),
     highlight_color: normalizeHexColor(cfg.editor.subtitles.highlight_color, '#FFE600'),
+    profanity_filter_enabled: Boolean(
+      cfg.editor.subtitles.profanity_filter_enabled ?? true,
+    ),
+    profanity_filter_mode: normalizeProfanityFilterMode(
+      cfg.editor.subtitles.profanity_filter_mode,
+    ),
+    custom_blocked_words: normalizeStringList(cfg.editor.subtitles.custom_blocked_words),
   };
   if (
     cfg.editor.subtitles.whisper_model &&

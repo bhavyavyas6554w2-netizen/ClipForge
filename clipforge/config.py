@@ -161,6 +161,9 @@ class MomentsConfig:
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     whisper_cpu_threads: int = 2
+    profanity_filter_enabled: bool = True
+    profanity_filter_mode: str = "mask"
+    custom_blocked_words: tuple[str, ...] = ()
     whisper_language: str | None = None
     freellm_model: str = "gpt-4o-mini"
     freellm_timeout_seconds: int = 90
@@ -266,6 +269,9 @@ class SubtitlesConfig:
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
     whisper_cpu_threads: int = 2
+    profanity_filter_enabled: bool = True
+    profanity_filter_mode: str = "mask"
+    custom_blocked_words: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -886,6 +892,12 @@ def load_config(
     sub_pos = str(subtitles_raw.get("position", "bottom")).strip().lower().replace("-", "_")
     if sub_pos not in {"top", "center", "bottom", "custom"}:
         sub_pos = "bottom"
+    raw_prof_mode = str(subtitles_raw.get("profanity_filter_mode", "mask")).strip().lower()
+    prof_mode = raw_prof_mode if raw_prof_mode in {"mask", "remove", "off"} else "mask"
+    raw_custom_blocked = subtitles_raw.get("custom_blocked_words") or ()
+    custom_blocked = tuple(
+        str(w).strip() for w in raw_custom_blocked if str(w).strip()
+    )
     subtitles = SubtitlesConfig(
         enabled=bool(subtitles_raw.get("enabled", True)),
         font=str(subtitles_raw.get("font", "Montserrat Captions")),
@@ -908,6 +920,9 @@ def load_config(
         whisper_cpu_threads=max(
             1, int(subtitles_raw.get("whisper_cpu_threads", moments.whisper_cpu_threads))
         ),
+        profanity_filter_enabled=bool(subtitles_raw.get("profanity_filter_enabled", True)),
+        profanity_filter_mode=prof_mode,
+        custom_blocked_words=custom_blocked,
     )
 
     brand_name = str(data.get("brand_name", "ClipForge"))

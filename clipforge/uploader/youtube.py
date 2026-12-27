@@ -14,8 +14,9 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 from clipforge.config import UploaderConfig
-from clipforge.security import redact_secrets, sanitize_title_profanity, write_private_text
+from clipforge.security import redact_secrets, write_private_text
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
+from clipforge.utils.profanity import sanitize_hashtags, sanitize_text
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +89,9 @@ def upload_to_youtube_shorts(
     service: Any | None = None,
     dry_run: bool = False,
     allow_interactive_oauth: bool = False,
+    profanity_enabled: bool = True,
+    profanity_mode: str = "mask",
+    custom_blocked_words: tuple[str, ...] = (),
 ) -> PlatformUploadResult:
     """Upload an edited 9:16 MP4 clip as a YouTube Short (or simulate in dry-run mode)."""
     video_path = Path(video_path)
@@ -101,15 +105,39 @@ def upload_to_youtube_shorts(
             error=f"Video file not found: {video_path}",
         )
 
-    clean_title = sanitize_title_profanity(metadata.title) or metadata.clip_id
+    clean_title = (
+        sanitize_text(
+            metadata.title,
+            enabled=profanity_enabled,
+            mode=profanity_mode,
+            custom_blocked_words=custom_blocked_words,
+        )
+        or metadata.clip_id
+    )
     if len(clean_title) > 100:
         clean_title = clean_title[:97].rstrip() + "..."
+    clean_description = sanitize_text(
+        metadata.description,
+        enabled=profanity_enabled,
+        mode=profanity_mode,
+        custom_blocked_words=custom_blocked_words,
+        preserve_newlines=True,
+    )
+    clean_tags = [
+        h.lstrip("#")
+        for h in sanitize_hashtags(
+            metadata.tags,
+            enabled=profanity_enabled,
+            mode=profanity_mode,
+            custom_blocked_words=custom_blocked_words,
+        )
+    ]
 
     body = {
         "snippet": {
             "title": clean_title,
-            "description": metadata.description,
-            "tags": list(metadata.tags),
+            "description": clean_description,
+            "tags": clean_tags,
             "categoryId": uploader_cfg.youtube_category_id,
         },
         "status": {

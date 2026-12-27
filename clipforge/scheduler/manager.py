@@ -836,11 +836,18 @@ def _execute_clip_upload_with_policy_gate(
         return skipped_results, None, [], False
 
     def _run_for_path(local_mp4: Path) -> tuple[list[PlatformUploadResult], dict[str, Any] | None, list[dict[str, Any]], bool]:
+        sub_cfg = cfg.editor.subtitles if cfg.editor is not None else None
+        prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
+        prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
+        custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
         meta = build_upload_metadata(
             video_path=local_mp4,
             sidecar=clip.sidecar,
             brand_name=cfg.brand_name,
             campaign=campaign,
+            profanity_enabled=prof_enabled,
+            profanity_mode=prof_mode,
+            custom_blocked_words=custom_words,
         )
         judgment: dict[str, Any] | None = None
         if campaign is not None:
@@ -885,6 +892,9 @@ def _execute_clip_upload_with_policy_gate(
             youtube_service=youtube_service,
             http_session=http_session,
             custom_platforms=cfg.custom_platforms,
+            profanity_enabled=prof_enabled,
+            profanity_mode=prof_mode,
+            custom_blocked_words=custom_words,
         )
         by_plat = {r.platform.strip().lower(): r for r in live_results}
         results: list[PlatformUploadResult] = []

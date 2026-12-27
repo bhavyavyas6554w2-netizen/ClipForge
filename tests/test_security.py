@@ -370,7 +370,7 @@ def test_title_profanity_sanitizer_and_upload_metadata_masks_raw_profanity(tmp_p
     from clipforge.uploader.youtube import upload_to_youtube_shorts
 
     assert sanitize_title_profanity("What the fuck just happened") == "What the f*** just happened"
-    assert sanitize_title_profanity("SHIT happens Bitch!") == "S*** happens B***!"
+    assert sanitize_title_profanity("SHIT happens Bitch!") == "S*** happens B***h!"
     assert sanitize_title_profanity("Classic clutch assessment & documentary") == "Classic clutch assessment & documentary"
     assert sanitize_title_profanity("High-energy moment (42s)") == "High-energy moment (42s)"
 

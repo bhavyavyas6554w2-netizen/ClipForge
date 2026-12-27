@@ -12,6 +12,7 @@ import requests
 from clipforge.config import UploaderConfig
 from clipforge.security import redact_secrets, validate_http_url
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
+from clipforge.utils.profanity import sanitize_text
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +42,9 @@ def upload_to_instagram_reels(
     poll_interval_seconds: float = 5.0,
     max_poll_attempts: int = 24,
     dry_run: bool = False,
+    profanity_enabled: bool = True,
+    profanity_mode: str = "mask",
+    custom_blocked_words: tuple[str, ...] = (),
 ) -> PlatformUploadResult:
     """Publish a Reel via Instagram Graph API (/media -> status poll -> /media_publish)."""
     video_path = Path(video_path)
@@ -57,6 +61,13 @@ def upload_to_instagram_reels(
     video_url = resolve_instagram_video_url(video_path, metadata, uploader_cfg)
     api_ver = uploader_cfg.instagram_graph_api_version
     ig_user_id = uploader_cfg.instagram_ig_user_id or "<IG_USER_ID>"
+    safe_caption = sanitize_text(
+        metadata.description,
+        enabled=profanity_enabled,
+        mode=profanity_mode,
+        custom_blocked_words=custom_blocked_words,
+        preserve_newlines=True,
+    )
 
     if dry_run:
         preview_url = video_url or f"https://example.invalid/clips/{video_path.name}"
@@ -72,7 +83,7 @@ def upload_to_instagram_reels(
                 "endpoint": f"{GRAPH_BASE_URL}/{api_ver}/{ig_user_id}/media",
                 "media_type": "REELS",
                 "video_url": preview_url,
-                "caption": metadata.description,
+                "caption": safe_caption,
                 "public_url_configured": bool(video_url),
             },
         )
@@ -125,7 +136,7 @@ def upload_to_instagram_reels(
             data={
                 "media_type": "REELS",
                 "video_url": safe_video_url,
-                "caption": metadata.description,
+                "caption": safe_caption,
                 "share_to_feed": "true",
             },
             timeout=timeout,

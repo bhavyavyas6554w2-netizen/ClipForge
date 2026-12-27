@@ -19,6 +19,8 @@ export type SubtitlePosition = 'top' | 'center' | 'bottom' | 'custom';
 
 export type SubtitleWeight = 'regular' | 'medium' | 'bold';
 
+export type ProfanityFilterMode = 'mask' | 'remove' | 'off';
+
 export type SubtitleAnimation =
   | 'karaoke_color_fill'
   | 'moving_background_box'
@@ -323,6 +325,9 @@ export interface SubtitlesConfig {
   primary_color: string;
   highlight_color: string;
   whisper_model?: string;
+  profanity_filter_enabled?: boolean;
+  profanity_filter_mode?: ProfanityFilterMode;
+  custom_blocked_words?: string[];
 }
 
 export interface BrandingConfig {

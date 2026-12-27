@@ -1319,6 +1319,8 @@ def score_candidates_with_freellm(
             "Prioritize segments that strongly match the campaign_brief, have a strong hook/payoff, "
             "and strictly skip (score=0.0) any segment that is off-topic or contains banned_keywords "
             "(such as sponsor reads or restricted topics). "
+            "Write 100% brand-safe, advertiser-friendly titles and captions with zero profanity, "
+            "swear words, or adult/NSFW phrasing. "
             "Return ONLY valid JSON of the form: "
             '{"scores": [{"candidate_id": "cand_001", "score": 0.85, '
             '"hook_title": "short catchy title", "reason": "1 sentence why", "tags": ["hype"]}]}'
@@ -1328,6 +1330,8 @@ def score_candidates_with_freellm(
             "You are a viral short-form video editor (YouTube Shorts, Instagram Reels, TikTok). "
             "Score each candidate clip window from 0.0 to 1.0 for standalone viral potential "
             "(strong hook, emotional reaction, humor/shock/hype, clear payoff). "
+            "Write 100% brand-safe, advertiser-friendly titles and captions with zero profanity, "
+            "swear words, or adult/NSFW phrasing. "
             "Return ONLY valid JSON of the form: "
             '{"scores": [{"candidate_id": "cand_001", "score": 0.85, '
             '"hook_title": "short catchy title", "reason": "1 sentence why", "tags": ["hype"]}]}'

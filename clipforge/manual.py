@@ -986,10 +986,17 @@ def run_manual_clip(
             edited_results.append(edited)
 
             if auto_upload:
+                sub_cfg = eff_editor.subtitles
+                prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
+                prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
+                custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
                 meta = build_upload_metadata(
                     video_path=edited.output_path,
                     metadata_path=edited.metadata_path,
                     brand_name=eff_cfg.brand_name,
+                    profanity_enabled=prof_enabled,
+                    profanity_mode=prof_mode,
+                    custom_blocked_words=custom_words,
                 )
                 try:
                     up_res = upload_to_youtube_shorts(
@@ -999,6 +1006,9 @@ def run_manual_clip(
                         service=youtube_service,
                         dry_run=False,
                         allow_interactive_oauth=False,
+                        profanity_enabled=prof_enabled,
+                        profanity_mode=prof_mode,
+                        custom_blocked_words=custom_words,
                     )
                 except Exception as exc:
                     up_res = PlatformUploadResult(

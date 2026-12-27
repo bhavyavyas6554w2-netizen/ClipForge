@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Sequence
 
-from clipforge.security import sanitize_title_profanity
+from clipforge.utils.profanity import sanitize_hashtags, sanitize_text
 
 if TYPE_CHECKING:
     from clipforge.campaigns.models import CampaignBrief
@@ -60,8 +60,12 @@ def build_upload_metadata(
     brand_name: str = "ClipForge",
     video_url: str | None = None,
     campaign: CampaignBrief | None = None,
+    *,
+    profanity_enabled: bool = True,
+    profanity_mode: str = "mask",
+    custom_blocked_words: Sequence[str] = (),
 ) -> UploadMetadata:
-    """Build upload title, caption/description, and tags from an edited clip sidecar."""
+    """Build brand-safe upload title, caption/description, and tags from an edited clip sidecar."""
     loaded: dict[str, Any] = dict(sidecar or {})
     if not loaded:
         candidate = metadata_path or video_path.with_suffix(".json")
@@ -77,42 +81,63 @@ def build_upload_metadata(
 
     clip_id = str(loaded.get("clip_id") or video_path.stem)
     channel_name = clean_creator_name(loaded.get("channel_name")) or resolve_creator_name(loaded)
-    hook_title = sanitize_title_profanity(str(loaded.get("hook_title") or loaded.get("video_title") or clip_id).strip()) or clip_id
+    raw_hook = str(loaded.get("hook_title") or loaded.get("video_title") or clip_id).strip()
+    hook_title = (
+        sanitize_text(
+            raw_hook,
+            enabled=profanity_enabled,
+            mode=profanity_mode,
+            custom_blocked_words=custom_blocked_words,
+        )
+        or clip_id
+    )
 
     if "#shorts" not in hook_title.lower():
         raw_title = f"{hook_title} #Shorts"
     else:
         raw_title = hook_title
-    title = _truncate_title(sanitize_title_profanity(raw_title), max_len=100)
+    title = _truncate_title(
+        sanitize_text(
+            raw_title,
+            enabled=profanity_enabled,
+            mode=profanity_mode,
+            custom_blocked_words=custom_blocked_words,
+        ),
+        max_len=100,
+    )
 
     raw_tags = loaded.get("tags")
-    tags_list: list[str] = []
-    seen_lower: set[str] = set()
-
-    def _add_tag(raw_tag: str) -> None:
-        cleaned = raw_tag.strip().lstrip("#")
-        if cleaned and cleaned.lower() not in seen_lower:
-            seen_lower.add(cleaned.lower())
-            tags_list.append(cleaned)
-
+    candidate_tags: list[str] = []
     if campaign is not None:
-        for req_tag in campaign.required_hashtags:
-            _add_tag(req_tag)
-
+        candidate_tags.extend(str(t) for t in campaign.required_hashtags)
     if isinstance(raw_tags, list):
-        for t in raw_tags:
-            _add_tag(str(t))
-    for base_tag in (brand_name, "Shorts", "Reels", "Gaming"):
-        _add_tag(base_tag)
+        candidate_tags.extend(str(t) for t in raw_tags)
+    candidate_tags.extend((brand_name, "Shorts", "Reels", "Gaming"))
+
+    safe_hashtags = sanitize_hashtags(
+        candidate_tags,
+        enabled=profanity_enabled,
+        mode=profanity_mode,
+        custom_blocked_words=custom_blocked_words,
+    )
+    tags_list = [h.lstrip("#").replace(" ", "") for h in safe_hashtags]
 
     credit_line = f"Source: {channel_name}" if channel_name else f"Curated by {brand_name}"
-    hashtags = " ".join(f"#{t.replace(' ', '')}" for t in tags_list[:10])
-    body_text = f"{hook_title}\n\n{credit_line}\nEdited by {brand_name}\n\n{hashtags}".strip()
+    hashtags = " ".join(f"#{t}" for t in tags_list[:10])
+    raw_body = f"{hook_title}\n\n{credit_line}\nEdited by {brand_name}\n\n{hashtags}".strip()
 
     if campaign is not None and campaign.required_caption_prefix.strip():
         prefix = campaign.required_caption_prefix.strip()
-        if not body_text.lower().startswith(prefix.lower()):
-            body_text = f"{prefix} {body_text}".strip()
+        if not raw_body.lower().startswith(prefix.lower()):
+            raw_body = f"{prefix} {raw_body}".strip()
+
+    body_text = sanitize_text(
+        raw_body,
+        enabled=profanity_enabled,
+        mode=profanity_mode,
+        custom_blocked_words=custom_blocked_words,
+        preserve_newlines=True,
+    )
 
     return UploadMetadata(
         clip_id=clip_id,

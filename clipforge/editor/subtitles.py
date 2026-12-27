@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw
 from clipforge.config import MomentsConfig, SubtitlesConfig
 from clipforge.editor.fonts import ResolvedFont, resolve_font
 from clipforge.scanner.moment_extractor import extract_audio_wav, transcribe_audio_with_words
+from clipforge.utils.profanity import sanitize_text, sanitize_word_token
 
 logger = logging.getLogger(__name__)
 
@@ -155,8 +156,15 @@ def _escape_ass_text(text: str) -> str:
     return text.replace("\\", r"\\").replace("{", r"\{").replace("}", r"\}")
 
 
-def coerce_subtitle_words(raw_words: Sequence[Any], max_duration: float | None = None) -> list[SubtitleWord]:
-    """Normalize word dicts or TranscriptWord objects into sorted SubtitleWord items."""
+def coerce_subtitle_words(
+    raw_words: Sequence[Any],
+    max_duration: float | None = None,
+    *,
+    profanity_enabled: bool = True,
+    profanity_mode: str = "mask",
+    custom_blocked_words: Sequence[str] = (),
+) -> list[SubtitleWord]:
+    """Normalize word dicts or TranscriptWord objects into sorted, sanitized SubtitleWord items."""
     out: list[SubtitleWord] = []
     for item in raw_words:
         if isinstance(item, SubtitleWord):
@@ -170,6 +178,12 @@ def coerce_subtitle_words(raw_words: Sequence[Any], max_duration: float | None =
             w_start = float(getattr(item, "start", 0.0))
             w_end = float(getattr(item, "end", w_start + 0.2))
 
+        w_text = sanitize_word_token(
+            w_text,
+            enabled=profanity_enabled,
+            mode=profanity_mode,
+            custom_blocked_words=custom_blocked_words,
+        )
         if not w_text:
             continue
         w_start = max(0.0, w_start)
@@ -195,8 +209,18 @@ def extract_word_timestamps_for_clip(
     trim_lead_seconds: float = 0.0,
 ) -> list[SubtitleWord]:
     """Return word-level timestamps from sidecar metadata or faster-whisper (CPU int8, 2 threads)."""
+    prof_enabled = bool(getattr(subtitles_cfg, "profanity_filter_enabled", True))
+    prof_mode = str(getattr(subtitles_cfg, "profanity_filter_mode", "mask"))
+    custom_words = tuple(getattr(subtitles_cfg, "custom_blocked_words", ()) or ())
+
     if existing_words:
-        parsed = coerce_subtitle_words(existing_words, max_duration=clip_duration)
+        parsed = coerce_subtitle_words(
+            existing_words,
+            max_duration=clip_duration,
+            profanity_enabled=prof_enabled,
+            profanity_mode=prof_mode,
+            custom_blocked_words=custom_words,
+        )
         if parsed:
             return parsed
 
@@ -233,7 +257,7 @@ def extract_word_timestamps_for_clip(
                     continue
                 all_words.append(SubtitleWord(text=w_text, start=max(0.0, w_start), end=w_end))
         elif seg.text.strip():
-            # Fallback if model returned segment without word items
+            # Fallback if model returned segment without word items; preserve timing per token
             tokens = seg.text.strip().split()
             span = max(0.1, seg.end - seg.start) / max(1, len(tokens))
             for i, tok in enumerate(tokens):
@@ -248,7 +272,13 @@ def extract_word_timestamps_for_clip(
                         end=w_end,
                     )
                 )
-    return coerce_subtitle_words(all_words, max_duration=clip_duration)
+    return coerce_subtitle_words(
+        all_words,
+        max_duration=clip_duration,
+        profanity_enabled=prof_enabled,
+        profanity_mode=prof_mode,
+        custom_blocked_words=custom_words,
+    )
 
 
 def group_words_into_lines(
@@ -580,8 +610,19 @@ def generate_ass_subtitles(
                     continue
 
                 rendered_tokens: list[str] = []
+                prof_enabled = bool(getattr(subtitles_cfg, "profanity_filter_enabled", True))
+                prof_mode = str(getattr(subtitles_cfg, "profanity_filter_mode", "mask"))
+                custom_words = tuple(getattr(subtitles_cfg, "custom_blocked_words", ()) or ())
                 for j, tok in enumerate(line.words):
-                    esc = _escape_ass_text(tok.text)
+                    clean_tok = sanitize_word_token(
+                        tok.text,
+                        enabled=prof_enabled,
+                        mode=prof_mode,
+                        custom_blocked_words=custom_words,
+                    )
+                    if not clean_tok:
+                        continue
+                    esc = _escape_ass_text(clean_tok)
                     if j == w_idx:
                         if canonical_anim == "active_word_pop":
                             rendered_tokens.append(
@@ -595,10 +636,18 @@ def generate_ass_subtitles(
                     else:
                         rendered_tokens.append(esc)
 
+                if not rendered_tokens:
+                    continue
                 line_body = " ".join(rendered_tokens)
                 prefix = f"{{{base_extra}}}" if base_extra else ""
                 if style["glow_layer"]:
-                    glow_text = _escape_ass_text(line.text)
+                    safe_glow_line = sanitize_text(
+                        line.text,
+                        enabled=prof_enabled,
+                        mode=prof_mode,
+                        custom_blocked_words=custom_words,
+                    )
+                    glow_text = _escape_ass_text(safe_glow_line)
                     _emit_dialogue(
                         0,
                         slice_start,
@@ -608,7 +657,18 @@ def generate_ass_subtitles(
                     )
                 _emit_dialogue(1, slice_start, slice_end, f"{prefix}{line_body}")
         else:
-            esc_line = _escape_ass_text(line.text)
+            prof_enabled = bool(getattr(subtitles_cfg, "profanity_filter_enabled", True))
+            prof_mode = str(getattr(subtitles_cfg, "profanity_filter_mode", "mask"))
+            custom_words = tuple(getattr(subtitles_cfg, "custom_blocked_words", ()) or ())
+            safe_line_text = sanitize_text(
+                line.text,
+                enabled=prof_enabled,
+                mode=prof_mode,
+                custom_blocked_words=custom_words,
+            )
+            if not safe_line_text:
+                continue
+            esc_line = _escape_ass_text(safe_line_text)
             prefix = f"{{{base_extra}}}" if base_extra else ""
 
             if canonical_anim == "glitch_rgb_split" or style["rgb_split"]:

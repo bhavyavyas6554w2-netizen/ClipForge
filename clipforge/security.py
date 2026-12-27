@@ -310,37 +310,11 @@ def build_sanitized_subprocess_env(
     return sanitized
 
 
-_TITLE_PROFANITY_RE = re.compile(
-    r"\b(?:"
-    r"motherfuck(?:er|ers|ing|in)?|"
-    r"fuck(?:ing|ed|er|ers|s|wit|tard|boy|toy)?|"
-    r"bullshit|horseshit|shitt(?:y|ing|ed)|shit+(?:s)?|"
-    r"bitch(?:es|ing|y|ed|s)?|"
-    r"asshole(?:s)?|"
-    r"bastard(?:s)?|"
-    r"cunt(?:s)?|"
-    r"cocksucker(?:s)?|"
-    r"dickhead(?:s)?|"
-    r"whore(?:s)?|"
-    r"slut(?:s|ty)?|"
-    r"pussy|"
-    r"nigg(?:er|ers|a|as)|"
-    r"fagg?(?:ot|ots)|"
-    r"retard(?:ed|s)?"
-    r")\b",
-    re.IGNORECASE,
-)
-
-
 def sanitize_title_profanity(text: str | None) -> str:
     """Mask raw profanity in generated Short/Reel titles so platforms do not flag them 18+.
 
-    Replaces matched whole-word profanity stems case-insensitively while preserving the
-    leading character (e.g. ``fuck`` -> ``f***``, ``shit`` -> ``s***``, ``bitch`` -> ``b***``)
-    and leaves normal words untouched.
+    Delegates cleanly to ``clipforge.utils.profanity.sanitize_text`` (single source of truth).
     """
-    raw = str(text or "")
-    if not raw.strip():
-        return ""
-    cleaned = _TITLE_PROFANITY_RE.sub(lambda m: f"{m.group(0)[0]}***", raw)
-    return " ".join(cleaned.split()).strip()
+    from clipforge.utils.profanity import sanitize_text
+
+    return sanitize_text(text, enabled=True, mode="mask")

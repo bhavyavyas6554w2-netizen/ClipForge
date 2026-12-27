@@ -16,10 +16,10 @@ from clipforge.security import (
     ensure_within_dir,
     redact_secrets,
     sanitize_filename_component,
-    sanitize_title_profanity,
 )
 from clipforge.uploader.dispatcher import normalize_platforms, upload_to_platforms
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
+from clipforge.utils.profanity import sanitize_hashtags, sanitize_text
 
 if TYPE_CHECKING:
     from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
@@ -220,7 +220,9 @@ def _enhance_metadata_with_ai(
     client = UniversalLLMClient(cfg.ai, freellm_cfg=cfg.freellm)
     system_prompt = (
         "You write concise, high-converting short-form video titles, captions, and hashtags "
-        "for YouTube Shorts, Instagram Reels, and Facebook Reels. Return ONLY JSON with keys: "
+        "for YouTube Shorts, Instagram Reels, and Facebook Reels. "
+        "Write 100% brand-safe, advertiser-friendly titles and captions with zero profanity, "
+        "swear words, or adult/NSFW phrasing. Return ONLY JSON with keys: "
         '"title" (string, max 90 chars), "description" (string, 1-2 short sentences), '
         '"hashtags" (array of 3-5 hashtag strings starting with #).'
     )
@@ -236,13 +238,39 @@ def _enhance_metadata_with_ai(
         required_keys=("title",),
     )
     payload = resp.parsed_json or {}
-    ai_title = sanitize_title_profanity(str(payload.get("title") or "").strip()) or sanitize_title_profanity(title)
-    ai_desc = str(payload.get("description") if payload.get("description") is not None else description).strip()
+    sub_cfg = cfg.editor.subtitles if cfg.editor is not None else None
+    prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
+    prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
+    custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
+    ai_title = sanitize_text(
+        str(payload.get("title") or "").strip(),
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+    ) or sanitize_text(
+        title,
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+    )
+    ai_desc = sanitize_text(
+        str(payload.get("description") if payload.get("description") is not None else description).strip(),
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+        preserve_newlines=True,
+    )
     raw_ai_tags = payload.get("hashtags")
     if isinstance(raw_ai_tags, list) and raw_ai_tags:
         merged_tags, _ = _normalize_tags([*raw_ai_tags, *hashtags])
     else:
         merged_tags = list(hashtags)
+    merged_tags = sanitize_hashtags(
+        merged_tags,
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+    )
     return ai_title[:95], ai_desc, merged_tags
 
 
@@ -293,6 +321,11 @@ def resolve_direct_upload_metadata(
     raw_tag_inputs.extend(effective_du.default_hashtags)
     hashtags, clean_tags = _normalize_tags(raw_tag_inputs)
 
+    sub_cfg = cfg.editor.subtitles if cfg.editor is not None else None
+    prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
+    prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
+    custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
+
     if effective_du.use_ai_metadata:
         try:
             title, desc_body, hashtags = _enhance_metadata_with_ai(
@@ -310,6 +343,21 @@ def resolve_direct_upload_metadata(
                 redact_secrets(str(exc)),
             )
 
+    hashtags = sanitize_hashtags(
+        hashtags,
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+    )
+    clean_tags = [h.lstrip("#") for h in hashtags]
+    desc_body = sanitize_text(
+        desc_body,
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+        preserve_newlines=True,
+    )
+
     hashtag_line = " ".join(hashtags[:12]).strip()
     if desc_body and hashtag_line:
         existing_lower = desc_body.lower()
@@ -318,9 +366,12 @@ def resolve_direct_upload_metadata(
     else:
         full_description = desc_body or hashtag_line
 
-    if len(title) > 100:
-        title = title[:97].rstrip() + "..."
-    title = sanitize_title_profanity(title) or human_name
+    title = sanitize_text(
+        title,
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+    ) or human_name
     if len(title) > 100:
         title = title[:97].rstrip() + "..."
 
@@ -559,6 +610,10 @@ def run_direct_upload(
                 else:
                     client.download_file(vf.id, local_video)
 
+                sub_cfg = cfg.editor.subtitles if cfg.editor is not None else None
+                prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
+                prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
+                custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
                 for plat in remaining_platforms:
                     res_list = upload_to_platforms(
                         video_path=local_video,
@@ -569,6 +624,9 @@ def run_direct_upload(
                         youtube_service=youtube_service,
                         http_session=http_session,
                         custom_platforms=cfg.custom_platforms,
+                        profanity_enabled=prof_enabled,
+                        profanity_mode=prof_mode,
+                        custom_blocked_words=custom_words,
                     )
                     res = res_list[0]
                     platform_results.append(res)

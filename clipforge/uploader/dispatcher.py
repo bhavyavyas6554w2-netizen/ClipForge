@@ -51,10 +51,14 @@ def upload_to_platforms(
     http_session: Any | None = None,
     allow_interactive_oauth: bool = False,
     custom_platforms: Sequence[CustomPlatformConfig] | None = None,
+    profanity_enabled: bool = True,
+    profanity_mode: str = "mask",
+    custom_blocked_words: Sequence[str] = (),
 ) -> list[PlatformUploadResult]:
     """Upload one edited clip sequentially to built-in and enabled custom platforms."""
     custom_by_id = {cp.id.lower(): cp for cp in (custom_platforms or ())}
     targets = normalize_platforms(platforms, custom_platforms=custom_platforms)
+    custom_tuple = tuple(str(w) for w in custom_blocked_words if str(w).strip())
     results: list[PlatformUploadResult] = []
 
     for platform in targets:
@@ -67,6 +71,9 @@ def upload_to_platforms(
                     service=youtube_service,
                     dry_run=dry_run,
                     allow_interactive_oauth=allow_interactive_oauth,
+                    profanity_enabled=profanity_enabled,
+                    profanity_mode=profanity_mode,
+                    custom_blocked_words=custom_tuple,
                 )
             except (FileNotFoundError, RuntimeError, ValueError) as exc:
                 res = PlatformUploadResult(
@@ -84,6 +91,9 @@ def upload_to_platforms(
                 uploader_cfg=uploader_cfg,
                 session=http_session,
                 dry_run=dry_run,
+                profanity_enabled=profanity_enabled,
+                profanity_mode=profanity_mode,
+                custom_blocked_words=custom_tuple,
             )
         elif platform == "facebook":
             res = upload_to_facebook_reels(
@@ -92,6 +102,9 @@ def upload_to_platforms(
                 uploader_cfg=uploader_cfg,
                 session=http_session,
                 dry_run=dry_run,
+                profanity_enabled=profanity_enabled,
+                profanity_mode=profanity_mode,
+                custom_blocked_words=custom_tuple,
             )
         else:
             res = upload_to_custom_platform(

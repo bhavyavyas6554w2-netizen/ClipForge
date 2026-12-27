@@ -11,6 +11,7 @@ import requests
 from clipforge.config import UploaderConfig
 from clipforge.security import redact_secrets, validate_http_url
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
+from clipforge.utils.profanity import sanitize_text
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,9 @@ def upload_to_facebook_reels(
     uploader_cfg: UploaderConfig,
     session: Any | None = None,
     dry_run: bool = False,
+    profanity_enabled: bool = True,
+    profanity_mode: str = "mask",
+    custom_blocked_words: tuple[str, ...] = (),
 ) -> PlatformUploadResult:
     """Upload a local 9:16 MP4 clip to Facebook Page Reels (start -> binary upload -> finish)."""
     video_path = Path(video_path)
@@ -39,6 +43,13 @@ def upload_to_facebook_reels(
     size_bytes = video_path.stat().st_size
     api_ver = uploader_cfg.facebook_graph_api_version
     page_id = uploader_cfg.facebook_page_id or "<PAGE_ID>"
+    safe_description = sanitize_text(
+        metadata.description,
+        enabled=profanity_enabled,
+        mode=profanity_mode,
+        custom_blocked_words=custom_blocked_words,
+        preserve_newlines=True,
+    )
 
     if dry_run:
         logger.info("[DRY-RUN] Facebook Reels upload prepared for %s (%s)", metadata.clip_id, video_path.name)
@@ -52,7 +63,7 @@ def upload_to_facebook_reels(
             details={
                 "endpoint": f"{GRAPH_BASE_URL}/{api_ver}/{page_id}/video_reels",
                 "file_size": size_bytes,
-                "description": metadata.description,
+                "description": safe_description,
             },
         )
 
@@ -115,7 +126,7 @@ def upload_to_facebook_reels(
                 "upload_phase": "finish",
                 "video_id": video_id,
                 "video_state": "PUBLISHED",
-                "description": metadata.description,
+                "description": safe_description,
             },
             timeout=timeout,
         )

@@ -16,6 +16,7 @@ import {
 } from '../../data/presets';
 import type {
   ClipForgeConfig,
+  ProfanityFilterMode,
   SubtitlePosition,
   SubtitleWeight,
 } from '../../types/config';
@@ -607,6 +608,59 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
                 <option value="medium">medium</option>
                 <option value="large-v3">large-v3</option>
               </select>
+            </div>
+          </div>
+        </StudioCard>
+
+        {/* Card 6: Brand-Safe Profanity & Adult Filter */}
+        <StudioCard
+          title="Brand-Safe Profanity & Adult Filter"
+          description="Masks or strips swears and adult/NSFW terms across burned-in captions, titles, descriptions, and hashtags (keeps karaoke timing synced)."
+          rightSlot={
+            <ToggleSwitch
+              checked={Boolean(subtitles.profanity_filter_enabled ?? true)}
+              onChange={(checked) => updateSubtitles({ profanity_filter_enabled: checked })}
+              label="Filter Enabled"
+            />
+          }
+        >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <FieldLabel hint="Mask keeps word timestamps 100% intact">Filter Mode</FieldLabel>
+              <SegmentedControl<ProfanityFilterMode>
+                aria-label="Profanity filter mode"
+                size="sm"
+                value={(subtitles.profanity_filter_mode ?? 'mask') as ProfanityFilterMode}
+                onChange={(mode) => updateSubtitles({ profanity_filter_mode: mode })}
+                options={[
+                  { value: 'mask', label: 'Mask with ***' },
+                  { value: 'remove', label: 'Remove' },
+                  { value: 'off', label: 'Off' },
+                ]}
+              />
+            </div>
+            <div>
+              <FieldLabel
+                htmlFor="subtitles-custom-blocked-words"
+                hint="Comma-separated campaign or sponsor terms"
+              >
+                Custom Blocked Words
+              </FieldLabel>
+              <input
+                id="subtitles-custom-blocked-words"
+                type="text"
+                placeholder="e.g. gamble, sponsor, leaked"
+                value={(subtitles.custom_blocked_words ?? []).join(', ')}
+                onChange={(e) =>
+                  updateSubtitles({
+                    custom_blocked_words: e.target.value
+                      .split(',')
+                      .map((w) => w.trim())
+                      .filter(Boolean),
+                  })
+                }
+                className="w-full rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+              />
             </div>
           </div>
         </StudioCard>

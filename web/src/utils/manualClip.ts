@@ -277,6 +277,11 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
       max_words_per_line: Math.max(1, Math.round(subtitles.max_words_per_line)),
       primary_color: normalizeHexColor(subtitles.primary_color, '#FFFFFF'),
       highlight_color: normalizeHexColor(subtitles.highlight_color, '#FFE600'),
+      profanity_filter_enabled: Boolean(subtitles.profanity_filter_enabled ?? true),
+      profanity_filter_mode: subtitles.profanity_filter_mode ?? 'mask',
+      custom_blocked_words: Array.isArray(subtitles.custom_blocked_words)
+        ? subtitles.custom_blocked_words.map((w) => w.trim()).filter(Boolean)
+        : [],
     },
     branding: {
       enabled: Boolean(branding.enabled),
