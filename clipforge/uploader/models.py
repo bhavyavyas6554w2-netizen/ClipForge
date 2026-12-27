@@ -7,6 +7,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from clipforge.security import sanitize_title_profanity
+
 if TYPE_CHECKING:
     from clipforge.campaigns.models import CampaignBrief
 
@@ -75,13 +77,13 @@ def build_upload_metadata(
 
     clip_id = str(loaded.get("clip_id") or video_path.stem)
     channel_name = clean_creator_name(loaded.get("channel_name")) or resolve_creator_name(loaded)
-    hook_title = str(loaded.get("hook_title") or loaded.get("video_title") or clip_id).strip()
+    hook_title = sanitize_title_profanity(str(loaded.get("hook_title") or loaded.get("video_title") or clip_id).strip()) or clip_id
 
     if "#shorts" not in hook_title.lower():
         raw_title = f"{hook_title} #Shorts"
     else:
         raw_title = hook_title
-    title = _truncate_title(raw_title, max_len=100)
+    title = _truncate_title(sanitize_title_profanity(raw_title), max_len=100)
 
     raw_tags = loaded.get("tags")
     tags_list: list[str] = []

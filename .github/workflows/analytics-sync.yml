@@ -19,7 +19,7 @@ on:
           - since_published
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: clipforge-analytics-sync
@@ -103,3 +103,29 @@ jobs:
           path: temp/analytics_snapshot.json
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Publish analytics snapshot to orphan analytics-data branch
+        if: github.event.repository.private == true && hashFiles('temp/analytics_snapshot.json') != ''
+        run: |
+          set -euo pipefail
+          SNAP_TMP="$(mktemp -d)"
+          cp temp/analytics_snapshot.json "$SNAP_TMP/analytics_snapshot.json"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin analytics-data >/dev/null 2>&1; then
+            git fetch origin analytics-data --depth=1
+            git checkout -B analytics-data FETCH_HEAD
+          else
+            git checkout --orphan analytics-data
+            git rm -rf --ignore-unmatch . >/dev/null 2>&1 || true
+          fi
+          find . -maxdepth 1 ! -name '.' ! -name '..' ! -name '.git' -exec rm -rf {} +
+          cp "$SNAP_TMP/analytics_snapshot.json" analytics_snapshot.json
+          rm -rf "$SNAP_TMP"
+          git add analytics_snapshot.json
+          if git diff --cached --quiet; then
+            echo "No analytics snapshot changes to publish."
+            exit 0
+          fi
+          git commit -m "chore(analytics): update live analytics snapshot"
+          git push origin HEAD:refs/heads/analytics-data

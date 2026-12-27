@@ -12,7 +12,12 @@ from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from clipforge.ai import UniversalLLMClient
 from clipforge.config import AppConfig, DirectUploadConfig
-from clipforge.security import ensure_within_dir, redact_secrets, sanitize_filename_component
+from clipforge.security import (
+    ensure_within_dir,
+    redact_secrets,
+    sanitize_filename_component,
+    sanitize_title_profanity,
+)
 from clipforge.uploader.dispatcher import normalize_platforms, upload_to_platforms
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
@@ -231,7 +236,7 @@ def _enhance_metadata_with_ai(
         required_keys=("title",),
     )
     payload = resp.parsed_json or {}
-    ai_title = " ".join(str(payload.get("title") or "").split()).strip() or title
+    ai_title = sanitize_title_profanity(str(payload.get("title") or "").strip()) or sanitize_title_profanity(title)
     ai_desc = str(payload.get("description") if payload.get("description") is not None else description).strip()
     raw_ai_tags = payload.get("hashtags")
     if isinstance(raw_ai_tags, list) and raw_ai_tags:
@@ -313,6 +318,9 @@ def resolve_direct_upload_metadata(
     else:
         full_description = desc_body or hashtag_line
 
+    if len(title) > 100:
+        title = title[:97].rstrip() + "..."
+    title = sanitize_title_profanity(title) or human_name
     if len(title) > 100:
         title = title[:97].rstrip() + "..."
 

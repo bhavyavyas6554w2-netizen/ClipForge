@@ -33,6 +33,7 @@ from clipforge.campaigns.models import CampaignBrief
 from clipforge.campaigns.policy_judge import extract_brief_keywords, find_banned_keyword_matches
 from clipforge.config import FreeLLMConfig, MomentsConfig
 from clipforge.scanner.chunker import get_video_duration
+from clipforge.security import sanitize_title_profanity
 from clipforge.security import redact_secrets
 from clipforge.scanner.dedup import (
     ClipHistoryEntry,
@@ -1235,7 +1236,8 @@ def _heuristic_score_candidate(
         tags = ["audio_peak"] if cand.peak_time is not None else ["speech_highlight"]
 
     snippet = cand.transcript[:60].strip()
-    hook_title = snippet if snippet else f"High-energy moment ({cand.start_seconds:.0f}s)"
+    raw_hook = snippet if snippet else f"High-energy moment ({cand.start_seconds:.0f}s)"
+    hook_title = sanitize_title_profanity(raw_hook) or f"High-energy moment ({cand.start_seconds:.0f}s)"
     return ScoredMoment(
         candidate=cand,
         llm_score=None,
@@ -1406,7 +1408,9 @@ def score_candidates_with_freellm(
             raw_score = raw_score / 10.0
         llm_score = round(float(max(0.0, min(1.0, raw_score))), 4)
         composite = round(0.35 * cand.audio_score + 0.15 * cand.speech_score + 0.50 * llm_score, 4)
-        hook_title = str(item.get("hook_title") or cand.transcript[:60] or cand.candidate_id).strip()
+        hook_title = sanitize_title_profanity(
+            str(item.get("hook_title") or cand.transcript[:60] or cand.candidate_id).strip()
+        ) or cand.candidate_id
         reason = str(item.get("reason") or f"Scored by {llm_provider_label}").strip()
         tags = [str(t) for t in (item.get("tags") or [])][:5]
         # Guard against LLM picking a banned keyword in hook_title or transcript

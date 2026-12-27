@@ -17,7 +17,9 @@ import {
 } from 'lucide-react';
 import { FacebookBrandIcon, InstagramBrandIcon, YouTubeBrandIcon } from './PlatformIcons';
 import {
+  CLOUD_SNAPSHOT_MISSING_MESSAGE,
   DATE_RANGE_OPTIONS,
+  GitHubSnapshotMissingError,
   createEmptyAnalyticsSnapshot,
   dispatchAnalyticsSyncWorkflow,
   fetchGitHubAnalyticsSnapshot,
@@ -71,6 +73,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
   const [apiUrl, setApiUrl] = useState('http://127.0.0.1:8765');
   const [syncing, setSyncing] = useState(false);
   const [dispatchingCloud, setDispatchingCloud] = useState(false);
+  const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [showCliHelp, setShowCliHelp] = useState(false);
   const [selectedClip, setSelectedClip] = useState<CrossPlatformClipMetric | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -138,6 +141,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
 
   const handleLiveSync = async () => {
     setSyncing(true);
+    setCloudNotice(null);
     try {
       const cleanBase = apiUrl.trim().replace(/\/+$/, '');
       let parsedUrl: URL;
@@ -153,8 +157,26 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         throw new Error('Bridge URL must not include embedded credentials.');
       }
 
-      let bridgeError: string | null = null;
-      try {
+      const isHttpsOrigin =
+        typeof window !== 'undefined' && window.location.protocol === 'https:';
+      const isLocalLoopback =
+        parsedUrl.protocol === 'http:' &&
+        (parsedUrl.hostname === '127.0.0.1' ||
+          parsedUrl.hostname === 'localhost' ||
+          parsedUrl.hostname === '[::1]');
+
+      const syncFromGitHub = async () => {
+        const ghSnapshot = await fetchGitHubAnalyticsSnapshot(ghConn);
+        setImportedSnapshot(ghSnapshot);
+        setDateRange(ghSnapshot.date_range || dateRange);
+        setCloudNotice(null);
+        onNotify?.(
+          'success',
+          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${ghConn.repo}).`,
+        );
+      };
+
+      const syncFromBridge = async () => {
         const resp = await fetch(
           `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}/api/analytics?range=${encodeURIComponent(dateRange)}`,
           { cache: 'no-store' },
@@ -165,6 +187,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         const data: unknown = await resp.json();
         const parsed = validateAndParseAnalyticsSnapshot(data);
         setImportedSnapshot(parsed);
+        setCloudNotice(null);
         const modeLabel = formatSyncModeLabel(parsed.data_mode);
         if (parsed.data_mode === 'not_connected') {
           onNotify?.(
@@ -179,20 +202,32 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
             )} views).`,
           );
         }
+      };
+
+      // On HTTPS deployments (e.g. Cloudflare Pages/Workers), avoid mixed-content fetch to http://127.0.0.1
+      // when a private GitHub repo is already connected — query CORS-enabled GitHub Contents API first.
+      if (isHttpsOrigin && isLocalLoopback && isGitHubConnected) {
+        await syncFromGitHub();
+        return;
+      }
+
+      if (isHttpsOrigin && isLocalLoopback && !isGitHubConnected) {
+        setShowCliHelp(true);
+        throw new Error(
+          'Browser blocks http://127.0.0.1 requests from HTTPS origins. Connect your private GitHub repo in the Manual tab, set an HTTPS Worker/Tunnel Bridge URL, or import analytics_snapshot.json.',
+        );
+      }
+
+      let bridgeError: string | null = null;
+      try {
+        await syncFromBridge();
         return;
       } catch (err) {
         bridgeError = err instanceof Error ? err.message : 'Connection refused';
       }
 
-      // Secondary real source: user's connected private GitHub repository snapshot / artifact
       if (isGitHubConnected) {
-        const ghSnapshot = await fetchGitHubAnalyticsSnapshot(ghConn);
-        setImportedSnapshot(ghSnapshot);
-        setDateRange(ghSnapshot.date_range || dateRange);
-        onNotify?.(
-          'success',
-          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${ghConn.repo}).`,
-        );
+        await syncFromGitHub();
         return;
       }
 
@@ -201,10 +236,16 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       );
     } catch (err) {
       setShowCliHelp(true);
+      if (err instanceof GitHubSnapshotMissingError) {
+        setCloudNotice(err.message);
+        onNotify?.('warning', err.message);
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Sync failed';
+      setCloudNotice(msg);
       onNotify?.(
         'warning',
-        `${msg} Start "python -m clipforge.cli analytics-serve", connect your private GitHub repo in the Manual tab, or import analytics_snapshot.json.`,
+        `${msg} Run "Trigger Cloud Sync (GitHub Actions)", start "python -m clipforge.cli analytics-serve", or import analytics_snapshot.json.`,
       );
     } finally {
       setSyncing(false);
@@ -219,9 +260,10 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     setDispatchingCloud(true);
     try {
       await dispatchAnalyticsSyncWorkflow(ghConn, dateRange);
+      setCloudNotice(CLOUD_SNAPSHOT_MISSING_MESSAGE);
       onNotify?.(
         'success',
-        `Dispatched analytics-sync.yml on ${ghConn.repo} (${dateRange}). Click Sync Live API in ~60s to load the snapshot.`,
+        `Dispatched analytics-sync.yml on ${ghConn.repo} (${dateRange}). Wait ~60s for the analytics-data branch update, then click Sync Live API.`,
       );
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Dispatch failed';
@@ -471,6 +513,30 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               : ' • Not synced yet'}
           </span>
         </div>
+
+        {/* Actionable Cloud Sync Notice / Missing Snapshot Banner */}
+        {cloudNotice && (
+          <div
+            data-testid="analytics-cloud-sync-notice"
+            className="cf-recessed-surface flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--cf-outline-strong)] px-3.5 py-2.5 text-xs text-foreground"
+          >
+            <span className="inline-flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-foreground" />
+              <span>{cloudNotice}</span>
+            </span>
+            {isGitHubConnected && (
+              <button
+                type="button"
+                onClick={() => void handleDispatchCloudSync()}
+                disabled={dispatchingCloud}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                {dispatchingCloud ? 'Triggering...' : 'Trigger Cloud Sync (GitHub Actions)'}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Honest Empty / Setup Notice */}
         {!hasLiveData && (

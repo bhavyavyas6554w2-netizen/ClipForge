@@ -361,3 +361,57 @@ def test_zero_fake_demo_metrics_in_web_and_landing() -> None:
             for pat in banned_patterns:
                 assert not pat.search(text), f"Banned mock/demo pattern {pat.pattern!r} found in {path}"
 
+
+def test_title_profanity_sanitizer_and_upload_metadata_masks_raw_profanity(tmp_path: Path) -> None:
+    """Profanity in generated/fallback clip titles is censored cleanly without mutating normal titles."""
+    from clipforge.config import UploaderConfig
+    from clipforge.security import sanitize_title_profanity
+    from clipforge.uploader.models import build_upload_metadata
+    from clipforge.uploader.youtube import upload_to_youtube_shorts
+
+    assert sanitize_title_profanity("What the fuck just happened") == "What the f*** just happened"
+    assert sanitize_title_profanity("SHIT happens Bitch!") == "S*** happens B***!"
+    assert sanitize_title_profanity("Classic clutch assessment & documentary") == "Classic clutch assessment & documentary"
+    assert sanitize_title_profanity("High-energy moment (42s)") == "High-energy moment (42s)"
+
+    dummy_mp4 = tmp_path / "clip_001.mp4"
+    dummy_mp4.write_bytes(b"mp4-bytes")
+    meta = build_upload_metadata(
+        dummy_mp4,
+        sidecar={"clip_id": "clip_001", "hook_title": "What the fuck was that shot", "channel_name": "Creator"},
+    )
+    assert meta.title == "What the f*** was that shot #Shorts"
+    assert "fuck" not in meta.title.lower()
+    assert "fuck" not in meta.description.lower()
+
+    res = upload_to_youtube_shorts(
+        video_path=dummy_mp4,
+        metadata=meta,
+        uploader_cfg=UploaderConfig(),
+        dry_run=True,
+    )
+    assert res.success is True
+    assert res.details["body"]["snippet"]["title"] == "What the f*** was that shot #Shorts"
+
+
+def test_analytics_sync_workflow_analytics_data_branch_strictly_private_only() -> None:
+    """analytics-sync.yml pushes orphan analytics-data branch ONLY on private repos without touching main."""
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+    wf_path = root / ".github" / "workflows" / "analytics-sync.yml"
+    raw = wf_path.read_text(encoding="utf-8")
+    doc = yaml.safe_load(raw)
+
+    assert doc["permissions"]["contents"] == "write"
+    steps = doc["jobs"]["analytics-sync"]["steps"]
+    pub_steps = [s for s in steps if "analytics-data" in (s.get("run") or "")]
+    assert len(pub_steps) == 1
+    pub_step = pub_steps[0]
+    assert "github.event.repository.private == true" in str(pub_step.get("if") or "")
+    assert "refs/heads/analytics-data" in (pub_step.get("run") or "")
+    assert "refs/heads/main" not in (pub_step.get("run") or "")
+    assert "${{" not in (pub_step.get("run") or "")
+    assert any("actions/upload-artifact" in str(s.get("uses") or "") for s in steps)
+    assert "--save-drive" in raw
+

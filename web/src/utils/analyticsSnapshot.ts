@@ -511,44 +511,23 @@ export function validateAndParseAnalyticsSnapshot(raw: unknown): AnalyticsSnapsh
   };
 }
 
-async function extractFirstJsonFromZip(buf: ArrayBuffer): Promise<unknown> {
-  const bytes = new Uint8Array(buf);
-  const view = new DataView(buf);
-  let offset = 0;
+export const CLOUD_SNAPSHOT_MISSING_MESSAGE =
+  "No cloud snapshot yet — click 'Trigger Cloud Sync (GitHub Actions)' once, wait ~1 min, then click Sync Live API.";
 
-  while (offset + 30 <= bytes.length) {
-    const sig = view.getUint32(offset, true);
-    if (sig !== 0x04034b50) break;
-    const compression = view.getUint16(offset + 8, true);
-    const compSize = view.getUint32(offset + 18, true);
-    const nameLen = view.getUint16(offset + 26, true);
-    const extraLen = view.getUint16(offset + 28, true);
-    const nameBytes = bytes.slice(offset + 30, offset + 30 + nameLen);
-    const fileName = new TextDecoder().decode(nameBytes);
-    const dataStart = offset + 30 + nameLen + extraLen;
-    const dataEnd = dataStart + compSize;
-    if (dataEnd > bytes.length) break;
-
-    if (fileName.endsWith('.json')) {
-      const compBytes = bytes.slice(dataStart, dataEnd);
-      let text = '';
-      if (compression === 0) {
-        text = new TextDecoder().decode(compBytes);
-      } else if (compression === 8 && typeof DecompressionStream !== 'undefined') {
-        const ds = new DecompressionStream('deflate-raw');
-        const writer = ds.writable.getWriter();
-        await writer.write(compBytes);
-        await writer.close();
-        const outBuf = await new Response(ds.readable).arrayBuffer();
-        text = new TextDecoder().decode(outBuf);
-      } else {
-        throw new Error('Browser cannot decompress workflow artifact zip.');
-      }
-      return JSON.parse(text);
-    }
-    offset = dataEnd;
+export class GitHubSnapshotMissingError extends Error {
+  constructor(message = CLOUD_SNAPSHOT_MISSING_MESSAGE) {
+    super(message);
+    this.name = 'GitHubSnapshotMissingError';
   }
-  throw new Error('No analytics JSON file found inside GitHub artifact archive.');
+}
+
+function decodeBase64Utf8(b64: string): string {
+  const binary = atob(b64.replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return new TextDecoder('utf-8').decode(bytes);
 }
 
 export async function fetchGitHubAnalyticsSnapshot(
@@ -566,64 +545,49 @@ export async function fetchGitHubAnalyticsSnapshot(
     'X-GitHub-Api-Version': '2022-11-28',
   };
 
-  // 1. Check for a snapshot file inside the private repository if present
-  for (const path of ['analytics_snapshot.json', 'temp/analytics_snapshot.json']) {
-    const contentResp = await fetch(
-      `https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`,
+  // Fetch directly via CORS-enabled GitHub Contents API (never Azure Blob artifact redirects):
+  // 1) dedicated orphan `analytics-data` branch (zero `main` CI noise)
+  // 2) fallback to default branch snapshot paths if present
+  const candidates: Array<{ ref: string; path: string }> = [
+    { ref: 'analytics-data', path: 'analytics_snapshot.json' },
+    { ref: branch, path: 'analytics_snapshot.json' },
+    { ref: branch, path: 'temp/analytics_snapshot.json' },
+  ];
+
+  let lastAuthOrServerError: string | null = null;
+  for (const candidate of candidates) {
+    const resp = await fetch(
+      `https://api.github.com/repos/${repo}/contents/${candidate.path}?ref=${encodeURIComponent(candidate.ref)}`,
       { headers, cache: 'no-store' },
     );
-    if (contentResp.ok) {
-      const meta = (await contentResp.json()) as { content?: string; encoding?: string };
+    if (resp.ok) {
+      const meta = (await resp.json()) as {
+        content?: string;
+        encoding?: string;
+        download_url?: string;
+      };
       if (meta.content && meta.encoding === 'base64') {
-        const decoded = atob(meta.content.replace(/\n/g, ''));
+        const decoded = decodeBase64Utf8(meta.content);
         return validateAndParseAnalyticsSnapshot(JSON.parse(decoded));
       }
+      if (meta.download_url) {
+        const rawResp = await fetch(meta.download_url, { cache: 'no-store' });
+        if (rawResp.ok) {
+          return validateAndParseAnalyticsSnapshot(await rawResp.json());
+        }
+      }
+    } else if (resp.status === 401 || resp.status === 403) {
+      lastAuthOrServerError = `GitHub access denied (HTTP ${resp.status}) while reading ${repo}. Verify your PAT has repo contents read permission.`;
+      break;
+    } else if (resp.status !== 404) {
+      lastAuthOrServerError = `GitHub Contents API returned HTTP ${resp.status} for ${repo}.`;
     }
   }
 
-  // 2. Fallback to the latest completed analytics-sync.yml Actions artifact
-  const runsResp = await fetch(
-    `https://api.github.com/repos/${repo}/actions/workflows/analytics-sync.yml/runs?status=completed&per_page=1`,
-    { headers, cache: 'no-store' },
-  );
-  if (!runsResp.ok) {
-    throw new Error(
-      `No analytics_snapshot.json found in ${repo} and analytics-sync.yml runs unavailable (HTTP ${runsResp.status}).`,
-    );
+  if (lastAuthOrServerError) {
+    throw new Error(lastAuthOrServerError);
   }
-  const runsData = (await runsResp.json()) as {
-    workflow_runs?: Array<{ id?: number; conclusion?: string }>;
-  };
-  const latestRun = (runsData.workflow_runs ?? [])[0];
-  if (!latestRun?.id) {
-    throw new Error(
-      `No completed analytics-sync.yml runs found for ${repo}. Run "Trigger Cloud Sync" or use local analytics-serve.`,
-    );
-  }
-
-  const artResp = await fetch(
-    `https://api.github.com/repos/${repo}/actions/runs/${latestRun.id}/artifacts`,
-    { headers, cache: 'no-store' },
-  );
-  if (!artResp.ok) {
-    throw new Error(`Could not list artifacts for run #${latestRun.id} (HTTP ${artResp.status}).`);
-  }
-  const artData = (await artResp.json()) as {
-    artifacts?: Array<{ id?: number; name?: string; archive_download_url?: string }>;
-  };
-  const artifact = (artData.artifacts ?? []).find((a) =>
-    (a.name ?? '').includes('analytics-snapshot'),
-  );
-  if (!artifact?.archive_download_url) {
-    throw new Error(`Run #${latestRun.id} did not contain an analytics-snapshot artifact.`);
-  }
-
-  const zipResp = await fetch(artifact.archive_download_url, { headers, cache: 'no-store' });
-  if (!zipResp.ok) {
-    throw new Error(`Failed to download analytics artifact (HTTP ${zipResp.status}).`);
-  }
-  const parsed = await extractFirstJsonFromZip(await zipResp.arrayBuffer());
-  return validateAndParseAnalyticsSnapshot(parsed);
+  throw new GitHubSnapshotMissingError(CLOUD_SNAPSHOT_MISSING_MESSAGE);
 }
 
 export async function dispatchAnalyticsSyncWorkflow(

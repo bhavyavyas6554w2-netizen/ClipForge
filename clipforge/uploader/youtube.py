@@ -14,7 +14,7 @@ from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 
 from clipforge.config import UploaderConfig
-from clipforge.security import redact_secrets, write_private_text
+from clipforge.security import redact_secrets, sanitize_title_profanity, write_private_text
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -101,9 +101,13 @@ def upload_to_youtube_shorts(
             error=f"Video file not found: {video_path}",
         )
 
+    clean_title = sanitize_title_profanity(metadata.title) or metadata.clip_id
+    if len(clean_title) > 100:
+        clean_title = clean_title[:97].rstrip() + "..."
+
     body = {
         "snippet": {
-            "title": metadata.title,
+            "title": clean_title,
             "description": metadata.description,
             "tags": list(metadata.tags),
             "categoryId": uploader_cfg.youtube_category_id,
