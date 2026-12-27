@@ -31,6 +31,14 @@ from clipforge.healer.log_parser import (
     scrub_log_text,
     validate_repo_slug,
 )
+from clipforge.healer.memory import (
+    DEFAULT_PROMPT_ACTIVITY_LIMIT,
+    HealerMemoryStore,
+    build_healer_memory_store,
+    build_unified_diff_from_backups,
+    extract_search_replace_edits_from_playbook,
+    format_activity_timeline_for_prompt,
+)
 from clipforge.healer.patcher import (
     PatchResult,
     PatchValidationError,
@@ -97,6 +105,7 @@ class HealerReport:
     gmail_alert_status: str = "not_sent"
     verification: dict[str, Any] | None = None
     remediation_steps: list[str] = field(default_factory=list)
+    playbook_reused: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -474,6 +483,9 @@ def _request_patch_from_llm(
     classification: FailureClassification,
     file_context: str,
     retry_feedback: str | None = None,
+    activity_entries: Sequence[Mapping[str, Any]] = (),
+    incident_history: Sequence[Mapping[str, Any]] = (),
+    playbook_hint: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     system_prompt = (
         "You are ClipForge Fix, a surgical DevOps & Python bug-fixing AI. "
@@ -496,6 +508,34 @@ def _request_patch_from_llm(
         f"Exception: {parsed_log.exception_type}: {parsed_log.exception_message}".strip(": "),
         f"\n=== Sanitized Error Tail ===\n{parsed_log.error_tail}",
     ]
+    if activity_entries:
+        parts.append(
+            "\n=== Recent Repository Activity Timeline ===\n"
+            f"{format_activity_timeline_for_prompt(activity_entries, max_entries=DEFAULT_PROMPT_ACTIVITY_LIMIT)}"
+        )
+    if incident_history:
+        history_lines: list[str] = []
+        for item in list(incident_history)[-5:]:
+            history_lines.append(
+                f"- {str(item.get('timestamp') or '?')[:19]} | run={item.get('run_id') or '?'} | "
+                f"outcome={item.get('outcome') or 'unknown'} | diag={str(item.get('diagnosis') or '')[:140]}"
+                + (
+                    f" | reason={str(item.get('failure_reason') or '')[:140]}"
+                    if item.get("failure_reason")
+                    else ""
+                )
+            )
+        parts.append(
+            f"\n=== Past Incident History for Signature ===\n" + "\n".join(history_lines)
+        )
+    if playbook_hint:
+        parts.append(
+            "\n=== Previously Verified Playbook (Line Offsets Shifted — Adapt Cleanly) ===\n"
+            f"Title: {playbook_hint.get('title') or ''}\n"
+            f"Root Cause: {playbook_hint.get('root_cause') or ''}\n"
+            f"Instructions: {playbook_hint.get('fix_instructions') or ''}\n"
+            f"Reference Diff:\n{str(playbook_hint.get('patch_diff') or '')[:2500]}"
+        )
     if file_context:
         parts.append(f"\n=== Referenced Repo Files ===\n{file_context}")
     if retry_feedback:
@@ -746,6 +786,55 @@ def _push_and_maybe_pr(
     return "pr_opened", sha, pr_html or None, False
 
 
+def _record_healer_memory_outcome(
+    mem_store: HealerMemoryStore,
+    *,
+    signature: str,
+    run_id: int,
+    workflow_name: str,
+    commit_sha: str,
+    diagnosis: str,
+    attempted_fix_summary: str,
+    modified_files: Sequence[str],
+    incident_outcome: str,
+    activity_status: str,
+    activity_summary: str,
+    failure_reason: str = "",
+    details: Mapping[str, Any] | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Safely record an incident history entry and activity log event without raising."""
+    try:
+        mem_store.record_incident_occurrence(
+            error_signature=signature,
+            run_id=run_id,
+            workflow=workflow_name,
+            commit_sha=commit_sha,
+            diagnosis=diagnosis,
+            attempted_fix_summary=attempted_fix_summary,
+            modified_files=modified_files,
+            outcome=incident_outcome,
+            failure_reason=failure_reason,
+            timestamp=now,
+        )
+    except Exception as exc:
+        logger.debug("Healer incident history record skipped safely: %s", exc)
+    try:
+        mem_store.append_activity(
+            event_type="clipforge-fix",
+            workflow=workflow_name,
+            status=activity_status,
+            summary=activity_summary,
+            run_id=run_id,
+            commit_sha=commit_sha,
+            error_signature=signature,
+            details=details,
+            timestamp=now,
+        )
+    except Exception as exc:
+        logger.debug("Healer activity log append skipped safely: %s", exc)
+
+
 def heal_failed_run(
     *,
     cfg: AppConfig,
@@ -759,6 +848,7 @@ def heal_failed_run(
     run_info_override: dict[str, Any] | None = None,
     llm_client: UniversalLLMClient | None = None,
     drive_state_store: DriveStateStore | None = None,
+    memory_store: HealerMemoryStore | None = None,
     http_get: Callable[..., Any] | None = None,
     http_post: Callable[..., Any] | None = None,
     verification_runner: Callable[..., VerificationResult] | None = None,
@@ -830,8 +920,37 @@ def heal_failed_run(
     classification = classify_failure(parsed_log, llm_client=client)
     signature = compute_error_signature(parsed_log, classification)
 
-    # 3. Sync healer state & check 24h infinite-loop lock
+    # 3. Sync healer state, load incident memory + playbooks, & check 24h infinite-loop lock
     drive_store = drive_state_store if drive_state_store is not None else _try_build_drive_state_store(cfg)
+    mem_store = memory_store or build_healer_memory_store(
+        cfg,
+        repo_root=root,
+        drive_state_store=drive_store,
+        extra_secrets=[eff_token, eff_pat],
+    )
+    try:
+        recent_activity = mem_store.load_activity_log(limit=DEFAULT_PROMPT_ACTIVITY_LIMIT)
+    except Exception:
+        recent_activity = []
+    try:
+        incident_history = mem_store.load_incident_history(signature)
+    except Exception:
+        incident_history = []
+    try:
+        existing_playbook = mem_store.load_playbook(signature)
+    except Exception:
+        existing_playbook = None
+
+    if mode != "dry_run":
+        try:
+            mem_store.write_last_context(
+                error_signature=signature,
+                traceback_excerpt=parsed_log.error_tail,
+                activity_entries=recent_activity,
+            )
+        except Exception as exc:
+            logger.debug("Healer last_context.txt write skipped safely: %s", exc)
+
     state_file = healer_cfg.state_file
     state = _sync_state_down(state_file, drive_store)
     attempts_24h = count_recent_attempts(
@@ -860,6 +979,21 @@ def heal_failed_run(
                 cfg,
                 subject=f"[{cfg.brand_name} Fix] Loop Lock Triggered: {parsed_log.workflow_name}",
                 body=alert_body,
+            )
+            _record_healer_memory_outcome(
+                mem_store,
+                signature=signature,
+                run_id=rid,
+                workflow_name=parsed_log.workflow_name,
+                commit_sha=parsed_log.head_sha,
+                diagnosis=classification.reason,
+                attempted_fix_summary="Aborted due to 24h infinite-loop lock.",
+                modified_files=(),
+                incident_outcome="unfixed",
+                activity_status="loop_locked",
+                activity_summary=f"Infinite-loop lock blocked attempt #{attempts_24h + 1} for {signature}.",
+                failure_reason=f"Exceeded {healer_cfg.max_attempts_per_error} attempts in 24h.",
+                now=ref_now,
             )
         return HealerReport(
             status="loop_locked",
@@ -900,6 +1034,21 @@ def heal_failed_run(
         if mode != "dry_run":
             state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="escalated_auth_error", now=ref_now)
             _sync_state_up(state_file, state, drive_store)
+            _record_healer_memory_outcome(
+                mem_store,
+                signature=signature,
+                run_id=rid,
+                workflow_name=parsed_log.workflow_name,
+                commit_sha=parsed_log.head_sha,
+                diagnosis=classification.reason,
+                attempted_fix_summary="Paused patching on auth/config error and alerted via Gmail.",
+                modified_files=(),
+                incident_outcome="unfixed",
+                activity_status="escalated_auth_error",
+                activity_summary=f"Escalated auth/config failure ({classification.matched_rule}).",
+                failure_reason=classification.reason,
+                now=ref_now,
+            )
         return HealerReport(
             status="escalated_auth_error",
             repo=clean_repo,
@@ -927,6 +1076,21 @@ def heal_failed_run(
         if mode != "dry_run":
             state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="rerun_transient" if rerun_ok else "transient_escalated", now=ref_now)
             _sync_state_up(state_file, state, drive_store)
+            _record_healer_memory_outcome(
+                mem_store,
+                signature=signature,
+                run_id=rid,
+                workflow_name=parsed_log.workflow_name,
+                commit_sha=parsed_log.head_sha,
+                diagnosis=classification.reason,
+                attempted_fix_summary="Triggered workflow rerun without code edits." if rerun_ok else "Transient infra failure recorded without code edits.",
+                modified_files=(),
+                incident_outcome="skipped_transient",
+                activity_status="rerun_transient" if rerun_ok else "transient_infra",
+                activity_summary=f"Transient infra failure ({'rerun triggered' if rerun_ok else 'no rerun'}).",
+                failure_reason=classification.reason,
+                now=ref_now,
+            )
         return HealerReport(
             status="rerun_transient" if rerun_ok else "transient_infra",
             repo=clean_repo,
@@ -942,8 +1106,98 @@ def heal_failed_run(
             rerun_triggered=rerun_ok,
         )
 
-    # 6. Check AI configuration
-    if not client.is_configured:
+    # 6. Playbook-First Lookup (deterministic reuse before calling AI)
+    verify_fn = verification_runner or (lambda r, files: run_verification_gate(r, files))
+    last_patch: PatchResult | None = None
+    last_verification: VerificationResult | None = None
+    last_edits: list[dict[str, str]] = []
+    unified_diff = ""
+    used_playbook = False
+    playbook_hint: Mapping[str, Any] | None = None
+    retry_feedback: str | None = None
+
+    if existing_playbook is not None:
+        pb_solution_type = str(existing_playbook.get("solution_type") or "code_patch")
+        if (
+            pb_solution_type == "workflow_rerun"
+            and mode != "dry_run"
+            and healer_cfg.rerun_failed_workflow
+            and parsed_log.run_attempt <= 1
+        ):
+            pb_rerun_ok = _retrigger_workflow_api(
+                repo=clean_repo,
+                parsed_log=parsed_log,
+                token=eff_pat or eff_token,
+                http_post=http_post,
+            )
+            if pb_rerun_ok:
+                state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="playbook_rerun", now=ref_now)
+                _sync_state_up(state_file, state, drive_store)
+                try:
+                    mem_store.record_playbook_reuse(signature, verified_commit_sha=parsed_log.head_sha, now=ref_now)
+                except Exception:
+                    pass
+                _record_healer_memory_outcome(
+                    mem_store,
+                    signature=signature,
+                    run_id=rid,
+                    workflow_name=parsed_log.workflow_name,
+                    commit_sha=parsed_log.head_sha,
+                    diagnosis=str(existing_playbook.get("root_cause") or classification.reason),
+                    attempted_fix_summary="Reused verified workflow_rerun playbook.",
+                    modified_files=(),
+                    incident_outcome="playbook_applied",
+                    activity_status="playbook_applied",
+                    activity_summary=f"Applied verified rerun playbook for {signature}.",
+                    details={"playbook_reused": True},
+                    now=ref_now,
+                )
+                return HealerReport(
+                    status="rerun_transient",
+                    repo=clean_repo,
+                    run_id=rid,
+                    mode=mode,
+                    category=classification.category,
+                    error_signature=signature,
+                    attempts_in_24h=attempts_24h + 1,
+                    diagnosis=str(existing_playbook.get("root_cause") or classification.reason),
+                    message="Reused verified workflow_rerun playbook and re-triggered workflow.",
+                    rerun_triggered=True,
+                    playbook_reused=True,
+                )
+
+        pb_edits = extract_search_replace_edits_from_playbook(existing_playbook)
+        if pb_edits:
+            try:
+                pb_payload = {
+                    "diagnosis": str(existing_playbook.get("root_cause") or existing_playbook.get("title") or "Apply verified playbook"),
+                    "edits": pb_edits,
+                }
+                pb_patch = apply_search_replace_patch(root, pb_payload, allow_workflow_edits=False)
+                pb_ver = verify_fn(root, pb_patch.modified_files)
+                if pb_ver.passed:
+                    last_patch = pb_patch
+                    last_verification = pb_ver
+                    last_edits = pb_edits
+                    unified_diff = build_unified_diff_from_backups(root, pb_patch.backups)
+                    used_playbook = True
+                else:
+                    _git_revert_tracked(root, pb_patch.modified_files, pb_patch)
+                    playbook_hint = existing_playbook
+                    retry_feedback = (
+                        "Previously verified playbook failed verification on current code; adapt it cleanly.\n"
+                        f"Verification output:\n{pb_ver.output}"
+                    )
+            except (ProtectedPathError, PatchValidationError) as exc:
+                _git_revert_tracked(root, (), None)
+                playbook_hint = existing_playbook
+                retry_feedback = (
+                    f"Previously verified playbook did not match cleanly ({scrub_log_text(str(exc))}); "
+                    "use the playbook reference diff & instructions below and adapt search strings to current code."
+                )
+
+    # 7. Check AI configuration if playbook did not already solve and verify the failure
+    if not used_playbook and not client.is_configured:
         return HealerReport(
             status="no_ai_configured",
             repo=clean_repo,
@@ -956,110 +1210,156 @@ def heal_failed_run(
             message="No AI provider API key is configured; skipping self-healing cleanly.",
         )
 
-    # 7. Generate patch + verify with up to 1 retry on verification failure
-    file_context = _gather_file_context(root, parsed_log, allow_workflow_edits=False)
-    verify_fn = verification_runner or (lambda r, files: run_verification_gate(r, files))
+    # 8. Generate patch via LLM + verify with up to 1 retry on verification failure (if not already solved by playbook)
+    if not used_playbook:
+        file_context = _gather_file_context(root, parsed_log, allow_workflow_edits=False)
+        for attempt_idx in range(2):
+            try:
+                payload = _request_patch_from_llm(
+                    llm_client=client,
+                    parsed_log=parsed_log,
+                    classification=classification,
+                    file_context=file_context,
+                    retry_feedback=retry_feedback,
+                    activity_entries=recent_activity,
+                    incident_history=incident_history,
+                    playbook_hint=playbook_hint,
+                )
+                raw_payload_edits = payload.get("edits") if isinstance(payload, Mapping) else None
+                last_edits = [
+                    {
+                        "path": str(e.get("path") or ""),
+                        "search": str(e.get("search") or ""),
+                        "replace": str(e.get("replace") or ""),
+                    }
+                    for e in (raw_payload_edits or [])
+                    if isinstance(e, Mapping)
+                ]
+                last_patch = apply_search_replace_patch(root, payload, allow_workflow_edits=False)
+            except (LLMError, ProtectedPathError, PatchValidationError) as exc:
+                _git_revert_tracked(root, last_patch.modified_files if last_patch else (), last_patch)
+                safe_err = scrub_log_text(str(exc), extra_secrets=[eff_token, eff_pat])
+                if attempt_idx == 0 and isinstance(exc, PatchValidationError):
+                    retry_feedback = f"Previous patch failed validation: {safe_err}"
+                    last_patch = None
+                    continue
+                alert_status = "not_sent"
+                if healer_cfg.notify_gmail_on_escalation and mode != "dry_run":
+                    ares = _send_healer_gmail(
+                        cfg,
+                        subject=f"[{cfg.brand_name} Fix] Patch Rejected: {parsed_log.workflow_name}",
+                        body=f"ClipForge Fix could not produce a valid guarded patch for Run #{rid}.\nReason: {safe_err}",
+                    )
+                    alert_status = ares.status
+                if mode != "dry_run":
+                    state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="patch_rejected", now=ref_now)
+                    _sync_state_up(state_file, state, drive_store)
+                    _record_healer_memory_outcome(
+                        mem_store,
+                        signature=signature,
+                        run_id=rid,
+                        workflow_name=parsed_log.workflow_name,
+                        commit_sha=parsed_log.head_sha,
+                        diagnosis=safe_err,
+                        attempted_fix_summary="AI patch rejected during generation or validation.",
+                        modified_files=(),
+                        incident_outcome="unfixed",
+                        activity_status="patch_rejected",
+                        activity_summary=f"Patch rejected for {signature}: {safe_err[:120]}",
+                        failure_reason=safe_err,
+                        now=ref_now,
+                    )
+                return HealerReport(
+                    status="patch_rejected",
+                    repo=clean_repo,
+                    run_id=rid,
+                    mode=mode,
+                    category=classification.category,
+                    error_signature=signature,
+                    attempts_in_24h=attempts_24h,
+                    diagnosis=safe_err,
+                    message=f"Patch generation/validation failed: {safe_err}",
+                    gmail_alert_status=alert_status,
+                )
 
-    last_patch: PatchResult | None = None
-    last_verification: VerificationResult | None = None
-    retry_feedback: str | None = None
+            last_verification = verify_fn(root, last_patch.modified_files)
+            if last_verification.passed:
+                unified_diff = build_unified_diff_from_backups(root, last_patch.backups)
+                break
 
-    for attempt_idx in range(2):
-        try:
-            payload = _request_patch_from_llm(
-                llm_client=client,
-                parsed_log=parsed_log,
-                classification=classification,
-                file_context=file_context,
-                retry_feedback=retry_feedback,
-            )
-            last_patch = apply_search_replace_patch(root, payload, allow_workflow_edits=False)
-        except (LLMError, ProtectedPathError, PatchValidationError) as exc:
-            _git_revert_tracked(root, last_patch.modified_files if last_patch else (), last_patch)
-            safe_err = scrub_log_text(str(exc), extra_secrets=[eff_token, eff_pat])
-            if attempt_idx == 0 and isinstance(exc, PatchValidationError):
-                retry_feedback = f"Previous patch failed validation: {safe_err}"
+            # Failed verification: revert cleanly before retry or final escalation
+            _git_revert_tracked(root, last_patch.modified_files, last_patch)
+            if attempt_idx == 0:
+                retry_feedback = (
+                    f"Failed stage: {last_verification.stage_failed}\n"
+                    f"Previous edits: {json.dumps([{'path': p} for p in last_patch.modified_files])}\n"
+                    f"Verification output:\n{last_verification.output}"
+                )
                 last_patch = None
                 continue
+
+        assert last_patch is not None or last_verification is not None
+        if last_verification is None or not last_verification.passed or last_patch is None:
+            diag_text = last_patch.diagnosis if last_patch else classification.reason
+            ver_dict = last_verification.to_dict() if last_verification else None
+            fail_reason = (
+                f"Failed stage: {last_verification.stage_failed}"
+                if last_verification
+                else "Verification did not run"
+            )
+            alert_body = "\n".join(
+                [
+                    f"ClipForge Fix verification failed after retry ({clean_repo} / Run #{rid}). All changes reverted.",
+                    f"Workflow: {parsed_log.workflow_name}",
+                    f"Diagnosis: {diag_text}",
+                    f"Failed stage: {last_verification.stage_failed if last_verification else 'unknown'}",
+                    "",
+                    "Verification Output:",
+                    (last_verification.output if last_verification else "")[:3000],
+                ]
+            )
             alert_status = "not_sent"
             if healer_cfg.notify_gmail_on_escalation and mode != "dry_run":
-                ares = _send_healer_gmail(
+                alert_status = _send_healer_gmail(
                     cfg,
-                    subject=f"[{cfg.brand_name} Fix] Patch Rejected: {parsed_log.workflow_name}",
-                    body=f"ClipForge Fix could not produce a valid guarded patch for Run #{rid}.\nReason: {safe_err}",
-                )
-                alert_status = ares.status
+                    subject=f"[{cfg.brand_name} Fix] Verification Failed: {parsed_log.workflow_name}",
+                    body=alert_body,
+                ).status
             if mode != "dry_run":
-                state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="patch_rejected", now=ref_now)
+                state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="verification_failed", now=ref_now)
                 _sync_state_up(state_file, state, drive_store)
+                _record_healer_memory_outcome(
+                    mem_store,
+                    signature=signature,
+                    run_id=rid,
+                    workflow_name=parsed_log.workflow_name,
+                    commit_sha=parsed_log.head_sha,
+                    diagnosis=diag_text,
+                    attempted_fix_summary="Patch failed 3-stage verification gate and was reverted.",
+                    modified_files=last_patch.modified_files if last_patch else (),
+                    incident_outcome="verification_failed",
+                    activity_status="verification_failed",
+                    activity_summary=f"Verification gate failed ({fail_reason}) for {signature}.",
+                    failure_reason=fail_reason,
+                    now=ref_now,
+                )
             return HealerReport(
-                status="patch_rejected",
+                status="verification_failed",
                 repo=clean_repo,
                 run_id=rid,
                 mode=mode,
                 category=classification.category,
                 error_signature=signature,
                 attempts_in_24h=attempts_24h,
-                diagnosis=safe_err,
-                message=f"Patch generation/validation failed: {safe_err}",
+                diagnosis=diag_text,
+                message="Patch failed verification gate after retry and was reverted.",
+                verification=ver_dict,
                 gmail_alert_status=alert_status,
             )
 
-        last_verification = verify_fn(root, last_patch.modified_files)
-        if last_verification.passed:
-            break
+    assert last_patch is not None and last_verification is not None and last_verification.passed
 
-        # Failed verification: revert cleanly before retry or final escalation
-        _git_revert_tracked(root, last_patch.modified_files, last_patch)
-        if attempt_idx == 0:
-            retry_feedback = (
-                f"Failed stage: {last_verification.stage_failed}\n"
-                f"Previous edits: {json.dumps([{'path': p} for p in last_patch.modified_files])}\n"
-                f"Verification output:\n{last_verification.output}"
-            )
-            last_patch = None
-            continue
-
-    assert last_patch is not None or last_verification is not None
-    if last_verification is None or not last_verification.passed or last_patch is None:
-        diag_text = last_patch.diagnosis if last_patch else classification.reason
-        ver_dict = last_verification.to_dict() if last_verification else None
-        alert_body = "\n".join(
-            [
-                f"ClipForge Fix verification failed after retry ({clean_repo} / Run #{rid}). All changes reverted.",
-                f"Workflow: {parsed_log.workflow_name}",
-                f"Diagnosis: {diag_text}",
-                f"Failed stage: {last_verification.stage_failed if last_verification else 'unknown'}",
-                "",
-                "Verification Output:",
-                (last_verification.output if last_verification else "")[:3000],
-            ]
-        )
-        alert_status = "not_sent"
-        if healer_cfg.notify_gmail_on_escalation and mode != "dry_run":
-            alert_status = _send_healer_gmail(
-                cfg,
-                subject=f"[{cfg.brand_name} Fix] Verification Failed: {parsed_log.workflow_name}",
-                body=alert_body,
-            ).status
-        if mode != "dry_run":
-            state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="verification_failed", now=ref_now)
-            _sync_state_up(state_file, state, drive_store)
-        return HealerReport(
-            status="verification_failed",
-            repo=clean_repo,
-            run_id=rid,
-            mode=mode,
-            category=classification.category,
-            error_signature=signature,
-            attempts_in_24h=attempts_24h,
-            diagnosis=diag_text,
-            message="Patch failed verification gate after retry and was reverted.",
-            verification=ver_dict,
-            gmail_alert_status=alert_status,
-        )
-
-    # 8. Rollout (dry_run vs hybrid vs pr vs auto_push)
+    # 9. Rollout (dry_run vs hybrid vs pr vs auto_push)
     if mode == "dry_run":
         _git_revert_tracked(root, last_patch.modified_files, last_patch)
         return HealerReport(
@@ -1077,6 +1377,7 @@ def heal_failed_run(
             changed_lines=last_patch.changed_lines,
             touches_workflows=last_patch.touches_workflows,
             verification=last_verification.to_dict(),
+            playbook_reused=used_playbook,
         )
 
     within_hybrid_limits = (
@@ -1136,6 +1437,21 @@ def heal_failed_run(
             ).status
         state = _record_attempt(state, signature=signature, run_id=rid, category=classification.category, outcome="rollout_failed", now=ref_now)
         _sync_state_up(state_file, state, drive_store)
+        _record_healer_memory_outcome(
+            mem_store,
+            signature=signature,
+            run_id=rid,
+            workflow_name=parsed_log.workflow_name,
+            commit_sha=parsed_log.head_sha,
+            diagnosis=last_patch.diagnosis,
+            attempted_fix_summary="Patch passed verification gate but git push/PR rollout failed.",
+            modified_files=last_patch.modified_files,
+            incident_outcome="unfixed",
+            activity_status="rollout_failed",
+            activity_summary=f"Rollout failed for verified patch ({safe_err[:120]}).",
+            failure_reason=safe_err,
+            now=ref_now,
+        )
         return HealerReport(
             status="rollout_fallback_alert",
             repo=clean_repo,
@@ -1152,6 +1468,7 @@ def heal_failed_run(
             touches_workflows=last_patch.touches_workflows,
             verification=last_verification.to_dict(),
             gmail_alert_status=alert_status,
+            playbook_reused=used_playbook,
         )
 
     state = _record_attempt(
@@ -1165,12 +1482,69 @@ def heal_failed_run(
     )
     _sync_state_up(state_file, state, drive_store)
 
+    if used_playbook:
+        try:
+            mem_store.record_playbook_reuse(
+                signature,
+                verified_commit_sha=commit_sha or "",
+                now=ref_now,
+            )
+        except Exception as exc:
+            logger.debug("Playbook reuse update skipped safely: %s", exc)
+    else:
+        try:
+            verified_test_files = [p for p in last_patch.modified_files if p.startswith("tests/")]
+            mem_store.save_verified_playbook(
+                error_signature=signature,
+                category=classification.category,
+                title=f"{parsed_log.exception_type or classification.matched_rule}: {last_patch.diagnosis}"[:120],
+                root_cause=last_patch.diagnosis,
+                solution_type="code_patch",
+                target_files=last_patch.modified_files,
+                patch_diff=unified_diff,
+                fix_instructions=(
+                    f"Root cause: {last_patch.diagnosis}. "
+                    f"Update {', '.join(last_patch.modified_files)} following the verified diff and run pytest."
+                ),
+                verified_commit_sha=commit_sha or parsed_log.head_sha,
+                verified_tests=verified_test_files or ["tests/"],
+                search_replace_edits=last_edits,
+                now=ref_now,
+            )
+        except Exception as exc:
+            logger.debug("Verified playbook save skipped safely: %s", exc)
+
+    _record_healer_memory_outcome(
+        mem_store,
+        signature=signature,
+        run_id=rid,
+        workflow_name=parsed_log.workflow_name,
+        commit_sha=commit_sha or parsed_log.head_sha,
+        diagnosis=last_patch.diagnosis,
+        attempted_fix_summary=last_patch.diagnosis,
+        modified_files=last_patch.modified_files,
+        incident_outcome="playbook_applied" if used_playbook else "ai_fixed",
+        activity_status=outcome,
+        activity_summary=(
+            f"Applied verified playbook ({outcome}) for {signature}."
+            if used_playbook
+            else f"Verified AI fix ({outcome}) saved new playbook for {signature}."
+        ),
+        details={
+            "playbook_reused": used_playbook,
+            "modified_files": last_patch.modified_files,
+            "pr_url": pr_url or "",
+        },
+        now=ref_now,
+    )
+
     alert_status = "not_sent"
     if healer_cfg.notify_gmail_on_fix:
         summary_lines = [
             f"ClipForge Fix applied a verified patch for {clean_repo} (Run #{rid}).",
             f"Workflow: {parsed_log.workflow_name}",
             f"Outcome: {outcome}",
+            f"Source: {'Verified Playbook Reuse' if used_playbook else 'New Verified AI Fix'}",
             f"Diagnosis: {last_patch.diagnosis}",
             f"Modified: {', '.join(last_patch.modified_files)} ({last_patch.changed_lines} lines)",
         ]
@@ -1205,4 +1579,5 @@ def heal_failed_run(
         rerun_triggered=rerun_ok,
         gmail_alert_status=alert_status,
         verification=last_verification.to_dict(),
+        playbook_reused=used_playbook,
     )

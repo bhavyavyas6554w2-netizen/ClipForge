@@ -43,6 +43,7 @@ class DriveStateStore:
             state_folder_name or drive_client.config.state_folder_name or "_clipforge_state"
         )
         self._state_folder_id: str | None = None
+        self._subfolder_cache: dict[tuple[str, ...], str] = {}
 
     def ensure_state_folder(self) -> str:
         if self._state_folder_id is None:
@@ -64,12 +65,65 @@ class DriveStateStore:
         return found
 
     @staticmethod
+    def _normalize_subpath(subfolders: Sequence[str] | str | None) -> tuple[str, ...]:
+        if not subfolders:
+            return ()
+        if isinstance(subfolders, str):
+            parts = [p.strip() for p in subfolders.replace("\\", "/").split("/") if p.strip()]
+        else:
+            parts = [str(p).strip() for p in subfolders if str(p).strip()]
+        return tuple(parts)
+
+    def _find_subfolder_path(self, subfolders: Sequence[str] | str | None = None) -> str | None:
+        parts = self._normalize_subpath(subfolders)
+        if not parts:
+            return self._find_state_folder()
+        if parts in self._subfolder_cache:
+            return self._subfolder_cache[parts]
+        cur_id = self._find_state_folder()
+        if not cur_id:
+            return None
+        for idx, segment in enumerate(parts, start=1):
+            prefix = parts[:idx]
+            if prefix in self._subfolder_cache:
+                cur_id = self._subfolder_cache[prefix]
+                continue
+            found = self.drive_client.find_folder(segment, parent_id=cur_id)
+            if not found:
+                return None
+            self._subfolder_cache[prefix] = found
+            cur_id = found
+        return cur_id
+
+    def ensure_subfolder_path(self, subfolders: Sequence[str] | str | None = None) -> str:
+        """Ensure nested folders inside _clipforge_state/ exist and return leaf folder ID."""
+        parts = self._normalize_subpath(subfolders)
+        if not parts:
+            return self.ensure_state_folder()
+        if parts in self._subfolder_cache:
+            return self._subfolder_cache[parts]
+        cur_id = self.ensure_state_folder()
+        for idx, segment in enumerate(parts, start=1):
+            prefix = parts[:idx]
+            if prefix in self._subfolder_cache:
+                cur_id = self._subfolder_cache[prefix]
+                continue
+            cur_id = self.drive_client.ensure_folder(segment, parent_id=cur_id)
+            self._subfolder_cache[prefix] = cur_id
+        return cur_id
+
+    @staticmethod
     def resolve_filename(key_or_filename: str) -> str:
         return STATE_FILENAMES.get(key_or_filename, key_or_filename)
 
-    def pull_json(self, key_or_filename: str) -> Any | None:
-        """Read a JSON state file from Drive _clipforge_state/, returning None if absent."""
-        folder_id = self._find_state_folder()
+    def pull_json(
+        self,
+        key_or_filename: str,
+        *,
+        subfolders: Sequence[str] | str | None = None,
+    ) -> Any | None:
+        """Read a JSON state file from Drive _clipforge_state/ (or nested subfolder), returning None if absent."""
+        folder_id = self._find_subfolder_path(subfolders)
         if not folder_id:
             return None
         filename = self.resolve_filename(key_or_filename)
@@ -83,14 +137,51 @@ class DriveStateStore:
         key_or_filename: str,
         payload: Any,
         app_properties: dict[str, str] | None = None,
+        *,
+        subfolders: Sequence[str] | str | None = None,
     ) -> DriveFile:
         """Upload or overwrite a JSON state document inside Drive _clipforge_state/."""
-        folder_id = self.ensure_state_folder()
+        folder_id = self.ensure_subfolder_path(subfolders)
         filename = self.resolve_filename(key_or_filename)
         return self.drive_client.upload_json_data(
             payload,
             folder=folder_id,
             filename=filename,
+            overwrite=True,
+            app_properties=app_properties,
+        )
+
+    def pull_text(
+        self,
+        filename: str,
+        *,
+        subfolders: Sequence[str] | str | None = None,
+    ) -> str | None:
+        """Read a UTF-8 text/JSONL file from Drive _clipforge_state/ (or nested subfolder)."""
+        folder_id = self._find_subfolder_path(subfolders)
+        if not folder_id:
+            return None
+        match = self.drive_client.find_file_in_folder(folder_id, filename)
+        if match is None:
+            return None
+        return self.drive_client.read_text_file(match.id)
+
+    def push_text(
+        self,
+        filename: str,
+        text: str,
+        *,
+        mimetype: str = "text/plain",
+        app_properties: dict[str, str] | None = None,
+        subfolders: Sequence[str] | str | None = None,
+    ) -> DriveFile:
+        """Upload or overwrite a UTF-8 text/JSONL document inside Drive _clipforge_state/."""
+        folder_id = self.ensure_subfolder_path(subfolders)
+        return self.drive_client.upload_text_data(
+            text,
+            folder=folder_id,
+            filename=filename,
+            mimetype=mimetype,
             overwrite=True,
             app_properties=app_properties,
         )

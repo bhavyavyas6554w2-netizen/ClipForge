@@ -97,7 +97,7 @@ def _is_http_status(exc: Exception, status_code: int) -> bool:
 
 def _is_transient_drive_error(exc: BaseException) -> bool:
     """Return True for transient socket/transport errors or retryable Google HTTP statuses."""
-    if isinstance(exc, (RefreshError, ValueError)):
+    if isinstance(exc, (RefreshError, ValueError, httplib2.RedirectMissingLocation)):
         return False
     status = _get_http_status(exc)
     if status is not None:
@@ -266,6 +266,17 @@ def load_drive_credentials(
     return creds
 
 
+def _build_httplib2_http(timeout: float = DEFAULT_DRIVE_HTTP_TIMEOUT_SECONDS) -> httplib2.Http:
+    """Build a fresh httplib2.Http transport with HTTP 308 stripped from redirect_codes.
+
+    Google Drive resumable uploads return HTTP 308 Resume Incomplete without a Location header;
+    leaving 308 in httplib2's redirect_codes causes httplib2.RedirectMissingLocation crashes.
+    """
+    http_obj = httplib2.Http(timeout=timeout)
+    http_obj.redirect_codes = set(getattr(http_obj, "redirect_codes", ())) - {308}
+    return http_obj
+
+
 def build_drive_service(
     drive_config: DriveConfig,
     allow_interactive_oauth: bool = True,
@@ -276,7 +287,7 @@ def build_drive_service(
         drive_config=drive_config,
         allow_interactive_oauth=allow_interactive_oauth,
     )
-    http = httplib2.Http(timeout=http_timeout)
+    http = _build_httplib2_http(timeout=http_timeout)
     authorized_http = google_auth_httplib2.AuthorizedHttp(creds, http=http)
     return build("drive", "v3", http=authorized_http, cache_discovery=False)
 
@@ -400,6 +411,8 @@ class GoogleDriveClient:
             while response is None:
                 try:
                     _, response = req.next_chunk(http=self._current_http())
+                except httplib2.RedirectMissingLocation:
+                    raise
                 except Exception as chunk_exc:
                     if not _is_transient_drive_error(chunk_exc):
                         raise
@@ -439,6 +452,8 @@ class GoogleDriveClient:
             try:
                 req = request_factory()
                 return self._execute_single_request(req, max_attempts=attempts_limit)
+            except httplib2.RedirectMissingLocation:
+                raise
             except Exception as exc:
                 last_exc = exc
                 if not _is_transient_drive_error(exc) or attempt >= attempts_limit:
@@ -841,6 +856,19 @@ class GoogleDriveClient:
 
         return self._execute_with_retry(_do_download)
 
+    def read_text_file(self, file_id: str) -> str:
+        """Download a small UTF-8 text file from Drive into memory."""
+        def _do_read_text() -> str:
+            request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
+            buf = io.BytesIO()
+            downloader = MediaIoBaseDownload(buf, request, chunksize=DEFAULT_CHUNK_SIZE)
+            done = False
+            while not done:
+                _, done = downloader.next_chunk()
+            return buf.getvalue().decode("utf-8", errors="replace")
+
+        return self._execute_with_retry(_do_read_text)
+
     def read_json_file(self, file_id: str) -> dict[str, Any]:
         """Download a small JSON file from Drive into memory and parse it."""
         def _do_read_json() -> dict[str, Any]:
@@ -903,17 +931,18 @@ class GoogleDriveClient:
         )
         return DriveFile.from_api(updated)
 
-    def upload_json_data(
+    def upload_text_data(
         self,
-        data: Any,
+        text: str,
         folder: str,
         filename: str,
+        mimetype: str = "text/plain",
         overwrite: bool = True,
         app_properties: dict[str, str] | None = None,
     ) -> DriveFile:
-        """Upload in-memory JSON payload directly to a Drive folder."""
+        """Upload in-memory UTF-8 text payload directly to a Drive folder."""
         folder_id = self.resolve_folder_id(folder)
-        raw_bytes = (json.dumps(data, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        raw_bytes = text.encode("utf-8")
         existing = self.find_file_in_folder(folder_id, filename) if overwrite else None
         metadata: dict[str, Any] = {"name": filename}
         if app_properties is not None:
@@ -925,9 +954,9 @@ class GoogleDriveClient:
         if existing is None:
             metadata["parents"] = [folder_id]
 
-        def _do_upload_json() -> Any:
+        def _do_upload_text() -> Any:
             buf = io.BytesIO(raw_bytes)
-            media = MediaIoBaseUpload(buf, mimetype="application/json", resumable=False)
+            media = MediaIoBaseUpload(buf, mimetype=mimetype, resumable=False)
             if existing is not None:
                 req = self.service.files().update(
                     fileId=existing.id,
@@ -945,8 +974,26 @@ class GoogleDriveClient:
                 )
             return self._execute_single_request(req)
 
-        result_payload = self._execute_with_retry(_do_upload_json)
+        result_payload = self._execute_with_retry(_do_upload_text)
         return DriveFile.from_api(result_payload)
+
+    def upload_json_data(
+        self,
+        data: Any,
+        folder: str,
+        filename: str,
+        overwrite: bool = True,
+        app_properties: dict[str, str] | None = None,
+    ) -> DriveFile:
+        """Upload in-memory JSON payload directly to a Drive folder."""
+        return self.upload_text_data(
+            text=json.dumps(data, indent=2, ensure_ascii=False) + "\n",
+            folder=folder,
+            filename=filename,
+            mimetype="application/json",
+            overwrite=overwrite,
+            app_properties=app_properties,
+        )
 
     def delete_file(self, file_id: str, trash_fallback: bool = True) -> str:
         """Permanently delete a Drive file, falling back to Trash on Shared Drive 403 permissions."""

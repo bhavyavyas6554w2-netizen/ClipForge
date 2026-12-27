@@ -32,6 +32,11 @@ from clipforge.healer.classifier import (
     classify_failure,
 )
 from clipforge.healer.log_parser import fetch_failed_run_logs, parse_log_text
+from clipforge.healer.memory import (
+    MAX_ACTIVITY_LOG_ENTRIES,
+    HealerMemoryStore,
+    record_repo_activity,
+)
 from clipforge.healer.patcher import (
     PatchValidationError,
     ProtectedPathError,
@@ -1037,3 +1042,334 @@ def test_security_redacts_all_provider_api_keys(monkeypatch: pytest.MonkeyPatch)
     for env_name, val in keys.items():
         assert val not in masked, f"{env_name} leaked!"
     assert "[REDACTED]" in masked
+
+
+def test_redirect_missing_location_classified_as_code_bug() -> None:
+    """Google Drive 308 RedirectMissingLocation must be classified as code_bug, never transient_infra."""
+    log_text = (
+        "WARNING clipforge.storage.gdrive: Google Drive resumable upload transient error "
+        "(RedirectMissingLocation, chunk retry 1/5)\n"
+        "Traceback (most recent call last):\n"
+        '  File "clipforge/storage/gdrive.py", line 410, in _execute_single_request\n'
+        "    _, response = req.next_chunk(http=self._current_http())\n"
+        "httplib2.error.RedirectMissingLocation: Redirected but the response is missing a Location: header.\n"
+    )
+    parsed = parse_log_text(log_text, repo="example-org/clipforge-private", run_id=901)
+    classification = classify_failure(parsed)
+    assert classification.category == CODE_BUG
+    assert classification.should_patch is True
+    assert classification.should_rerun is False
+
+
+def test_healer_memory_store_activity_cap_redaction_and_drive_nested_fallback(
+    tmp_path: Path,
+) -> None:
+    """HealerMemoryStore caps activity_log at 150, scrubs secrets, and syncs nested Drive folders."""
+    from clipforge.config import DriveConfig
+    from clipforge.storage.gdrive import GoogleDriveClient
+    from clipforge.storage.state_store import DriveStateStore
+    from tests.test_phase2 import _FakeDriveService, _FakeMediaDownloader
+
+    class _NestedDriveService(_FakeDriveService):
+        def list(self, **kwargs: object) -> Any:
+            q = str(kwargs.get("q") or "")
+            if "mimeType = 'application/vnd.google-apps.folder'" in q:
+                matched = []
+                for item in self.items.values():
+                    if item.get("trashed") or item.get("mimeType") != "application/vnd.google-apps.folder":
+                        continue
+                    if f"name = '{item['name']}'" not in q:
+                        continue
+                    if "in parents" in q:
+                        if not any(f"'{p}' in parents" in q for p in (item.get("parents") or [])):
+                            continue
+                    matched.append(item)
+                return _FakeDriveService._Req({"files": matched})
+            return super().list(**kwargs)
+
+        def create(self, **kwargs: object) -> Any:
+            body = dict(kwargs.get("body") or {})  # type: ignore[arg-type]
+            media_body = kwargs.get("media_body")
+            item_resp = super().create(**kwargs)
+            fid = item_resp.execute()["id"]
+            if media_body is not None and not self.contents.get(fid):
+                stream = getattr(media_body, "_fd", None)
+                if stream is not None and hasattr(stream, "getvalue"):
+                    self.contents[fid] = stream.getvalue()
+            return item_resp
+
+        def update(self, **kwargs: object) -> Any:
+            fid = str(kwargs["fileId"])
+            media_body = kwargs.get("media_body")
+            resp = super().update(**kwargs)
+            if media_body is not None:
+                stream = getattr(media_body, "_fd", None)
+                if stream is not None and hasattr(stream, "getvalue"):
+                    self.contents[fid] = stream.getvalue()
+            return resp
+
+    fake_svc = _NestedDriveService()
+    drive_cfg = DriveConfig(
+        credentials_file=tmp_path / "credentials.json",
+        token_file=tmp_path / "token.json",
+    )
+    drive_client = GoogleDriveClient(fake_svc, drive_cfg)
+    drive_store = DriveStateStore(drive_client)
+
+    leaked_tokens = [
+        "ghp_" + "1234567890abcdefghijklmnop",
+        "github_" + "pat_9876543210abcdefghijklmnop",
+        "nvapi-" + "SecretNvidiaToken1234567890",
+        "sk-" + "SecretOpenAIToken1234567890",
+        "AIza" + "SySecretGeminiKey1234567890ab",
+        "1//" + "04OAuthRefreshTokenSecretValue",
+    ]
+    gocsp_secret = "GOCSPX-" + "secretValue1234"
+    mem = HealerMemoryStore(
+        drive_state_store=drive_store,
+        local_root=tmp_path / "temp" / "healer_memory",
+    )
+
+    with patch("clipforge.storage.gdrive.MediaIoBaseDownload", _FakeMediaDownloader):
+        # 1. Rolling 150-entry cap + strict redaction
+        for i in range(160):
+            mem.append_activity(
+                event_type="stage2-edit",
+                workflow="ClipForge Daily Edit Window (5 AM)",
+                status="success",
+                summary=f"run {i} Bearer mySuperSecretBearerToken999 token={' '.join(leaked_tokens)}",
+                run_id=1000 + i,
+                details={"oauth": json.dumps({"client_secret": gocsp_secret}), "Cookie": "SID=secretCookie"},
+            )
+        entries = mem.load_activity_log()
+        assert len(entries) == MAX_ACTIVITY_LOG_ENTRIES
+        assert entries[0]["run_id"] == "1010"
+        assert entries[-1]["run_id"] == "1159"
+
+        # 2. Incident history + last_context + verified playbook on Drive
+        mem.record_incident_occurrence(
+            error_signature="sig308test",
+            run_id=501,
+            workflow="Upload Scheduler",
+            commit_sha="deadbeef",
+            diagnosis="Bearer token leaked in debug trace: " + leaked_tokens[0],
+            attempted_fix_summary="Patched transport",
+            modified_files=["clipforge/storage/gdrive.py"],
+            outcome="ai_fixed",
+        )
+        mem.write_last_context(
+            error_signature="sig308test",
+            traceback_excerpt="Authorization: Bearer VerySecretBearer12345\n" + leaked_tokens[2],
+            activity_entries=entries[-5:],
+        )
+        mem.save_verified_playbook(
+            error_signature="sig308test",
+            category=CODE_BUG,
+            title="Fix 308",
+            root_cause="Strip 308 from redirect_codes " + leaked_tokens[4],
+            solution_type="code_patch",
+            target_files=["clipforge/storage/gdrive.py"],
+            patch_diff="--- a/clipforge/storage/gdrive.py\n+++ b/clipforge/storage/gdrive.py\n",
+            fix_instructions="Strip 308",
+            verified_commit_sha="abc1234",
+            verified_tests=["tests/test_storage_and_quota.py"],
+        )
+
+        # Verify all Drive & local files exist AND contain zero leaked tokens
+        raw_local_dump = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace")
+            for p in (tmp_path / "temp" / "healer_memory").rglob("*")
+            if p.is_file()
+        )
+        for tok in leaked_tokens + [gocsp_secret, "mySuperSecretBearerToken999", "VerySecretBearer12345", "SID=secretCookie"]:
+            assert tok not in raw_local_dump, f"Secret leaked in local healer_memory: {tok}"
+
+        # Fresh HealerMemoryStore with empty local dir recovers from Drive nested folders
+        fresh_mem = HealerMemoryStore(
+            drive_state_store=drive_store,
+            local_root=tmp_path / "empty_local_cache",
+        )
+        assert len(fresh_mem.load_activity_log()) == MAX_ACTIVITY_LOG_ENTRIES
+        assert len(fresh_mem.load_incident_history("sig308test")) == 1
+        assert fresh_mem.load_playbook("sig308test") is not None
+
+    # 3. Local-only fallback + fail-safe record_repo_activity (never raises)
+    broken_store = MagicMock()
+    broken_store.pull_text.side_effect = RuntimeError("Drive offline")
+    broken_store.push_text.side_effect = RuntimeError("Drive offline")
+    res = record_repo_activity(
+        event_type="manual-clip",
+        workflow="ClipForge Manual Single-Video Clip",
+        status="success",
+        summary="Recorded safely offline",
+        repo_root=tmp_path,
+        drive_state_store=broken_store,
+    )
+    assert res is not None
+    assert (tmp_path / "temp" / "healer_memory" / "activity_log.jsonl").is_file()
+
+
+def test_healer_playbook_first_lookup_auto_learning_and_offset_shift_fallback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failed fixes NEVER create playbooks; verified fixes save & reuse playbooks before calling AI."""
+    repo_root = _make_mini_repo(tmp_path)
+    cfg = load_config(repo_root / "config.json")
+    cfg = replace(cfg, healer=replace(cfg.healer, mode="auto_push", max_attempts_per_error=10, notify_gmail_on_fix=False, notify_gmail_on_escalation=False))
+    _clear_all_ai_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-proj-" + "fake-key-for-test-only")
+
+    mem_store = HealerMemoryStore(local_root=repo_root / "temp" / "healer_memory")
+    mem_store.append_activity(
+        event_type="stage1-ingest",
+        workflow="ClipForge Daily Edit Window (5 AM)",
+        status="success",
+        summary="Ingested 2 clips prior to failure",
+        run_id=10,
+    )
+
+    fail_log = (
+        'Traceback (most recent call last):\n'
+        '  File "clipforge/scanner/demo.py", line 2, in divide\n'
+        "    return total / count\n"
+        "ZeroDivisionError: division by zero\n"
+    )
+    bad_patch = json.dumps(
+        {
+            "diagnosis": "Broken fix",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / count",
+                    "replace": "    return total / (count - 1)",
+                }
+            ],
+        }
+    )
+    good_patch = json.dumps(
+        {
+            "diagnosis": "Guard count == 0 before division",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / count",
+                    "replace": "    return 0.0 if count == 0 else total / count",
+                }
+            ],
+        }
+    )
+
+    prompts_seen: list[str] = []
+
+    def _make_llm(payload_json: str) -> UniversalLLMClient:
+        def _fake_chat_json(*, system_prompt: str, user_prompt: str, **_kw: object) -> Any:
+            prompts_seen.append(user_prompt)
+            m = MagicMock()
+            m.parsed_json = json.loads(payload_json)
+            return m
+
+        c = UniversalLLMClient(AIConfig(provider="openai", api_key="sk-proj-" + "fake"))
+        c.chat_json = _fake_chat_json  # type: ignore[method-assign]
+        return c
+
+    parsed_probe = parse_log_text(fail_log, repo="example-org/clipforge-private", run_id=1)
+    sig = compute_error_signature(parsed_probe, classify_failure(parsed_probe))
+
+    # 1. Failed verification MUST NOT create a playbook
+    rep_fail = heal_failed_run(
+        cfg=cfg,
+        repo="example-org/clipforge-private",
+        run_id=101,
+        repo_root=repo_root,
+        raw_log_override=fail_log,
+        llm_client=_make_llm(bad_patch),
+        memory_store=mem_store,
+        verification_runner=lambda r, files: VerificationResult(False, True, False, True, "pytest", "AssertionError"),
+    )
+    assert rep_fail.status == "verification_failed"
+    assert mem_store.load_playbook(sig) is None
+    assert mem_store.load_incident_history(sig)[-1]["outcome"] == "verification_failed"
+
+    # 2. Passed AI fix saves a verified playbook and records repo activity + incident context
+    rep_ai = heal_failed_run(
+        cfg=cfg,
+        repo="example-org/clipforge-private",
+        run_id=102,
+        repo_root=repo_root,
+        raw_log_override=fail_log,
+        llm_client=_make_llm(good_patch),
+        memory_store=mem_store,
+        verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        rollout_runner=lambda **_kw: ("auto_pushed", "sha_ai_fix", None, True),
+    )
+    assert rep_ai.status == "auto_pushed"
+    assert rep_ai.playbook_reused is False
+    # Prompt saw both prior activity timeline and prior verification_failed incident
+    assert "Ingested 2 clips prior to failure" in prompts_seen[-1]
+    assert "outcome=verification_failed" in prompts_seen[-1]
+
+    saved_pb = mem_store.load_playbook(sig)
+    assert saved_pb is not None
+    assert saved_pb["success_count"] == 1
+    assert saved_pb["verified_commit_sha"] == "sha_ai_fix"
+    assert "-    return total / count" in saved_pb["patch_diff"]
+
+    # 3. Reset buggy demo.py -> recurring run reuses verified playbook WITHOUT calling AI!
+    (repo_root / "clipforge" / "scanner" / "demo.py").write_text(
+        "def divide(total: float, count: int) -> float:\n    return total / count\n",
+        encoding="utf-8",
+    )
+    unconfigured_llm = MagicMock()
+    unconfigured_llm.is_configured = False
+    unconfigured_llm.chat_json.side_effect = AssertionError("LLM must not be called when playbook matches!")
+
+    rep_pb = heal_failed_run(
+        cfg=cfg,
+        repo="example-org/clipforge-private",
+        run_id=103,
+        repo_root=repo_root,
+        raw_log_override=fail_log,
+        llm_client=unconfigured_llm,
+        memory_store=mem_store,
+        verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        rollout_runner=lambda **_kw: ("auto_pushed", "sha_pb_reuse", None, True),
+    )
+    assert rep_pb.status == "auto_pushed"
+    assert rep_pb.playbook_reused is True
+    assert "0.0 if count == 0" in (repo_root / "clipforge" / "scanner" / "demo.py").read_text(encoding="utf-8")
+    assert mem_store.load_playbook(sig)["success_count"] == 2
+    assert mem_store.load_incident_history(sig)[-1]["outcome"] == "playbook_applied"
+
+    # 4. Line/text shifted so playbook snippet fails -> falls back to AI with playbook_hint
+    (repo_root / "clipforge" / "scanner" / "demo.py").write_text(
+        "# refactored signature\ndef divide(total: float, count: int) -> float:\n    return total / int(count)\n",
+        encoding="utf-8",
+    )
+    adapted_patch = json.dumps(
+        {
+            "diagnosis": "Adapted playbook guard to int(count)",
+            "edits": [
+                {
+                    "path": "clipforge/scanner/demo.py",
+                    "search": "    return total / int(count)",
+                    "replace": "    return 0.0 if int(count) == 0 else total / int(count)",
+                }
+            ],
+        }
+    )
+    rep_adapt = heal_failed_run(
+        cfg=cfg,
+        repo="example-org/clipforge-private",
+        run_id=104,
+        repo_root=repo_root,
+        raw_log_override=fail_log,
+        llm_client=_make_llm(adapted_patch),
+        memory_store=mem_store,
+        verification_runner=lambda r, files: VerificationResult(True, True, True, True),
+        rollout_runner=lambda **_kw: ("auto_pushed", "sha_adapt", None, True),
+    )
+    assert rep_adapt.status == "auto_pushed"
+    assert rep_adapt.playbook_reused is False
+    assert "Previously Verified Playbook" in prompts_seen[-1]
+    assert mem_store.load_playbook(sig)["success_count"] == 3

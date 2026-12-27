@@ -7,6 +7,7 @@ import ssl
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httplib2
 import pytest
 
 from clipforge.config import DriveConfig, StorageConfig, load_config
@@ -419,3 +420,75 @@ def test_drive_client_rebuilds_transport_and_recovers_from_socket_errors(tmp_pat
     assert res_out["id"] == "resumable_ok_1"
     assert resumable_attempts["calls"] == 2
     assert client._rebuild_count == 7
+
+
+def test_build_drive_service_strips_http_308_and_never_retries_redirect_missing_location(
+    tmp_path: Path,
+) -> None:
+    """build_drive_service strips 308 from httplib2 redirect_codes and never retries RedirectMissingLocation."""
+    from google.oauth2.credentials import Credentials
+
+    from clipforge.storage.gdrive import _is_transient_drive_error, build_drive_service
+
+    drive_cfg = DriveConfig(
+        credentials_file=tmp_path / "credentials.json",
+        token_file=tmp_path / "token.json",
+    )
+    fake_creds = MagicMock(spec=Credentials)
+    fake_creds.expired = False
+
+    with patch("clipforge.storage.gdrive.load_drive_credentials", return_value=fake_creds):
+        with patch("clipforge.storage.gdrive.build") as mock_build:
+            mock_build.side_effect = lambda *_a, **kw: MagicMock(_http=kw["http"])
+            svc = build_drive_service(drive_cfg, allow_interactive_oauth=False, http_timeout=30.0)
+
+    raw_http = svc._http.http
+    assert 308 not in raw_http.redirect_codes
+
+    # Also verify _rebuild_service uses the same safe transport
+    client = GoogleDriveClient(
+        service=svc,
+        config=drive_cfg,
+        max_attempts=4,
+        sleep_fn=lambda _s: None,
+    )
+    # Create dummy credentials file so _rebuild_service takes build_drive_service branch
+    drive_cfg.token_file.write_text("{}", encoding="utf-8")
+    with patch("clipforge.storage.gdrive.load_drive_credentials", return_value=fake_creds):
+        with patch("clipforge.storage.gdrive.build") as mock_build:
+            mock_build.side_effect = lambda *_a, **kw: MagicMock(_http=kw["http"])
+            client._rebuild_service()
+    assert 308 not in client.service._http.http.redirect_codes
+
+    # Deterministic RedirectMissingLocation must NEVER be classified or retried as transient
+    exc = httplib2.RedirectMissingLocation(
+        "Redirected but the response is missing a Location: header.",
+        response={"status": "308"},
+        content=b"",
+    )
+    assert _is_transient_drive_error(exc) is False
+
+    attempts = {"execute": 0, "chunk": 0}
+    rebuilds_before = client._rebuild_count
+
+    def _failing_factory() -> object:
+        attempts["execute"] += 1
+        raise exc
+
+    with pytest.raises(httplib2.RedirectMissingLocation):
+        client._execute_with_retry(_failing_factory)
+    assert attempts["execute"] == 1
+    assert client._rebuild_count == rebuilds_before
+
+    class _Bad308ChunkReq:
+        resumable = object()
+        resumable_uri = "https://upload.googleapis.com/resumable/session_308"
+
+        def next_chunk(self, http: object = None) -> tuple[None, dict]:
+            attempts["chunk"] += 1
+            raise exc
+
+    with pytest.raises(httplib2.RedirectMissingLocation):
+        client._execute_single_request(_Bad308ChunkReq())
+    assert attempts["chunk"] == 1
+    assert client._rebuild_count == rebuilds_before

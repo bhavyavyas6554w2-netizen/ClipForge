@@ -25,6 +25,13 @@ from clipforge.healer.log_parser import (
     parse_log_text,
     scrub_log_text,
 )
+from clipforge.healer.memory import (
+    HEALER_MEMORY_ROOT_FOLDER,
+    MAX_ACTIVITY_LOG_ENTRIES,
+    HealerMemoryStore,
+    build_healer_memory_store,
+    record_repo_activity,
+)
 from clipforge.healer.patcher import (
     PatchResult,
     PatchValidationError,
@@ -42,7 +49,10 @@ __all__ = [
     "CODE_BUG",
     "DEPENDENCY_OR_YTDLP_ERROR",
     "FailureClassification",
+    "HEALER_MEMORY_ROOT_FOLDER",
+    "HealerMemoryStore",
     "HealerReport",
+    "MAX_ACTIVITY_LOG_ENTRIES",
     "MAX_ERROR_TAIL_BYTES",
     "ParsedFailureLog",
     "PatchResult",

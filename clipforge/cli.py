@@ -20,6 +20,7 @@ from clipforge.campaigns import (
     update_submission_status,
 )
 from clipforge.config import DEFAULT_CONFIG_PATH, load_config
+from clipforge.healer.memory import record_repo_activity
 from clipforge.scanner import (
     download_video,
     extract_best_moments,
@@ -52,6 +53,35 @@ def _configure_logging(verbose: bool) -> None:
         level=level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
+
+
+def _record_cli_activity(
+    *,
+    cfg: object,
+    config_path: Path | None,
+    event_type: str,
+    workflow: str,
+    status: str,
+    summary: str,
+    dry_run: bool = False,
+    details: dict[str, object] | None = None,
+) -> None:
+    """Fail-safe CLI activity timeline recorder for healer context."""
+    if dry_run:
+        return
+    try:
+        repo_root = config_path.resolve().parent if config_path is not None else Path.cwd()
+        record_repo_activity(
+            event_type=event_type,
+            workflow=workflow,
+            status=status,
+            summary=summary,
+            details=details,
+            cfg=cfg,  # type: ignore[arg-type]
+            repo_root=repo_root,
+        )
+    except Exception:
+        pass
 
 
 def _serialize_item(obj: object) -> str:
@@ -998,12 +1028,36 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "direct-upload":
         assert cfg.drive is not None
-        report = run_direct_upload(
+        try:
+            report = run_direct_upload(
+                cfg=cfg,
+                folder_override=args.folder,
+                max_uploads_override=args.max_uploads,
+                platforms_override=args.platforms,
+                delete_after_upload_override=args.delete_after_upload,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="direct-upload",
+                workflow="ClipForge Direct Upload",
+                status="failure",
+                summary=f"direct-upload crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
+        _record_cli_activity(
             cfg=cfg,
-            folder_override=args.folder,
-            max_uploads_override=args.max_uploads,
-            platforms_override=args.platforms,
-            delete_after_upload_override=args.delete_after_upload,
+            config_path=args.config,
+            event_type="direct-upload",
+            workflow="ClipForge Direct Upload",
+            status="success" if report.failed_count == 0 else "partial_failure",
+            summary=(
+                f"Direct upload folder={args.folder or 'CVideo'} processed={report.processed_count} "
+                f"uploaded={report.uploaded_count} failed={report.failed_count}."
+            ),
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
@@ -1027,27 +1081,69 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "schedule-slot":
-        report = run_next_upload_slot(
+        try:
+            report = run_next_upload_slot(
+                cfg=cfg,
+                source=args.source,
+                local_cclips_dir=args.cclips_dir,
+                local_pclips_dir=args.pclips_dir,
+                platforms=args.platforms,
+                force_window=args.force_window,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="upload-scheduler",
+                workflow="ClipForge Upload Scheduler",
+                status="failure",
+                summary=f"schedule-slot crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
+        _record_cli_activity(
             cfg=cfg,
-            source=args.source,
-            local_cclips_dir=args.cclips_dir,
-            local_pclips_dir=args.pclips_dir,
-            platforms=args.platforms,
-            force_window=args.force_window,
+            config_path=args.config,
+            event_type="upload-scheduler",
+            workflow="ClipForge Upload Scheduler",
+            status=str(report.status or "completed"),
+            summary=f"schedule-slot source={args.source} clip={report.clip_id or 'none'} status={report.status}.",
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
         return 0
 
     if args.command == "schedule-day":
-        report = run_daily_upload_batch(
+        try:
+            report = run_daily_upload_batch(
+                cfg=cfg,
+                source=args.source,
+                local_cclips_dir=args.cclips_dir,
+                local_pclips_dir=args.pclips_dir,
+                platforms=args.platforms,
+                force_window=args.force_window,
+                wait_cadence=args.wait_cadence,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="upload-scheduler",
+                workflow="ClipForge Upload Scheduler",
+                status="failure",
+                summary=f"schedule-day crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
+        _record_cli_activity(
             cfg=cfg,
-            source=args.source,
-            local_cclips_dir=args.cclips_dir,
-            local_pclips_dir=args.pclips_dir,
-            platforms=args.platforms,
-            force_window=args.force_window,
-            wait_cadence=args.wait_cadence,
+            config_path=args.config,
+            event_type="upload-scheduler",
+            workflow="ClipForge Upload Scheduler",
+            status="success",
+            summary=f"schedule-day source={args.source} processed={len(report.slots)} slots.",
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
@@ -1091,43 +1187,115 @@ def main(argv: list[str] | None = None) -> int:
             if args.max_wall_minutes is not None
             else float(cfg.storage.soft_timeout_minutes if cfg.storage else 270.0)
         )
-        report = run_stage1_ingest(
+        try:
+            report = run_stage1_ingest(
+                cfg=cfg,
+                force_window=args.force_window,
+                upload_drive=not args.local_only,
+                dry_run=args.dry_run,
+                max_wall_minutes=wall_mins,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="stage1-ingest",
+                workflow="ClipForge Daily Edit Window (5 AM)",
+                status="failure",
+                summary=f"stage1-ingest crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
+        _record_cli_activity(
             cfg=cfg,
-            force_window=args.force_window,
-            upload_drive=not args.local_only,
+            config_path=args.config,
+            event_type="stage1-ingest",
+            workflow="ClipForge Daily Edit Window (5 AM)",
+            status=str(report.get("status") or "completed"),
+            summary=(
+                f"stage1-ingest clips={report.get('clips_extracted', 0)} "
+                f"uploaded={report.get('aclips_uploaded', 0)}."
+            ),
             dry_run=args.dry_run,
-            max_wall_minutes=wall_mins,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
     if args.command == "stage2-plan":
-        report = stage2_plan(
-            cfg=cfg,
-            run_id=args.run_id,
-            max_clips=args.max_clips,
-            manifest_output=args.manifest,
-            github_output_path=args.github_output,
-            dry_run=args.dry_run,
-        )
+        try:
+            report = stage2_plan(
+                cfg=cfg,
+                run_id=args.run_id,
+                max_clips=args.max_clips,
+                manifest_output=args.manifest,
+                github_output_path=args.github_output,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="stage2-edit",
+                workflow="ClipForge Daily Edit Window (5 AM)",
+                status="failure",
+                summary=f"stage2-plan crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
     if args.command == "stage2-worker":
-        report = stage2_worker(
-            cfg=cfg,
-            run_id=args.run_id,
-            worker_index=args.worker_index,
-            plan_file=args.plan_file,
-            dry_run=args.dry_run,
-        )
+        try:
+            report = stage2_worker(
+                cfg=cfg,
+                run_id=args.run_id,
+                worker_index=args.worker_index,
+                plan_file=args.plan_file,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="stage2-edit",
+                workflow="ClipForge Daily Edit Window (5 AM)",
+                status="failure",
+                summary=f"stage2-worker w{args.worker_index} crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
         print(json.dumps(report, indent=2, ensure_ascii=False))
         return 0
 
     if args.command == "stage2-finalize":
-        report = stage2_finalize(
+        try:
+            report = stage2_finalize(
+                cfg=cfg,
+                run_id=args.run_id,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="stage2-edit",
+                workflow="ClipForge Daily Edit Window (5 AM)",
+                status="failure",
+                summary=f"stage2-finalize crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
+        _record_cli_activity(
             cfg=cfg,
-            run_id=args.run_id,
+            config_path=args.config,
+            event_type="stage2-edit",
+            workflow="ClipForge Daily Edit Window (5 AM)",
+            status="success",
+            summary=(
+                f"stage2-finalize run_id={args.run_id} merged_deltas={report.get('deltas_merged', 0)} "
+                f"new_clips={report.get('new_clip_entries', 0)}."
+            ),
             dry_run=args.dry_run,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
@@ -1136,11 +1304,23 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "analytics-sync" or (
         args.command == "analytics" and getattr(args, "analytics_action", None) == "sync"
     ):
-        snapshot = collect_analytics_snapshot(
-            cfg=cfg,
-            date_range=args.date_range,
-            dry_run=args.dry_run,
-        )
+        try:
+            snapshot = collect_analytics_snapshot(
+                cfg=cfg,
+                date_range=args.date_range,
+                dry_run=args.dry_run,
+            )
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="analytics-sync",
+                workflow="ClipForge Analytics Sync",
+                status="failure",
+                summary=f"analytics-sync crashed: {type(exc).__name__}: {exc}",
+                dry_run=args.dry_run,
+            )
+            raise
         out_path: Path = args.output
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1155,6 +1335,19 @@ def main(argv: list[str] | None = None) -> int:
                 saved_to_drive = True
             except Exception as exc:
                 logger.warning("Could not save analytics_snapshot.json to Drive _clipforge_state: %s", exc)
+
+        _record_cli_activity(
+            cfg=cfg,
+            config_path=args.config,
+            event_type="analytics-sync",
+            workflow="ClipForge Analytics Sync",
+            status="success",
+            summary=(
+                f"analytics-sync range={snapshot['date_range']} views={snapshot['total']['kpis']['views']['value']} "
+                f"sources={','.join(snapshot.get('connected_sources') or []) or 'none'}."
+            ),
+            dry_run=args.dry_run,
+        )
 
         print(
             json.dumps(
@@ -1272,12 +1465,41 @@ def main(argv: list[str] | None = None) -> int:
                 cleanup_source=bool(args.cleanup_source),
             )
         except (ValueError, json.JSONDecodeError, FileNotFoundError) as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="manual-clip",
+                workflow="ClipForge Manual Single-Video Clip",
+                status="failure",
+                summary=f"manual-clip failed: {type(exc).__name__}: {exc}",
+            )
             print(f"Manual clip error: {exc}", file=sys.stderr)
             return 1
+        except Exception as exc:
+            _record_cli_activity(
+                cfg=cfg,
+                config_path=args.config,
+                event_type="manual-clip",
+                workflow="ClipForge Manual Single-Video Clip",
+                status="failure",
+                summary=f"manual-clip crashed: {type(exc).__name__}: {exc}",
+            )
+            raise
+        yt_ok = not (
+            report.auto_upload
+            and report.youtube_uploads
+            and any(not u.get("success") for u in report.youtube_uploads)
+        )
+        _record_cli_activity(
+            cfg=cfg,
+            config_path=args.config,
+            event_type="manual-clip",
+            workflow="ClipForge Manual Single-Video Clip",
+            status="success" if yt_ok else "partial_failure",
+            summary=f"manual-clip edited={len(report.edited_clips)} upload_drive={bool(args.upload_drive)}.",
+        )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
-        if report.auto_upload and report.youtube_uploads and any(
-            not u.get("success") for u in report.youtube_uploads
-        ):
+        if not yt_ok:
             return 1
         return 0
 

@@ -141,6 +141,17 @@ _TRANSIENT_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
 # Priority 4: Code bugs, Python exceptions, FFmpeg filter bugs, test failures.
 _CODE_BUG_RULES: tuple[tuple[str, re.Pattern[str], str], ...] = (
     (
+        "http_transport_protocol_bug",
+        re.compile(
+            r"(?i)(?:RedirectMissingLocation|"
+            r"httplib2\.error\.[A-Za-z0-9_]+|"
+            r"googleapiclient\.errors\.ResumableUploadError|"
+            r"Redirected but the response is missing a Location|"
+            r"308\s+Resume\s+Incomplete)"
+        ),
+        "Deterministic HTTP/Drive client transport bug (e.g. httplib2 308 redirect handling).",
+    ),
+    (
         "python_exception",
         re.compile(
             r"\b(?:AttributeError|KeyError|TypeError|ValueError|IndexError|NameError|"
