@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import tempfile
 from dataclasses import asdict, dataclass, field, replace
@@ -123,6 +124,11 @@ def validate_manual_video_url(url: str) -> str:
         allow_private_ips=False,
         disallow_credentials=True,
     )
+    parsed = urlsplit(validated)
+    host = (parsed.hostname or "").lower()
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}:
+        if parsed.path.rstrip("/") == "/playlist" and "v" not in parse_qs(parsed.query):
+            raise ValueError("Playlist URLs without a specific video ID are not supported in Manual Clipping Mode.")
     return validated
 
 
@@ -155,14 +161,19 @@ def _clamp_float(value: Any, min_val: float, max_val: float, default: float) -> 
         num = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(num):
+        return default
     return max(min_val, min(max_val, num))
 
 
 def _clamp_int(value: Any, min_val: int, max_val: int, default: int) -> int:
     try:
-        num = int(round(float(value)))
+        fval = float(value)
     except (TypeError, ValueError):
         return default
+    if not math.isfinite(fval):
+        return default
+    return max(min_val, min(max_val, int(round(fval))))
     return max(min_val, min(max_val, num))
 
 
@@ -627,17 +638,31 @@ def run_manual_clip(
     assert cfg.moments is not None and cfg.editor is not None and cfg.uploader is not None
 
     clean_url = validate_manual_video_url(url)
-    eff_max_clips = int(max_clips)
+    try:
+        eff_max_clips = int(max_clips)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("max_clips must be an integer >= 1.") from exc
     if eff_max_clips < 1:
         raise ValueError("max_clips must be at least 1.")
+    eff_max_clips = min(500, eff_max_clips)
 
     eff_min = float(min_duration) if min_duration is not None else float(cfg.moments.min_clip_seconds)
     eff_max = float(max_duration) if max_duration is not None else float(cfg.moments.max_clip_seconds)
-    if eff_min <= 0 or eff_max < eff_min:
+    if (
+        not math.isfinite(eff_min)
+        or not math.isfinite(eff_max)
+        or eff_min <= 0
+        or eff_max < eff_min
+        or eff_min > 600
+        or eff_max > 600
+    ):
         raise ValueError(
             f"Invalid clip duration bounds: min_duration={eff_min}s, max_duration={eff_max}s."
         )
-    eff_target = max(eff_min, min(eff_max, float(cfg.moments.target_clip_seconds)))
+    raw_target = float(cfg.moments.target_clip_seconds)
+    if not math.isfinite(raw_target):
+        raw_target = 0.5 * (eff_min + eff_max)
+    eff_target = max(eff_min, min(eff_max, raw_target))
 
     eff_cfg = merge_manual_style_overrides(cfg, config_override)
     assert eff_cfg.editor is not None and eff_cfg.moments is not None and eff_cfg.uploader is not None

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import tempfile
+import threading
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -124,6 +126,20 @@ def _empty_history_doc() -> dict[str, Any]:
     }
 
 
+_DIRECT_UPLOAD_LOCK_GUARD = threading.Lock()
+_DIRECT_UPLOAD_LOCKS: dict[tuple[str, str], threading.RLock] = {}
+
+
+def _get_direct_upload_lock(folder_id: str, history_filename: str) -> threading.RLock:
+    key = (str(folder_id or ""), str(history_filename or ""))
+    with _DIRECT_UPLOAD_LOCK_GUARD:
+        lock = _DIRECT_UPLOAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _DIRECT_UPLOAD_LOCKS[key] = lock
+        return lock
+
+
 def _normalize_history_doc(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         return _empty_history_doc()
@@ -133,8 +149,12 @@ def _normalize_history_doc(raw: Any) -> dict[str, Any]:
         for item in records_raw:
             if isinstance(item, dict):
                 records.append(dict(item))
+    try:
+        schema_ver = int(raw.get("schema_version") or HISTORY_SCHEMA_VERSION)
+    except (TypeError, ValueError):
+        schema_ver = HISTORY_SCHEMA_VERSION
     return {
-        "schema_version": int(raw.get("schema_version") or HISTORY_SCHEMA_VERSION),
+        "schema_version": schema_ver,
         "updated_at": str(raw.get("updated_at") or datetime.now(timezone.utc).isoformat()),
         "records": records,
     }
@@ -455,291 +475,304 @@ def run_direct_upload(
         platforms_override=platforms_override,
     )
 
-    raw_history = state_store.pull_json(history_filename)
-    history_doc = _normalize_history_doc(raw_history)
-    records: list[dict[str, Any]] = history_doc["records"]
+    upload_lock = _get_direct_upload_lock(folder_id, history_filename)
+    with upload_lock:
+        try:
+            raw_history = state_store.pull_json(history_filename)
+        except Exception as exc:
+            logger.warning(
+                "Corrupt or unreadable %s (%s); starting with empty history document.",
+                history_filename,
+                redact_secrets(str(exc)),
+            )
+            raw_history = {}
+        history_doc = _normalize_history_doc(raw_history)
+        records: list[dict[str, Any]] = history_doc["records"]
 
-    all_files = client.list_files(folder_id, order_by="createdTime asc")
-    video_files = [f for f in all_files if _is_video_drive_file(f)]
-    sidecars_by_stem = _index_sidecar_jsons(all_files)
+        all_files = client.list_files(folder_id, order_by="createdTime asc")
+        video_files = [f for f in all_files if _is_video_drive_file(f)]
+        sidecars_by_stem = _index_sidecar_jsons(all_files)
 
-    if not video_files:
+        if not video_files:
+            return DirectUploadReport(
+                executed=True,
+                dry_run=dry_run,
+                drive_folder=folder_name,
+                drive_folder_id=folder_id,
+                history_filename=history_filename,
+                total_videos_found=0,
+                skipped_count=0,
+                processed_count=0,
+                uploaded_count=0,
+                partial_count=0,
+                failed_count=0,
+                deleted_count=0,
+                reason=f"No video files found in Drive folder '{folder_name}'.",
+                items=[],
+            )
+
+        def _save_history() -> None:
+            if dry_run:
+                return
+            history_doc["updated_at"] = datetime.now(timezone.utc).isoformat()
+            state_store.push_json(
+                history_filename,
+                history_doc,
+                app_properties={"kind": "direct_upload_history"},
+            )
+
+        items: list[DirectUploadItemResult] = []
+        skipped_count = 0
+        processed_count = 0
+        uploaded_count = 0
+        partial_count = 0
+        failed_count = 0
+        deleted_count = 0
+
+        for vf in video_files:
+            fingerprint = compute_drive_file_fingerprint(vf)
+            existing_rec = _find_history_record(records, vf, fingerprint)
+            already_done = {
+                str(p).strip().lower()
+                for p in (existing_rec.get("uploaded_platforms") or [])
+                if str(p).strip()
+            } if existing_rec and isinstance(existing_rec.get("uploaded_platforms"), (list, tuple)) else set()
+
+            prev_targets = {
+                str(p).strip().lower()
+                for p in (existing_rec.get("target_platforms") or [])
+                if str(p).strip()
+            } if existing_rec and isinstance(existing_rec.get("target_platforms"), (list, tuple)) else set()
+
+            already_completed_for_targets = bool(
+                existing_rec
+                and existing_rec.get("status") == "completed"
+                and (
+                    set(target_platforms).issubset(already_done)
+                    or set(target_platforms).issubset(prev_targets)
+                )
+            )
+            remaining_platforms = [p for p in target_platforms if p not in already_done]
+
+            if already_completed_for_targets or not remaining_platforms:
+                skipped_count += 1
+                items.append(
+                    DirectUploadItemResult(
+                        drive_file_id=vf.id,
+                        filename=vf.name,
+                        action="skipped_duplicate",
+                        status="skipped_already_uploaded",
+                        md5_checksum=vf.md5_checksum,
+                        fingerprint=fingerprint,
+                        target_platforms=list(target_platforms),
+                        attempted_platforms=[],
+                        uploaded_platforms=sorted(already_done),
+                    )
+                )
+                continue
+
+            if processed_count >= max_uploads:
+                break
+
+            processed_count += 1
+
+            sidecar_file = sidecars_by_stem.get(Path(vf.name).stem.strip().lower())
+            sidecar_data: dict[str, Any] = {}
+            if sidecar_file is not None:
+                try:
+                    loaded_sc = client.read_json_file(sidecar_file.id)
+                    if isinstance(loaded_sc, dict):
+                        sidecar_data = loaded_sc
+                except Exception as exc:
+                    logger.warning(
+                        "Failed reading sidecar JSON '%s' for '%s': %s",
+                        sidecar_file.name,
+                        vf.name,
+                        redact_secrets(str(exc)),
+                    )
+
+            meta = resolve_direct_upload_metadata(
+                cfg,
+                vf,
+                sidecar=sidecar_data,
+                du_cfg=du_cfg,
+            )
+
+            if existing_rec is None:
+                record: dict[str, Any] = {
+                    "drive_file_id": vf.id,
+                    "filename": vf.name,
+                    "md5_checksum": vf.md5_checksum,
+                    "fingerprint": fingerprint,
+                    "size": vf.size,
+                    "target_platforms": list(target_platforms),
+                    "uploaded_platforms": [],
+                    "platform_post_ids": {},
+                    "platform_urls": {},
+                    "uploaded_at": None,
+                    "status": "pending",
+                    "deleted_from_drive": False,
+                    "last_error": None,
+                }
+                records.append(record)
+            else:
+                record = existing_rec
+                record["drive_file_id"] = vf.id
+                record["filename"] = vf.name
+                if vf.md5_checksum:
+                    record["md5_checksum"] = vf.md5_checksum
+                record["target_platforms"] = sorted(set(prev_targets) | set(target_platforms))
+                if not isinstance(record.get("uploaded_platforms"), list):
+                    record["uploaded_platforms"] = list(already_done)
+                if not isinstance(record.get("platform_post_ids"), dict):
+                    record["platform_post_ids"] = {}
+                if not isinstance(record.get("platform_urls"), dict):
+                    record["platform_urls"] = {}
+
+            platform_results: list[PlatformUploadResult] = []
+            active_failures: list[str] = []
+
+            with tempfile.TemporaryDirectory(prefix="clipforge_direct_") as tmp_dir_str:
+                tmp_dir = Path(tmp_dir_str)
+                safe_name = sanitize_filename_component(vf.name, fallback="video.mp4", allow_spaces=True)
+                local_video = ensure_within_dir(tmp_dir / safe_name, tmp_dir)
+
+                try:
+                    if dry_run:
+                        local_video.write_bytes(b"")
+                    else:
+                        client.download_file(vf.id, local_video)
+
+                    sub_cfg = cfg.editor.subtitles if cfg.editor is not None else None
+                    prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
+                    prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
+                    custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
+                    for plat in remaining_platforms:
+                        res_list = upload_to_platforms(
+                            video_path=local_video,
+                            metadata=meta,
+                            uploader_cfg=cfg.uploader,
+                            platforms=[plat],
+                            dry_run=dry_run,
+                            youtube_service=youtube_service,
+                            http_session=http_session,
+                            custom_platforms=cfg.custom_platforms,
+                            profanity_enabled=prof_enabled,
+                            profanity_mode=prof_mode,
+                            custom_blocked_words=custom_words,
+                        )
+                        res = res_list[0]
+                        platform_results.append(res)
+
+                        if dry_run:
+                            continue
+
+                        if res.success:
+                            if plat not in record["uploaded_platforms"]:
+                                record["uploaded_platforms"].append(plat)
+                            if res.remote_id:
+                                record["platform_post_ids"][plat] = res.remote_id
+                            if res.remote_url:
+                                record["platform_urls"][plat] = res.remote_url
+                            record["last_error"] = None
+                        else:
+                            err_text = f"{plat}: {res.error or res.status or 'upload_failed'}"
+                            record["last_error"] = err_text
+                            norm_status = (res.status or "").strip().lower()
+                            if platforms_explicit or norm_status not in UNCONFIGURED_PLATFORM_STATUSES:
+                                active_failures.append(err_text)
+
+                        now_iso = datetime.now(timezone.utc).isoformat()
+                        record["uploaded_at"] = now_iso
+                        done_set = {p.strip().lower() for p in record["uploaded_platforms"] if p}
+                        if platforms_explicit:
+                            completed_now = all(p in done_set for p in target_platforms)
+                        else:
+                            completed_now = bool(done_set) and len(active_failures) == 0
+
+                        if completed_now:
+                            record["status"] = "completed"
+                        elif done_set:
+                            record["status"] = "partial"
+                        else:
+                            record["status"] = "failed"
+
+                        # Persist immediately after EVERY platform attempt so crashes/timeouts never lose progress.
+                        _save_history()
+                finally:
+                    local_video.unlink(missing_ok=True)
+
+            if dry_run:
+                items.append(
+                    DirectUploadItemResult(
+                        drive_file_id=vf.id,
+                        filename=vf.name,
+                        action="dry_run",
+                        status="dry_run",
+                        md5_checksum=vf.md5_checksum,
+                        fingerprint=fingerprint,
+                        target_platforms=list(target_platforms),
+                        attempted_platforms=list(remaining_platforms),
+                        uploaded_platforms=sorted(already_done),
+                        platform_results=platform_results,
+                    )
+                )
+                continue
+
+            done_after = {str(p).strip().lower() for p in record["uploaded_platforms"] if p}
+            all_succeeded = record.get("status") == "completed"
+            deleted_flag = False
+            if all_succeeded and delete_after_upload:
+                client.delete_clip_pair(
+                    vf.id,
+                    sidecar_file.id if sidecar_file is not None else None,
+                    permanent=True,
+                )
+                record["deleted_from_drive"] = True
+                deleted_flag = True
+                deleted_count += 1
+                _save_history()
+
+            if all_succeeded:
+                uploaded_count += 1
+                action = "uploaded"
+            elif done_after:
+                partial_count += 1
+                action = "partial"
+            else:
+                failed_count += 1
+                action = "failed"
+
+            items.append(
+                DirectUploadItemResult(
+                    drive_file_id=vf.id,
+                    filename=vf.name,
+                    action=action,
+                    status=str(record.get("status") or action),
+                    md5_checksum=vf.md5_checksum,
+                    fingerprint=fingerprint,
+                    target_platforms=list(target_platforms),
+                    attempted_platforms=list(remaining_platforms),
+                    uploaded_platforms=sorted(done_after),
+                    platform_results=platform_results,
+                    deleted_from_drive=deleted_flag,
+                    error=record.get("last_error"),
+                )
+            )
+
         return DirectUploadReport(
             executed=True,
             dry_run=dry_run,
             drive_folder=folder_name,
             drive_folder_id=folder_id,
             history_filename=history_filename,
-            total_videos_found=0,
-            skipped_count=0,
-            processed_count=0,
-            uploaded_count=0,
-            partial_count=0,
-            failed_count=0,
-            deleted_count=0,
-            reason=f"No video files found in Drive folder '{folder_name}'.",
-            items=[],
+            total_videos_found=len(video_files),
+            skipped_count=skipped_count,
+            processed_count=processed_count,
+            uploaded_count=uploaded_count,
+            partial_count=partial_count,
+            failed_count=failed_count,
+            deleted_count=deleted_count,
+            reason="dry_run" if dry_run else "completed",
+            items=items,
         )
-
-    def _save_history() -> None:
-        if dry_run:
-            return
-        history_doc["updated_at"] = datetime.now(timezone.utc).isoformat()
-        state_store.push_json(
-            history_filename,
-            history_doc,
-            app_properties={"kind": "direct_upload_history"},
-        )
-
-    items: list[DirectUploadItemResult] = []
-    skipped_count = 0
-    processed_count = 0
-    uploaded_count = 0
-    partial_count = 0
-    failed_count = 0
-    deleted_count = 0
-
-    for vf in video_files:
-        fingerprint = compute_drive_file_fingerprint(vf)
-        existing_rec = _find_history_record(records, vf, fingerprint)
-        already_done = {
-            str(p).strip().lower()
-            for p in (existing_rec.get("uploaded_platforms") or [])
-            if str(p).strip()
-        } if existing_rec else set()
-
-        prev_targets = {
-            str(p).strip().lower()
-            for p in (existing_rec.get("target_platforms") or [])
-            if str(p).strip()
-        } if existing_rec else set()
-
-        already_completed_for_targets = bool(
-            existing_rec
-            and existing_rec.get("status") == "completed"
-            and (
-                set(target_platforms).issubset(already_done)
-                or set(target_platforms).issubset(prev_targets)
-            )
-        )
-        remaining_platforms = [p for p in target_platforms if p not in already_done]
-
-        if already_completed_for_targets or not remaining_platforms:
-            skipped_count += 1
-            items.append(
-                DirectUploadItemResult(
-                    drive_file_id=vf.id,
-                    filename=vf.name,
-                    action="skipped_duplicate",
-                    status="skipped_already_uploaded",
-                    md5_checksum=vf.md5_checksum,
-                    fingerprint=fingerprint,
-                    target_platforms=list(target_platforms),
-                    attempted_platforms=[],
-                    uploaded_platforms=sorted(already_done),
-                )
-            )
-            continue
-
-        if processed_count >= max_uploads:
-            break
-
-        processed_count += 1
-
-        sidecar_file = sidecars_by_stem.get(Path(vf.name).stem.strip().lower())
-        sidecar_data: dict[str, Any] = {}
-        if sidecar_file is not None:
-            try:
-                loaded_sc = client.read_json_file(sidecar_file.id)
-                if isinstance(loaded_sc, dict):
-                    sidecar_data = loaded_sc
-            except Exception as exc:
-                logger.warning(
-                    "Failed reading sidecar JSON '%s' for '%s': %s",
-                    sidecar_file.name,
-                    vf.name,
-                    redact_secrets(str(exc)),
-                )
-
-        meta = resolve_direct_upload_metadata(
-            cfg,
-            vf,
-            sidecar=sidecar_data,
-            du_cfg=du_cfg,
-        )
-
-        if existing_rec is None:
-            record: dict[str, Any] = {
-                "drive_file_id": vf.id,
-                "filename": vf.name,
-                "md5_checksum": vf.md5_checksum,
-                "fingerprint": fingerprint,
-                "size": vf.size,
-                "target_platforms": list(target_platforms),
-                "uploaded_platforms": [],
-                "platform_post_ids": {},
-                "platform_urls": {},
-                "uploaded_at": None,
-                "status": "pending",
-                "deleted_from_drive": False,
-                "last_error": None,
-            }
-            records.append(record)
-        else:
-            record = existing_rec
-            record["drive_file_id"] = vf.id
-            record["filename"] = vf.name
-            if vf.md5_checksum:
-                record["md5_checksum"] = vf.md5_checksum
-            record["target_platforms"] = sorted(set(prev_targets) | set(target_platforms))
-            record.setdefault("uploaded_platforms", [])
-            record.setdefault("platform_post_ids", {})
-            record.setdefault("platform_urls", {})
-
-        platform_results: list[PlatformUploadResult] = []
-        active_failures: list[str] = []
-
-        with tempfile.TemporaryDirectory(prefix="clipforge_direct_") as tmp_dir_str:
-            tmp_dir = Path(tmp_dir_str)
-            safe_name = sanitize_filename_component(vf.name, fallback="video.mp4", allow_spaces=True)
-            local_video = ensure_within_dir(tmp_dir / safe_name, tmp_dir)
-
-            try:
-                if dry_run:
-                    local_video.write_bytes(b"")
-                else:
-                    client.download_file(vf.id, local_video)
-
-                sub_cfg = cfg.editor.subtitles if cfg.editor is not None else None
-                prof_enabled = bool(getattr(sub_cfg, "profanity_filter_enabled", True))
-                prof_mode = str(getattr(sub_cfg, "profanity_filter_mode", "mask"))
-                custom_words = tuple(getattr(sub_cfg, "custom_blocked_words", ()) or ())
-                for plat in remaining_platforms:
-                    res_list = upload_to_platforms(
-                        video_path=local_video,
-                        metadata=meta,
-                        uploader_cfg=cfg.uploader,
-                        platforms=[plat],
-                        dry_run=dry_run,
-                        youtube_service=youtube_service,
-                        http_session=http_session,
-                        custom_platforms=cfg.custom_platforms,
-                        profanity_enabled=prof_enabled,
-                        profanity_mode=prof_mode,
-                        custom_blocked_words=custom_words,
-                    )
-                    res = res_list[0]
-                    platform_results.append(res)
-
-                    if dry_run:
-                        continue
-
-                    if res.success:
-                        if plat not in record["uploaded_platforms"]:
-                            record["uploaded_platforms"].append(plat)
-                        if res.remote_id:
-                            record["platform_post_ids"][plat] = res.remote_id
-                        if res.remote_url:
-                            record["platform_urls"][plat] = res.remote_url
-                        record["last_error"] = None
-                    else:
-                        err_text = f"{plat}: {res.error or res.status or 'upload_failed'}"
-                        record["last_error"] = err_text
-                        norm_status = (res.status or "").strip().lower()
-                        if platforms_explicit or norm_status not in UNCONFIGURED_PLATFORM_STATUSES:
-                            active_failures.append(err_text)
-
-                    now_iso = datetime.now(timezone.utc).isoformat()
-                    record["uploaded_at"] = now_iso
-                    done_set = {p.strip().lower() for p in record["uploaded_platforms"] if p}
-                    if platforms_explicit:
-                        completed_now = all(p in done_set for p in target_platforms)
-                    else:
-                        completed_now = bool(done_set) and len(active_failures) == 0
-
-                    if completed_now:
-                        record["status"] = "completed"
-                    elif done_set:
-                        record["status"] = "partial"
-                    else:
-                        record["status"] = "failed"
-
-                    # Persist immediately after EVERY platform attempt so crashes/timeouts never lose progress.
-                    _save_history()
-            finally:
-                local_video.unlink(missing_ok=True)
-
-        if dry_run:
-            items.append(
-                DirectUploadItemResult(
-                    drive_file_id=vf.id,
-                    filename=vf.name,
-                    action="dry_run",
-                    status="dry_run",
-                    md5_checksum=vf.md5_checksum,
-                    fingerprint=fingerprint,
-                    target_platforms=list(target_platforms),
-                    attempted_platforms=list(remaining_platforms),
-                    uploaded_platforms=sorted(already_done),
-                    platform_results=platform_results,
-                )
-            )
-            continue
-
-        done_after = {str(p).strip().lower() for p in record["uploaded_platforms"] if p}
-        all_succeeded = record.get("status") == "completed"
-        deleted_flag = False
-        if all_succeeded and delete_after_upload:
-            client.delete_clip_pair(
-                vf.id,
-                sidecar_file.id if sidecar_file is not None else None,
-                permanent=True,
-            )
-            record["deleted_from_drive"] = True
-            deleted_flag = True
-            deleted_count += 1
-            _save_history()
-
-        if all_succeeded:
-            uploaded_count += 1
-            action = "uploaded"
-        elif done_after:
-            partial_count += 1
-            action = "partial"
-        else:
-            failed_count += 1
-            action = "failed"
-
-        items.append(
-            DirectUploadItemResult(
-                drive_file_id=vf.id,
-                filename=vf.name,
-                action=action,
-                status=str(record.get("status") or action),
-                md5_checksum=vf.md5_checksum,
-                fingerprint=fingerprint,
-                target_platforms=list(target_platforms),
-                attempted_platforms=list(remaining_platforms),
-                uploaded_platforms=sorted(done_after),
-                platform_results=platform_results,
-                deleted_from_drive=deleted_flag,
-                error=record.get("last_error"),
-            )
-        )
-
-    return DirectUploadReport(
-        executed=True,
-        dry_run=dry_run,
-        drive_folder=folder_name,
-        drive_folder_id=folder_id,
-        history_filename=history_filename,
-        total_videos_found=len(video_files),
-        skipped_count=skipped_count,
-        processed_count=processed_count,
-        uploaded_count=uploaded_count,
-        partial_count=partial_count,
-        failed_count=failed_count,
-        deleted_count=deleted_count,
-        reason="dry_run" if dry_run else "completed",
-        items=items,
-    )

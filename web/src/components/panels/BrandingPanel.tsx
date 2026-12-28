@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { ImagePlus, Replace, Trash2 } from 'lucide-react';
 import { LOGO_SHAPES, WATERMARK_POSITIONS } from '../../data/presets';
 import type { BrandLogoShape, ClipForgeConfig, WatermarkPosition } from '../../types/config';
@@ -12,13 +12,53 @@ import {
 
 const MAX_LOGO_TARGET_DIM = 256;
 const MAX_LOGO_DATA_URL_BYTES = 150 * 1024;
+const MAX_LOGO_UPLOAD_FILE_BYTES = 10 * 1024 * 1024;
 const ACCEPTED_LOGO_TYPES = new Set(['image/png', 'image/webp', 'image/jpeg', 'image/jpg']);
 
+async function hasValidImageMagicBytes(file: File): Promise<boolean> {
+  if (file.size < 8) return false;
+  const headerBuf = await file.slice(0, 16).arrayBuffer();
+  const bytes = new Uint8Array(headerBuf);
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  const isPng =
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a;
+  // JPEG: FF D8 FF
+  const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  // WebP: RIFF....WEBP
+  const isWebp =
+    bytes.length >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50;
+  return isPng || isJpeg || isWebp;
+}
+
 async function optimizeLogoFileToPngDataUrl(file: File): Promise<string> {
+  if (file.size <= 0) {
+    throw new Error('Uploaded image file is empty (0 bytes).');
+  }
+  if (file.size > MAX_LOGO_UPLOAD_FILE_BYTES) {
+    throw new Error('Image file exceeds 10 MB upload limit.');
+  }
   const mime = (file.type || '').toLowerCase();
   const extOk = /\.(png|webp|jpe?g)$/i.test(file.name);
-  if (mime && !ACCEPTED_LOGO_TYPES.has(mime) && !extOk) {
+  if ((mime && !ACCEPTED_LOGO_TYPES.has(mime)) || (!mime && !extOk)) {
     throw new Error('Please upload a PNG, WebP, or JPEG image.');
+  }
+  if (!(await hasValidImageMagicBytes(file))) {
+    throw new Error('File content is not a valid PNG, WebP, or JPEG image.');
   }
 
   const objectUrl = URL.createObjectURL(file);
@@ -30,8 +70,11 @@ async function optimizeLogoFileToPngDataUrl(file: File): Promise<string> {
       el.src = objectUrl;
     });
 
-    const srcW = Math.max(1, img.naturalWidth || img.width);
-    const srcH = Math.max(1, img.naturalHeight || img.height);
+    const srcW = img.naturalWidth || img.width;
+    const srcH = img.naturalHeight || img.height;
+    if (!Number.isFinite(srcW) || !Number.isFinite(srcH) || srcW <= 0 || srcH <= 0) {
+      throw new Error('Uploaded image has empty (0x0) dimensions.');
+    }
     const candidates = [MAX_LOGO_TARGET_DIM, 192, 128, 96];
 
     for (const maxDim of candidates) {
@@ -74,9 +117,19 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
   const { editor } = config;
   const { branding } = editor;
   const logoInputRef = useRef<HTMLInputElement>(null);
+  const logoBusyRef = useRef(false);
+  const logoSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const [logoDragActive, setLogoDragActive] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoOptimizing, setLogoOptimizing] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const targetW = editor.target_width || 1080;
   const targetH = editor.target_height || 1920;
@@ -130,22 +183,30 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
   };
 
   const handleProcessLogoFile = async (file: File) => {
+    if (logoBusyRef.current) return;
+    logoBusyRef.current = true;
+    const seq = ++logoSeqRef.current;
     setLogoError(null);
     setLogoOptimizing(true);
     try {
       const optimized = await optimizeLogoFileToPngDataUrl(file);
+      if (!mountedRef.current || seq !== logoSeqRef.current) return;
       updateBranding({ logo_data_url: optimized });
     } catch (err) {
+      if (!mountedRef.current || seq !== logoSeqRef.current) return;
       setLogoError(err instanceof Error ? err.message : 'Failed to process logo.');
     } finally {
-      setLogoOptimizing(false);
+      logoBusyRef.current = false;
+      if (mountedRef.current && seq === logoSeqRef.current) {
+        setLogoOptimizing(false);
+      }
     }
   };
 
   const handleLogoFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || logoBusyRef.current) return;
     await handleProcessLogoFile(file);
   };
 
@@ -154,7 +215,7 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
     e.stopPropagation();
     setLogoDragActive(false);
     const file = e.dataTransfer.files?.[0];
-    if (!file) return;
+    if (!file || logoBusyRef.current) return;
     await handleProcessLogoFile(file);
   };
 

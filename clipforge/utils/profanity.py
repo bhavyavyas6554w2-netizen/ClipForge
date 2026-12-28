@@ -6,6 +6,7 @@ post captions, hashtags, manual clips, and Drive CVideo direct-upload metadata.
 
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Iterable, Sequence
 
@@ -188,24 +189,72 @@ def normalize_profanity_mode(raw_mode: str | None, *, enabled: bool = True) -> s
     return cleaned if cleaned in VALID_PROFANITY_FILTER_MODES else "mask"
 
 
-def _compile_custom_regex(custom_blocked_words: Sequence[str] | None) -> re.Pattern[str] | None:
+_CUSTOM_TERM_CHUNK_SIZE = 150
+_MAX_CUSTOM_BLOCKED_TERMS = 2000
+
+
+def _normalize_custom_terms(custom_blocked_words: Sequence[str] | str | None) -> tuple[str, ...]:
     if not custom_blocked_words:
-        return None
-    escaped: list[str] = []
-    for raw in custom_blocked_words:
+        return ()
+    if isinstance(custom_blocked_words, (str, bytes)):
+        raw_items: Iterable[Any] = [custom_blocked_words]
+    else:
+        raw_items = custom_blocked_words
+    seen_lower: set[str] = set()
+    terms: list[str] = []
+    for raw in raw_items:
         term = str(raw or "").strip()
         if not term:
             continue
+        key = term.lower()
+        if key in seen_lower:
+            continue
+        seen_lower.add(key)
+        terms.append(term)
+        if len(terms) >= _MAX_CUSTOM_BLOCKED_TERMS:
+            break
+    # Sort longer terms first so multi-word phrases win cleanly
+    terms.sort(key=len, reverse=True)
+    return tuple(terms)
+
+
+@lru_cache(maxsize=64)
+def _compile_custom_patterns_cached(terms: tuple[str, ...]) -> tuple[re.Pattern[str], ...]:
+    if not terms:
+        return ()
+
+    def _build_part(term: str) -> str:
         pat = re.escape(term)
         if term[0].isalnum() and term[-1].isalnum():
-            escaped.append(rf"\b{pat}\b")
-        else:
-            escaped.append(pat)
-    if not escaped:
-        return None
-    # Sort longer terms first so multi-word phrases win cleanly
-    escaped.sort(key=len, reverse=True)
-    return re.compile("(?:" + "|".join(escaped) + ")", re.IGNORECASE)
+            return rf"\b{pat}\b"
+        return pat
+
+    compiled: list[re.Pattern[str]] = []
+    for i in range(0, len(terms), _CUSTOM_TERM_CHUNK_SIZE):
+        chunk = terms[i : i + _CUSTOM_TERM_CHUNK_SIZE]
+        escaped_chunk = [_build_part(t) for t in chunk]
+        try:
+            compiled.append(re.compile("(?:" + "|".join(escaped_chunk) + ")", re.IGNORECASE))
+        except re.error:
+            # Safe per-term fallback in case of pathological regex engine/group limit
+            for part in escaped_chunk:
+                try:
+                    compiled.append(re.compile(part, re.IGNORECASE))
+                except re.error:
+                    continue
+    return tuple(compiled)
+
+
+def _compile_custom_patterns(custom_blocked_words: Sequence[str] | str | None) -> tuple[re.Pattern[str], ...]:
+    terms = _normalize_custom_terms(custom_blocked_words)
+    if not terms:
+        return ()
+    return _compile_custom_patterns_cached(terms)
+
+
+def _compile_custom_regex(custom_blocked_words: Sequence[str] | str | None) -> re.Pattern[str] | None:
+    patterns = _compile_custom_patterns(custom_blocked_words)
+    return patterns[0] if patterns else None
 
 
 def _mask_profane_word(word: str) -> str:
@@ -254,15 +303,15 @@ def sanitize_text(
     if eff_mode == "off":
         return raw
 
-    custom_re = _compile_custom_regex(custom_blocked_words)
+    custom_patterns = _compile_custom_patterns(custom_blocked_words)
 
     if eff_mode == "mask":
         out = _DEFAULT_WORD_RE.sub(
             lambda m: _replace_match_mask(m, honor_allowlist=True),
             raw,
         )
-        if custom_re is not None:
-            out = custom_re.sub(lambda m: _replace_match_mask(m, honor_allowlist=False), out)
+        for pat in custom_patterns:
+            out = pat.sub(lambda m: _replace_match_mask(m, honor_allowlist=False), out)
         return out if preserve_newlines else " ".join(out.split()).strip()
 
     # mode == "remove"
@@ -271,8 +320,8 @@ def sanitize_text(
         return tok if tok.lower() in _SAFE_ALLOWLIST else ""
 
     out = _DEFAULT_WORD_RE.sub(_strip_default, raw)
-    if custom_re is not None:
-        out = custom_re.sub("", out)
+    for pat in custom_patterns:
+        out = pat.sub("", out)
 
     if preserve_newlines:
         cleaned_lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in out.splitlines()]
@@ -318,9 +367,9 @@ def contains_profanity(
     for m in _DEFAULT_WORD_RE.finditer(raw):
         if m.group(0).lower() not in _SAFE_ALLOWLIST:
             return True
-    custom_re = _compile_custom_regex(custom_blocked_words)
-    if custom_re is not None and custom_re.search(raw):
-        return True
+    for pat in _compile_custom_patterns(custom_blocked_words):
+        if pat.search(raw):
+            return True
     if check_hashtag_stems:
         body = raw.lstrip("#").lower()
         if body and body not in _SAFE_ALLOWLIST and _HASHTAG_STEM_RE.search(body):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -228,7 +229,22 @@ class SchedulerState:
 
     def save(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        self.state_file.write_text(json.dumps(self.data, indent=2), encoding="utf-8")
+        payload = json.dumps(self.data, indent=2)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.state_file.stem}_",
+            suffix=".tmp",
+            dir=str(self.state_file.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, self.state_file)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def entries_for_date(self, day_str: str) -> list[dict[str, Any]]:
         by_date = self.data.setdefault("uploads_by_date", {})
@@ -501,8 +517,8 @@ def plan_daily_uploads(
             )
         )
 
-    chosen_fresh_ids = {c.clip_id for c in chosen_fresh}
-    overflow = [c for c in sorted_cclips if c.clip_id not in chosen_fresh_ids]
+    chosen_fresh_objs = {id(c) for c in chosen_fresh}
+    overflow = [c for c in sorted_cclips if id(c) not in chosen_fresh_objs]
 
     aged = find_aged_backlog_items(
         sorted_pclips,

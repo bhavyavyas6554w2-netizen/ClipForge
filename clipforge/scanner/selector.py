@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,18 +87,20 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
     if value is None or value == "":
         return default
     try:
-        return float(value)
+        num = float(value)
     except (TypeError, ValueError):
         return default
+    return num if math.isfinite(num) else default
 
 
 def _safe_optional_float(value: Any) -> float | None:
     if value is None or value == "":
         return None
     try:
-        return float(value)
+        num = float(value)
     except (TypeError, ValueError):
         return None
+    return num if math.isfinite(num) else None
 
 
 def rank_clips(
@@ -113,11 +116,11 @@ def rank_clips(
     ordered = sorted(
         candidates,
         key=lambda c: (
-            -c.composite_score,
-            -(c.llm_score if c.llm_score is not None else -1.0),
-            -c.audio_score,
-            -c.speech_score,
-            abs(c.duration_seconds - target_clip_seconds),
+            -(c.composite_score if math.isfinite(c.composite_score) else -1.0),
+            -(c.llm_score if c.llm_score is not None and math.isfinite(c.llm_score) else -1.0),
+            -(c.audio_score if math.isfinite(c.audio_score) else -1.0),
+            -(c.speech_score if math.isfinite(c.speech_score) else -1.0),
+            abs((c.duration_seconds if math.isfinite(c.duration_seconds) else 0.0) - target_clip_seconds),
             c.clip_id,
         ),
     )

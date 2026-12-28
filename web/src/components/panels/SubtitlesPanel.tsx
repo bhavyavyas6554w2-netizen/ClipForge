@@ -162,6 +162,7 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
 
   const [fontCategory, setFontCategory] = useState<string>('All');
   const [filterScope, setFilterScope] = useState<'all' | 'spec' | 'core'>('all');
+  const [blockedWordsDraft, setBlockedWordsDraft] = useState<string | null>(null);
 
   const updateSubtitles = (patch: Partial<typeof subtitles>) => {
     onChange((prev) => ({
@@ -649,16 +650,20 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
               <input
                 id="subtitles-custom-blocked-words"
                 type="text"
+                maxLength={4000}
                 placeholder="e.g. gamble, sponsor, leaked"
-                value={(subtitles.custom_blocked_words ?? []).join(', ')}
-                onChange={(e) =>
+                value={blockedWordsDraft ?? (subtitles.custom_blocked_words ?? []).join(', ')}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setBlockedWordsDraft(raw);
                   updateSubtitles({
-                    custom_blocked_words: e.target.value
+                    custom_blocked_words: raw
                       .split(',')
                       .map((w) => w.trim())
                       .filter(Boolean),
-                  })
-                }
+                  });
+                }}
+                onBlur={() => setBlockedWordsDraft(null)}
                 className="w-full rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>

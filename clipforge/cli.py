@@ -1107,8 +1107,11 @@ def main(argv: list[str] | None = None) -> int:
             config_path=args.config,
             event_type="upload-scheduler",
             workflow="ClipForge Upload Scheduler",
-            status=str(report.status or "completed"),
-            summary=f"schedule-slot source={args.source} clip={report.clip_id or 'none'} status={report.status}.",
+            status="completed" if report.executed else "skipped",
+            summary=(
+                f"schedule-slot source={args.source} clip={report.clip_id or 'none'} "
+                f"executed={report.executed} reason={report.reason}."
+            ),
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
@@ -1143,7 +1146,7 @@ def main(argv: list[str] | None = None) -> int:
             event_type="upload-scheduler",
             workflow="ClipForge Upload Scheduler",
             status="success",
-            summary=f"schedule-day source={args.source} processed={len(report.slots)} slots.",
+            summary=f"schedule-day source={args.source} processed={len(report.slot_reports)} slots.",
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
@@ -1213,8 +1216,8 @@ def main(argv: list[str] | None = None) -> int:
             workflow="ClipForge Daily Edit Window (5 AM)",
             status=str(report.get("status") or "completed"),
             summary=(
-                f"stage1-ingest clips={report.get('clips_extracted', 0)} "
-                f"uploaded={report.get('aclips_uploaded', 0)}."
+                f"stage1-ingest clips={report.get('raw_clips_extracted', report.get('clips_extracted', 0))} "
+                f"uploaded={report.get('uploaded_to_aclips', report.get('aclips_uploaded', 0))}."
             ),
             dry_run=args.dry_run,
         )

@@ -299,6 +299,20 @@ function asFloat(value: unknown, fallback: number): number {
   return fallback;
 }
 
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  const safeFallback = Math.min(max, Math.max(min, Math.round(fallback)));
+  const num = asInt(value, safeFallback);
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.min(max, Math.max(min, num));
+}
+
+function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
+  const safeFallback = Math.min(max, Math.max(min, fallback));
+  const num = asFloat(value, safeFallback);
+  if (!Number.isFinite(num)) return safeFallback;
+  return Math.min(max, Math.max(min, num));
+}
+
 function asStr(value: unknown, fallback: string): string {
   return typeof value === 'string' && value.trim() !== '' ? value : fallback;
 }
@@ -718,15 +732,31 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
     warnings.push(logoDataRes.warning);
   }
 
+  const importedMinClip = clampFloat(momentsRaw.min_clip_seconds, 1, 600, defaults.moments.min_clip_seconds);
+  const importedMaxClip = clampFloat(
+    momentsRaw.max_clip_seconds,
+    importedMinClip,
+    600,
+    Math.max(importedMinClip, defaults.moments.max_clip_seconds),
+  );
+  const importedTargetClip = clampFloat(
+    momentsRaw.target_clip_seconds,
+    importedMinClip,
+    importedMaxClip,
+    defaults.moments.target_clip_seconds,
+  );
+
   const normalized: ClipForgeConfig = {
     brand_name,
     channels,
     scanner: {
-      lookback_hours: Math.max(1, asInt(scannerRaw.lookback_hours, defaults.scanner.lookback_hours)),
-      max_rss_entries: Math.max(1, asInt(scannerRaw.max_rss_entries, defaults.scanner.max_rss_entries)),
-      request_timeout_seconds: Math.max(
+      lookback_hours: clampInt(scannerRaw.lookback_hours, 1, 720, defaults.scanner.lookback_hours),
+      max_rss_entries: clampInt(scannerRaw.max_rss_entries, 1, 100, defaults.scanner.max_rss_entries),
+      request_timeout_seconds: clampInt(
+        scannerRaw.request_timeout_seconds,
         1,
-        asInt(scannerRaw.request_timeout_seconds, defaults.scanner.request_timeout_seconds),
+        300,
+        defaults.scanner.request_timeout_seconds,
       ),
       include_shorts: asBool(scannerRaw.include_shorts, defaults.scanner.include_shorts),
       english_only: asBool(scannerRaw.english_only, defaults.scanner.english_only),
@@ -758,66 +788,91 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
       cookies_fallback: asBool(dlRaw.cookies_fallback, defaults.download.cookies_fallback),
       merge_output_format: asStr(dlRaw.merge_output_format, defaults.download.merge_output_format),
       cookies_file: asStrAllowEmpty(dlRaw.cookies_file, defaults.download.cookies_file),
-      chunk_duration_seconds: Math.max(
+      chunk_duration_seconds: clampInt(
+        dlRaw.chunk_duration_seconds,
         60,
-        asInt(dlRaw.chunk_duration_seconds, defaults.download.chunk_duration_seconds),
+        14400,
+        defaults.download.chunk_duration_seconds,
       ),
-      section_duration_seconds: Math.max(
+      section_duration_seconds: clampInt(
+        dlRaw.section_duration_seconds,
         300,
-        asInt(dlRaw.section_duration_seconds, defaults.download.section_duration_seconds),
+        21600,
+        defaults.download.section_duration_seconds,
       ),
-      long_video_threshold_seconds: Math.max(
+      long_video_threshold_seconds: clampInt(
+        dlRaw.long_video_threshold_seconds,
         600,
-        asInt(dlRaw.long_video_threshold_seconds, defaults.download.long_video_threshold_seconds),
+        43200,
+        defaults.download.long_video_threshold_seconds,
       ),
-      full_download_max_hours: Math.max(
+      full_download_max_hours: clampFloat(
+        dlRaw.full_download_max_hours,
         0.5,
-        asFloat(dlRaw.full_download_max_hours, defaults.download.full_download_max_hours),
+        24,
+        defaults.download.full_download_max_hours,
       ),
-      long_video_max_height: Math.max(
+      long_video_max_height: clampInt(
+        dlRaw.long_video_max_height,
         240,
-        asInt(dlRaw.long_video_max_height, defaults.download.long_video_max_height),
+        2160,
+        defaults.download.long_video_max_height,
       ),
-      disk_safety_ratio: Math.min(
+      disk_safety_ratio: clampFloat(
+        dlRaw.disk_safety_ratio,
+        0.1,
         0.9,
-        Math.max(0.1, asFloat(dlRaw.disk_safety_ratio, defaults.download.disk_safety_ratio)),
+        defaults.download.disk_safety_ratio,
       ),
     },
     moments: {
       clips_dir: asStr(momentsRaw.clips_dir, defaults.moments.clips_dir),
-      min_clip_seconds: asFloat(momentsRaw.min_clip_seconds, defaults.moments.min_clip_seconds),
-      max_clip_seconds: asFloat(momentsRaw.max_clip_seconds, defaults.moments.max_clip_seconds),
-      target_clip_seconds: asFloat(momentsRaw.target_clip_seconds, defaults.moments.target_clip_seconds),
-      min_gap_seconds: asFloat(momentsRaw.min_gap_seconds, defaults.moments.min_gap_seconds),
-      energy_threshold_z: asFloat(momentsRaw.energy_threshold_z, defaults.moments.energy_threshold_z),
-      min_score_threshold: asFloat(momentsRaw.min_score_threshold, defaults.moments.min_score_threshold),
+      min_clip_seconds: importedMinClip,
+      max_clip_seconds: importedMaxClip,
+      target_clip_seconds: importedTargetClip,
+      min_gap_seconds: clampFloat(momentsRaw.min_gap_seconds, 0, 600, defaults.moments.min_gap_seconds),
+      energy_threshold_z: clampFloat(
+        momentsRaw.energy_threshold_z,
+        -5,
+        20,
+        defaults.moments.energy_threshold_z,
+      ),
+      min_score_threshold: clampFloat(
+        momentsRaw.min_score_threshold,
+        0,
+        1,
+        defaults.moments.min_score_threshold,
+      ),
       whisper_model: asStr(momentsRaw.whisper_model, defaults.moments.whisper_model),
       whisper_device: asStr(momentsRaw.whisper_device, defaults.moments.whisper_device),
       whisper_compute_type: asStr(
         momentsRaw.whisper_compute_type,
         defaults.moments.whisper_compute_type,
       ),
-      whisper_cpu_threads: Math.max(
+      whisper_cpu_threads: clampInt(
+        momentsRaw.whisper_cpu_threads,
         1,
-        asInt(momentsRaw.whisper_cpu_threads, defaults.moments.whisper_cpu_threads),
+        32,
+        defaults.moments.whisper_cpu_threads,
       ),
       whisper_language: whisperLang,
       freellm_model: asStr(momentsRaw.freellm_model, defaults.moments.freellm_model),
-      freellm_timeout_seconds: Math.max(
+      freellm_timeout_seconds: clampInt(
+        momentsRaw.freellm_timeout_seconds,
         10,
-        asInt(momentsRaw.freellm_timeout_seconds, defaults.moments.freellm_timeout_seconds),
+        600,
+        defaults.moments.freellm_timeout_seconds,
       ),
       reencode_clips: asBool(momentsRaw.reencode_clips, defaults.moments.reencode_clips),
       deduplicate_clips: asBool(
         momentsRaw.deduplicate_clips,
         defaults.moments.deduplicate_clips,
       ),
-      dedup_overlap_ratio: Math.min(
+      dedup_overlap_ratio: clampFloat(
+        momentsRaw.dedup_overlap_ratio,
+        0.1,
         1.0,
-        Math.max(
-          0.1,
-          asFloat(momentsRaw.dedup_overlap_ratio, defaults.moments.dedup_overlap_ratio),
-        ),
+        defaults.moments.dedup_overlap_ratio,
       ),
       clip_history_file: asStr(
         momentsRaw.clip_history_file,
@@ -835,35 +890,32 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         momentsRaw.groq_whisper_model,
         defaults.moments.groq_whisper_model,
       ),
-      groq_whisper_timeout_seconds: Math.max(
-        10,
-        asInt(
-          momentsRaw.groq_whisper_timeout_seconds,
-          defaults.moments.groq_whisper_timeout_seconds,
-        ),
+      groq_whisper_timeout_seconds: clampInt(
+        momentsRaw.groq_whisper_timeout_seconds,
+        15,
+        600,
+        defaults.moments.groq_whisper_timeout_seconds,
       ),
-      section_overlap_seconds: Math.max(
+      section_overlap_seconds: clampFloat(
+        momentsRaw.section_overlap_seconds,
         0,
-        asFloat(momentsRaw.section_overlap_seconds, defaults.moments.section_overlap_seconds),
+        60,
+        defaults.moments.section_overlap_seconds,
       ),
     },
     ai: {
       provider: normalizeAIProvider(aiRaw.provider ?? defaults.ai.provider),
       model: asStrAllowEmpty(aiRaw.model, defaults.ai.model).trim(),
       base_url: asStrAllowEmpty(aiRaw.base_url, defaults.ai.base_url).trim(),
-      temperature: Math.min(
-        2.0,
-        Math.max(0.0, asFloat(aiRaw.temperature, defaults.ai.temperature)),
-      ),
-      max_tokens: Math.max(64, asInt(aiRaw.max_tokens, defaults.ai.max_tokens)),
-      timeout_seconds: Math.max(
+      temperature: clampFloat(aiRaw.temperature, 0.0, 2.0, defaults.ai.temperature),
+      max_tokens: clampInt(aiRaw.max_tokens, 64, 131072, defaults.ai.max_tokens),
+      timeout_seconds: clampInt(
+        aiRaw.timeout_seconds,
         10,
-        asInt(
-          aiRaw.timeout_seconds,
-          momentsRaw.freellm_timeout_seconds !== undefined
-            ? asInt(momentsRaw.freellm_timeout_seconds, defaults.ai.timeout_seconds)
-            : defaults.ai.timeout_seconds,
-        ),
+        600,
+        momentsRaw.freellm_timeout_seconds !== undefined
+          ? clampInt(momentsRaw.freellm_timeout_seconds, 10, 600, defaults.ai.timeout_seconds)
+          : defaults.ai.timeout_seconds,
       ),
       fallback_providers: normalizeFallbackProviders(aiRaw.fallback_providers),
     },
@@ -879,33 +931,40 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         driveRaw.state_folder_name,
         defaults.drive.state_folder_name,
       ),
-      top_k: Math.max(1, asInt(driveRaw.top_k, defaults.drive.top_k)),
+      top_k: clampInt(driveRaw.top_k, 1, 100, defaults.drive.top_k),
     },
     storage: {
       mode: normalizeStorageMode(storageRaw.mode ?? defaults.storage.mode),
-      safety_buffer_gb: Math.max(
-        0.25,
-        asFloat(storageRaw.safety_buffer_gb, defaults.storage.safety_buffer_gb),
-      ),
-      lite_threshold_gb: Math.max(
+      safety_buffer_gb: clampFloat(storageRaw.safety_buffer_gb, 0.25, 1000, defaults.storage.safety_buffer_gb),
+      lite_threshold_gb: clampFloat(
+        storageRaw.lite_threshold_gb,
         2.0,
-        asFloat(storageRaw.lite_threshold_gb, defaults.storage.lite_threshold_gb),
+        10000,
+        defaults.storage.lite_threshold_gb,
       ),
-      lite_aclips_cap: Math.max(
+      lite_aclips_cap: clampInt(
+        storageRaw.lite_aclips_cap,
         1,
-        asInt(storageRaw.lite_aclips_cap, defaults.storage.lite_aclips_cap),
+        500,
+        defaults.storage.lite_aclips_cap,
       ),
-      high_aclips_cap: Math.max(
+      high_aclips_cap: clampInt(
+        storageRaw.high_aclips_cap,
         1,
-        asInt(storageRaw.high_aclips_cap, defaults.storage.high_aclips_cap),
+        2000,
+        defaults.storage.high_aclips_cap,
       ),
-      lite_matrix_workers: Math.min(
+      lite_matrix_workers: clampInt(
+        storageRaw.lite_matrix_workers,
+        1,
         5,
-        Math.max(1, asInt(storageRaw.lite_matrix_workers, defaults.storage.lite_matrix_workers)),
+        defaults.storage.lite_matrix_workers,
       ),
-      high_matrix_workers: Math.min(
+      high_matrix_workers: clampInt(
+        storageRaw.high_matrix_workers,
+        1,
         10,
-        Math.max(1, asInt(storageRaw.high_matrix_workers, defaults.storage.high_matrix_workers)),
+        defaults.storage.high_matrix_workers,
       ),
       delete_after_upload: asBool(
         storageRaw.delete_after_upload,
@@ -915,9 +974,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         storageRaw.state_folder_name,
         asStr(driveRaw.state_folder_name, defaults.storage.state_folder_name),
       ),
-      soft_timeout_minutes: Math.max(
-        30,
-        asInt(storageRaw.soft_timeout_minutes, defaults.storage.soft_timeout_minutes),
+      soft_timeout_minutes: clampInt(
+        storageRaw.soft_timeout_minutes,
+        15,
+        350,
+        defaults.storage.soft_timeout_minutes,
       ),
       ingestion_state_file: asStr(
         storageRaw.ingestion_state_file,
@@ -926,44 +987,46 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
     },
     editor: {
       output_dir: asStr(editorRaw.output_dir, defaults.editor.output_dir),
-      target_width: asInt(editorRaw.target_width, defaults.editor.target_width),
-      target_height: asInt(editorRaw.target_height, defaults.editor.target_height),
-      fps: asInt(editorRaw.fps, defaults.editor.fps),
-      video_crf: asInt(editorRaw.video_crf, defaults.editor.video_crf),
+      target_width: clampInt(editorRaw.target_width, 64, 2160, defaults.editor.target_width),
+      target_height: clampInt(editorRaw.target_height, 64, 3840, defaults.editor.target_height),
+      fps: clampInt(editorRaw.fps, 15, 60, defaults.editor.fps),
+      video_crf: clampInt(editorRaw.video_crf, 14, 35, defaults.editor.video_crf),
       video_preset: asStr(editorRaw.video_preset, defaults.editor.video_preset),
       audio_bitrate: asStr(editorRaw.audio_bitrate, defaults.editor.audio_bitrate),
       facecam: {
         enabled: asBool(facecamRaw.enabled, defaults.editor.facecam.enabled),
         layout: normalizeFacecamLayout(facecamRaw.layout ?? defaults.editor.facecam.layout),
-        radius: Math.max(0, asInt(facecamRaw.radius, defaults.editor.facecam.radius)),
-        size_ratio: Math.min(
+        radius: clampInt(facecamRaw.radius, 0, 200, defaults.editor.facecam.radius),
+        size_ratio: clampFloat(
+          facecamRaw.size_ratio,
+          0.14,
           0.55,
-          Math.max(0.14, asFloat(facecamRaw.size_ratio, defaults.editor.facecam.size_ratio)),
+          defaults.editor.facecam.size_ratio,
         ),
-        split_ratio: Math.min(
+        split_ratio: clampFloat(
+          facecamRaw.split_ratio,
+          0.25,
           0.75,
-          Math.max(0.25, asFloat(facecamRaw.split_ratio, defaults.editor.facecam.split_ratio)),
+          defaults.editor.facecam.split_ratio,
         ),
         position: normalizeFacecamPosition(
           facecamRaw.position ?? defaults.editor.facecam.position,
         ),
-        margin_x: Math.max(0, asInt(facecamRaw.margin_x, defaults.editor.facecam.margin_x)),
-        margin_y: Math.max(0, asInt(facecamRaw.margin_y, defaults.editor.facecam.margin_y)),
-        ...(hasCustomX ? { x_offset: asInt(facecamRaw.x_offset, 0) } : {}),
-        ...(hasCustomY ? { y_offset: asInt(facecamRaw.y_offset, 0) } : {}),
-        sample_frames: Math.max(
+        margin_x: clampInt(facecamRaw.margin_x, 0, 400, defaults.editor.facecam.margin_x),
+        margin_y: clampInt(facecamRaw.margin_y, 0, 600, defaults.editor.facecam.margin_y),
+        ...(hasCustomX ? { x_offset: clampInt(facecamRaw.x_offset, 0, 3840, 0) } : {}),
+        ...(hasCustomY ? { y_offset: clampInt(facecamRaw.y_offset, 0, 3840, 0) } : {}),
+        sample_frames: clampInt(
+          facecamRaw.sample_frames,
           3,
-          asInt(facecamRaw.sample_frames, defaults.editor.facecam.sample_frames),
+          60,
+          defaults.editor.facecam.sample_frames,
         ),
-        min_detection_confidence: Math.min(
+        min_detection_confidence: clampFloat(
+          facecamRaw.min_detection_confidence,
+          0.1,
           0.99,
-          Math.max(
-            0.1,
-            asFloat(
-              facecamRaw.min_detection_confidence,
-              defaults.editor.facecam.min_detection_confidence,
-            ),
-          ),
+          defaults.editor.facecam.min_detection_confidence,
         ),
         ...(typeof facecamRaw.model_path === 'string' && facecamRaw.model_path.trim() !== ''
           ? { model_path: facecamRaw.model_path.trim() }
@@ -973,15 +1036,15 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         enabled: asBool(subtitlesRaw.enabled, defaults.editor.subtitles.enabled),
         font: normalizeSubtitleFont(subtitlesRaw.font ?? defaults.editor.subtitles.font),
         available_fonts: [...AVAILABLE_FONT_NAMES],
-        size: Math.max(24, asInt(subtitlesRaw.size, defaults.editor.subtitles.size)),
+        size: clampInt(subtitlesRaw.size, 24, 140, defaults.editor.subtitles.size),
         position: normalizeSubtitlePosition(
           subtitlesRaw.position ?? defaults.editor.subtitles.position,
         ),
         ...(subtitlesRaw.x_percent != null
-          ? { x_percent: Math.min(100, Math.max(0, Math.round(asFloat(subtitlesRaw.x_percent, 50)))) }
+          ? { x_percent: clampInt(subtitlesRaw.x_percent, 0, 100, 50) }
           : {}),
         ...(subtitlesRaw.y_percent != null
-          ? { y_percent: Math.min(95, Math.max(5, Math.round(asFloat(subtitlesRaw.y_percent, 82)))) }
+          ? { y_percent: clampInt(subtitlesRaw.y_percent, 5, 95, 82) }
           : {}),
         weight: normalizeSubtitleWeight(subtitlesRaw.weight ?? defaults.editor.subtitles.weight),
         animation: normalizeSubtitleAnimation(
@@ -989,9 +1052,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         ),
         filter: normalizeSubtitleFilter(subtitlesRaw.filter ?? defaults.editor.subtitles.filter),
         fonts_dir: asStr(subtitlesRaw.fonts_dir, defaults.editor.subtitles.fonts_dir),
-        max_words_per_line: Math.max(
+        max_words_per_line: clampInt(
+          subtitlesRaw.max_words_per_line,
           1,
-          asInt(subtitlesRaw.max_words_per_line, defaults.editor.subtitles.max_words_per_line),
+          10,
+          defaults.editor.subtitles.max_words_per_line,
         ),
         primary_color: normalizeHexColor(
           subtitlesRaw.primary_color,
@@ -1068,9 +1133,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
           brandingRaw.end_card_enabled,
           defaults.editor.branding.end_card_enabled,
         ),
-        end_card_seconds: Math.max(
+        end_card_seconds: clampFloat(
+          brandingRaw.end_card_seconds,
           0,
-          asFloat(brandingRaw.end_card_seconds, defaults.editor.branding.end_card_seconds),
+          10,
+          defaults.editor.branding.end_card_seconds,
         ),
         end_card_subtitle: asStr(
           brandingRaw.end_card_subtitle,
@@ -1120,13 +1187,17 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
           1.5,
           Math.max(0.0, asFloat(musicRaw.voice_volume, defaults.editor.music.voice_volume)),
         ),
-        fade_in_seconds: Math.max(
+        fade_in_seconds: clampFloat(
+          musicRaw.fade_in_seconds,
           0.0,
-          asFloat(musicRaw.fade_in_seconds, defaults.editor.music.fade_in_seconds),
+          10.0,
+          defaults.editor.music.fade_in_seconds,
         ),
-        fade_out_seconds: Math.max(
+        fade_out_seconds: clampFloat(
+          musicRaw.fade_out_seconds,
           0.0,
-          asFloat(musicRaw.fade_out_seconds, defaults.editor.music.fade_out_seconds),
+          10.0,
+          defaults.editor.music.fade_out_seconds,
         ),
         loop_if_shorter: asBool(musicRaw.loop_if_shorter, defaults.editor.music.loop_if_shorter),
         history_file: asStr(musicRaw.history_file, defaults.editor.music.history_file),
@@ -1136,17 +1207,23 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
     schedule: {
       edit_start_time: asStr(scheduleRaw.edit_start_time, defaults.schedule.edit_start_time),
       upload_start_time: asStr(scheduleRaw.upload_start_time, defaults.schedule.upload_start_time),
-      upload_interval_minutes: Math.max(
+      upload_interval_minutes: clampInt(
+        scheduleRaw.upload_interval_minutes,
         1,
-        asInt(scheduleRaw.upload_interval_minutes, defaults.schedule.upload_interval_minutes),
+        120,
+        defaults.schedule.upload_interval_minutes,
       ),
-      daily_upload_cap: Math.max(
+      daily_upload_cap: clampInt(
+        scheduleRaw.daily_upload_cap,
         1,
-        asInt(scheduleRaw.daily_upload_cap, defaults.schedule.daily_upload_cap),
+        50,
+        defaults.schedule.daily_upload_cap,
       ),
-      backlog_alert_days: Math.max(
+      backlog_alert_days: clampInt(
+        scheduleRaw.backlog_alert_days,
         1,
-        asInt(scheduleRaw.backlog_alert_days, defaults.schedule.backlog_alert_days),
+        90,
+        defaults.schedule.backlog_alert_days,
       ),
       timezone: asStr(scheduleRaw.timezone, defaults.schedule.timezone),
       state_file: asStr(scheduleRaw.state_file, defaults.schedule.state_file),
@@ -1167,9 +1244,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         uploaderRaw.graph_api_version,
         defaults.uploader.graph_api_version,
       ),
-      request_timeout_seconds: Math.max(
-        10,
-        asInt(uploaderRaw.request_timeout_seconds, defaults.uploader.request_timeout_seconds),
+      request_timeout_seconds: clampInt(
+        uploaderRaw.request_timeout_seconds,
+        5,
+        600,
+        defaults.uploader.request_timeout_seconds,
       ),
     },
     custom_platforms: Array.isArray(data.custom_platforms)
@@ -1342,9 +1421,11 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
             .map((p) => String(p ?? '').trim().toLowerCase())
             .filter(Boolean)
         : [...defaults.direct_upload.platforms],
-      max_uploads_per_run: Math.max(
+      max_uploads_per_run: clampInt(
+        directUploadRaw.max_uploads_per_run,
         1,
-        asInt(directUploadRaw.max_uploads_per_run, defaults.direct_upload.max_uploads_per_run),
+        50,
+        defaults.direct_upload.max_uploads_per_run,
       ),
       history_filename:
         asStr(directUploadRaw.history_filename, defaults.direct_upload.history_filename).trim() ||
@@ -1359,21 +1440,21 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
   const facecamOut: Record<string, unknown> = {
     enabled: Boolean(cfg.editor.facecam.enabled),
     layout: normalizeFacecamLayout(cfg.editor.facecam.layout),
-    radius: Math.max(0, Math.round(cfg.editor.facecam.radius)),
-    size_ratio: Number(Math.min(0.55, Math.max(0.14, cfg.editor.facecam.size_ratio)).toFixed(2)),
-    split_ratio: Number(Math.min(0.75, Math.max(0.25, cfg.editor.facecam.split_ratio)).toFixed(2)),
+    radius: clampInt(cfg.editor.facecam.radius, 0, 200, 24),
+    size_ratio: Number(clampFloat(cfg.editor.facecam.size_ratio, 0.14, 0.55, 0.28).toFixed(2)),
+    split_ratio: Number(clampFloat(cfg.editor.facecam.split_ratio, 0.25, 0.75, 0.5).toFixed(2)),
     position: normalizeFacecamPosition(cfg.editor.facecam.position),
-    margin_x: Math.max(0, Math.round(cfg.editor.facecam.margin_x)),
-    margin_y: Math.max(0, Math.round(cfg.editor.facecam.margin_y)),
-    sample_frames: Math.max(3, Math.round(cfg.editor.facecam.sample_frames)),
+    margin_x: clampInt(cfg.editor.facecam.margin_x, 0, 400, 36),
+    margin_y: clampInt(cfg.editor.facecam.margin_y, 0, 600, 72),
+    sample_frames: clampInt(cfg.editor.facecam.sample_frames, 3, 60, 12),
     min_detection_confidence: Number(
-      Math.min(0.99, Math.max(0.1, cfg.editor.facecam.min_detection_confidence)).toFixed(2),
+      clampFloat(cfg.editor.facecam.min_detection_confidence, 0.1, 0.99, 0.5).toFixed(2),
     ),
   };
 
   if (cfg.editor.facecam.x_offset != null && cfg.editor.facecam.y_offset != null) {
-    facecamOut.x_offset = Math.round(cfg.editor.facecam.x_offset);
-    facecamOut.y_offset = Math.round(cfg.editor.facecam.y_offset);
+    facecamOut.x_offset = clampInt(cfg.editor.facecam.x_offset, 0, 3840, 0);
+    facecamOut.y_offset = clampInt(cfg.editor.facecam.y_offset, 0, 3840, 0);
   }
   if (cfg.editor.facecam.model_path && cfg.editor.facecam.model_path.trim() !== '') {
     facecamOut.model_path = cfg.editor.facecam.model_path.trim();
@@ -1384,27 +1465,21 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     enabled: Boolean(cfg.editor.subtitles.enabled),
     font: normalizeSubtitleFont(cfg.editor.subtitles.font),
     available_fonts: [...AVAILABLE_FONT_NAMES],
-    size: Math.max(24, Math.round(cfg.editor.subtitles.size)),
+    size: clampInt(cfg.editor.subtitles.size, 24, 140, 54),
     position: subPos,
     ...(subPos === 'custom' ||
     cfg.editor.subtitles.x_percent != null ||
     cfg.editor.subtitles.y_percent != null
       ? {
-          x_percent: Math.min(
-            100,
-            Math.max(0, Math.round(cfg.editor.subtitles.x_percent ?? 50)),
-          ),
-          y_percent: Math.min(
-            95,
-            Math.max(5, Math.round(cfg.editor.subtitles.y_percent ?? 82)),
-          ),
+          x_percent: clampInt(cfg.editor.subtitles.x_percent, 0, 100, 50),
+          y_percent: clampInt(cfg.editor.subtitles.y_percent, 5, 95, 82),
         }
       : {}),
     weight: normalizeSubtitleWeight(cfg.editor.subtitles.weight),
     animation: normalizeSubtitleAnimation(cfg.editor.subtitles.animation),
     filter: normalizeSubtitleFilter(cfg.editor.subtitles.filter),
     fonts_dir: cfg.editor.subtitles.fonts_dir.trim() || 'assets/fonts',
-    max_words_per_line: Math.max(1, Math.round(cfg.editor.subtitles.max_words_per_line)),
+    max_words_per_line: clampInt(cfg.editor.subtitles.max_words_per_line, 1, 10, 4),
     primary_color: normalizeHexColor(cfg.editor.subtitles.primary_color, '#FFFFFF'),
     highlight_color: normalizeHexColor(cfg.editor.subtitles.highlight_color, '#FFE600'),
     profanity_filter_enabled: Boolean(
@@ -1487,47 +1562,63 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     },
     moments: {
       clips_dir: cfg.moments.clips_dir.trim() || 'temp/aclips',
-      min_clip_seconds: Number(cfg.moments.min_clip_seconds.toFixed(1)),
-      max_clip_seconds: Number(cfg.moments.max_clip_seconds.toFixed(1)),
-      target_clip_seconds: Number(cfg.moments.target_clip_seconds.toFixed(1)),
-      min_gap_seconds: Number(cfg.moments.min_gap_seconds.toFixed(1)),
-      energy_threshold_z: Number(cfg.moments.energy_threshold_z.toFixed(2)),
-      min_score_threshold: Number(cfg.moments.min_score_threshold.toFixed(2)),
+      min_clip_seconds: Number(clampFloat(cfg.moments.min_clip_seconds, 1, 600, 20).toFixed(1)),
+      max_clip_seconds: Number(
+        clampFloat(
+          cfg.moments.max_clip_seconds,
+          clampFloat(cfg.moments.min_clip_seconds, 1, 600, 20),
+          600,
+          60,
+        ).toFixed(1),
+      ),
+      target_clip_seconds: Number(
+        clampFloat(
+          cfg.moments.target_clip_seconds,
+          clampFloat(cfg.moments.min_clip_seconds, 1, 600, 20),
+          clampFloat(
+            cfg.moments.max_clip_seconds,
+            clampFloat(cfg.moments.min_clip_seconds, 1, 600, 20),
+            600,
+            60,
+          ),
+          45,
+        ).toFixed(1),
+      ),
+      min_gap_seconds: Number(clampFloat(cfg.moments.min_gap_seconds, 0, 600, 15).toFixed(1)),
+      energy_threshold_z: Number(clampFloat(cfg.moments.energy_threshold_z, -5, 20, 1).toFixed(2)),
+      min_score_threshold: Number(clampFloat(cfg.moments.min_score_threshold, 0, 1, 0.5).toFixed(2)),
       whisper_model: cfg.moments.whisper_model.trim() || 'base',
       whisper_device: cfg.moments.whisper_device.trim() || 'cpu',
       whisper_compute_type: cfg.moments.whisper_compute_type.trim() || 'int8',
-      whisper_cpu_threads: Math.max(1, Math.round(cfg.moments.whisper_cpu_threads)),
+      whisper_cpu_threads: clampInt(cfg.moments.whisper_cpu_threads, 1, 32, 2),
       whisper_language:
         cfg.moments.whisper_language && cfg.moments.whisper_language.trim() !== ''
           ? cfg.moments.whisper_language.trim()
           : null,
       freellm_model: cfg.moments.freellm_model.trim() || 'gpt-4o-mini',
-      freellm_timeout_seconds: Math.max(10, Math.round(cfg.moments.freellm_timeout_seconds)),
+      freellm_timeout_seconds: clampInt(cfg.moments.freellm_timeout_seconds, 10, 600, 90),
       reencode_clips: Boolean(cfg.moments.reencode_clips),
       deduplicate_clips: Boolean(cfg.moments.deduplicate_clips),
       dedup_overlap_ratio: Number(
-        Math.min(1.0, Math.max(0.1, cfg.moments.dedup_overlap_ratio)).toFixed(2),
+        clampFloat(cfg.moments.dedup_overlap_ratio, 0.1, 1.0, 0.5).toFixed(2),
       ),
       clip_history_file: cfg.moments.clip_history_file.trim() || 'temp/clip_history.json',
       windowed_transcription: Boolean(cfg.moments.windowed_transcription),
       use_groq_whisper: Boolean(cfg.moments.use_groq_whisper),
       groq_whisper_model:
         cfg.moments.groq_whisper_model.trim() || 'whisper-large-v3-turbo',
-      groq_whisper_timeout_seconds: Math.max(
-        10,
-        Math.round(cfg.moments.groq_whisper_timeout_seconds),
-      ),
+      groq_whisper_timeout_seconds: clampInt(cfg.moments.groq_whisper_timeout_seconds, 15, 600, 120),
       section_overlap_seconds: Number(
-        Math.max(0, cfg.moments.section_overlap_seconds).toFixed(1),
+        clampFloat(cfg.moments.section_overlap_seconds, 0, 60, 15).toFixed(1),
       ),
     },
     ai: {
       provider: normalizeAIProvider(cfg.ai.provider),
       model: cfg.ai.model.trim(),
       base_url: cfg.ai.base_url.trim(),
-      temperature: Number(Math.min(2.0, Math.max(0.0, cfg.ai.temperature)).toFixed(2)),
-      max_tokens: Math.max(64, Math.round(cfg.ai.max_tokens)),
-      timeout_seconds: Math.max(10, Math.round(cfg.ai.timeout_seconds)),
+      temperature: Number(clampFloat(cfg.ai.temperature, 0.0, 2.0, 0.2).toFixed(2)),
+      max_tokens: clampInt(cfg.ai.max_tokens, 64, 131072, 1024),
+      timeout_seconds: clampInt(cfg.ai.timeout_seconds, 10, 600, 90),
       fallback_providers: normalizeFallbackProviders(cfg.ai.fallback_providers),
     },
     drive: {
@@ -1536,28 +1627,28 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       pclips_folder_name: cfg.drive.pclips_folder_name.trim() || 'Pclips',
       music_folder_name: cfg.drive.music_folder_name.trim() || 'Music',
       state_folder_name: cfg.drive.state_folder_name.trim() || '_clipforge_state',
-      top_k: Math.max(1, Math.round(cfg.drive.top_k)),
+      top_k: clampInt(cfg.drive.top_k, 1, 100, 6),
     },
     storage: {
       mode: normalizeStorageMode(cfg.storage.mode),
-      safety_buffer_gb: Number(Math.max(0.25, cfg.storage.safety_buffer_gb).toFixed(2)),
-      lite_threshold_gb: Number(Math.max(2.0, cfg.storage.lite_threshold_gb).toFixed(1)),
-      lite_aclips_cap: Math.max(1, Math.round(cfg.storage.lite_aclips_cap)),
-      high_aclips_cap: Math.max(1, Math.round(cfg.storage.high_aclips_cap)),
-      lite_matrix_workers: Math.min(5, Math.max(1, Math.round(cfg.storage.lite_matrix_workers))),
-      high_matrix_workers: Math.min(10, Math.max(1, Math.round(cfg.storage.high_matrix_workers))),
+      safety_buffer_gb: Number(clampFloat(cfg.storage.safety_buffer_gb, 0.25, 1000, 2.0).toFixed(2)),
+      lite_threshold_gb: Number(clampFloat(cfg.storage.lite_threshold_gb, 2.0, 10000, 30.0).toFixed(1)),
+      lite_aclips_cap: clampInt(cfg.storage.lite_aclips_cap, 1, 500, 12),
+      high_aclips_cap: clampInt(cfg.storage.high_aclips_cap, 1, 2000, 200),
+      lite_matrix_workers: clampInt(cfg.storage.lite_matrix_workers, 1, 5, 3),
+      high_matrix_workers: clampInt(cfg.storage.high_matrix_workers, 1, 10, 6),
       delete_after_upload: Boolean(cfg.storage.delete_after_upload),
       state_folder_name: cfg.storage.state_folder_name.trim() || '_clipforge_state',
-      soft_timeout_minutes: Math.max(30, Math.round(cfg.storage.soft_timeout_minutes)),
+      soft_timeout_minutes: clampInt(cfg.storage.soft_timeout_minutes, 15, 350, 270),
       ingestion_state_file:
         cfg.storage.ingestion_state_file.trim() || 'temp/ingestion_state.json',
     },
     editor: {
       output_dir: cfg.editor.output_dir.trim() || 'temp/cclips',
-      target_width: Math.max(64, Math.round(cfg.editor.target_width)),
-      target_height: Math.max(64, Math.round(cfg.editor.target_height)),
-      fps: Math.max(15, Math.round(cfg.editor.fps)),
-      video_crf: Math.min(51, Math.max(0, Math.round(cfg.editor.video_crf))),
+      target_width: clampInt(cfg.editor.target_width, 64, 2160, 1080),
+      target_height: clampInt(cfg.editor.target_height, 64, 3840, 1920),
+      fps: clampInt(cfg.editor.fps, 15, 60, 30),
+      video_crf: clampInt(cfg.editor.video_crf, 14, 35, 22),
       video_preset: cfg.editor.video_preset.trim() || 'fast',
       audio_bitrate: cfg.editor.audio_bitrate.trim() || '192k',
       facecam: facecamOut,
@@ -1568,7 +1659,7 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         logo_data_url: normalizeLogoDataUrl(cfg.editor.branding.logo_data_url).value,
         logo_path: cfg.editor.branding.logo_path.trim(),
         logo_shape: normalizeLogoShape(cfg.editor.branding.logo_shape),
-        logo_size: Math.min(96, Math.max(14, Math.round(cfg.editor.branding.logo_size ?? 28))),
+        logo_size: clampInt(cfg.editor.branding.logo_size ?? 28, 14, 96, 28),
         show_logo_in_watermark: Boolean(cfg.editor.branding.show_logo_in_watermark),
         show_logo_in_end_card: Boolean(cfg.editor.branding.show_logo_in_end_card),
         watermark_position: normalizeWatermarkPosition(cfg.editor.branding.watermark_position),
@@ -1576,21 +1667,15 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         cfg.editor.branding.watermark_x_percent != null ||
         cfg.editor.branding.watermark_y_percent != null
           ? {
-              watermark_x_percent: Math.min(
-                100,
-                Math.max(0, Math.round(cfg.editor.branding.watermark_x_percent ?? 14)),
-              ),
-              watermark_y_percent: Math.min(
-                100,
-                Math.max(0, Math.round(cfg.editor.branding.watermark_y_percent ?? 8)),
-              ),
+              watermark_x_percent: clampInt(cfg.editor.branding.watermark_x_percent, 0, 100, 14),
+              watermark_y_percent: clampInt(cfg.editor.branding.watermark_y_percent, 0, 100, 8),
             }
           : {}),
         watermark_opacity: Number(
-          Math.min(1.0, Math.max(0.15, cfg.editor.branding.watermark_opacity)).toFixed(2),
+          clampFloat(cfg.editor.branding.watermark_opacity, 0.15, 1.0, 0.78).toFixed(2),
         ),
         end_card_enabled: Boolean(cfg.editor.branding.end_card_enabled),
-        end_card_seconds: Number(Math.max(0, cfg.editor.branding.end_card_seconds).toFixed(1)),
+        end_card_seconds: Number(clampFloat(cfg.editor.branding.end_card_seconds, 0, 10, 1.6).toFixed(1)),
         end_card_subtitle:
           cfg.editor.branding.end_card_subtitle.trim() || 'Subscribe & Follow',
       },
@@ -1604,19 +1689,19 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         fixed_track_id: cfg.editor.music.fixed_track_id.trim(),
         volume_mode: normalizeMusicVolumeMode(cfg.editor.music.volume_mode),
         manual_volume: Number(
-          Math.min(1.0, Math.max(0.0, cfg.editor.music.manual_volume)).toFixed(2),
+          clampFloat(cfg.editor.music.manual_volume, 0.0, 1.0, 0.18).toFixed(2),
         ),
         auto_duck_level_db: Number(
-          Math.min(0.0, Math.max(-48.0, cfg.editor.music.auto_duck_level_db)).toFixed(1),
+          clampFloat(cfg.editor.music.auto_duck_level_db, -48.0, 0.0, -24.0).toFixed(1),
         ),
         auto_normal_level_db: Number(
-          Math.min(0.0, Math.max(-40.0, cfg.editor.music.auto_normal_level_db)).toFixed(1),
+          clampFloat(cfg.editor.music.auto_normal_level_db, -40.0, 0.0, -15.0).toFixed(1),
         ),
         voice_volume: Number(
-          Math.min(1.5, Math.max(0.0, cfg.editor.music.voice_volume)).toFixed(2),
+          clampFloat(cfg.editor.music.voice_volume, 0.0, 1.5, 1.0).toFixed(2),
         ),
-        fade_in_seconds: Number(Math.max(0.0, cfg.editor.music.fade_in_seconds).toFixed(1)),
-        fade_out_seconds: Number(Math.max(0.0, cfg.editor.music.fade_out_seconds).toFixed(1)),
+        fade_in_seconds: Number(clampFloat(cfg.editor.music.fade_in_seconds, 0.0, 10.0, 0.8).toFixed(1)),
+        fade_out_seconds: Number(clampFloat(cfg.editor.music.fade_out_seconds, 0.0, 10.0, 1.2).toFixed(1)),
         loop_if_shorter: Boolean(cfg.editor.music.loop_if_shorter),
         history_file: cfg.editor.music.history_file.trim() || 'temp/music_history.json',
         tracks: (cfg.editor.music.tracks ?? []).map((t, idx) => ({
@@ -1633,9 +1718,9 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     schedule: {
       edit_start_time: cfg.schedule.edit_start_time.trim() || '05:00',
       upload_start_time: cfg.schedule.upload_start_time.trim() || '07:00',
-      upload_interval_minutes: Math.max(1, Math.round(cfg.schedule.upload_interval_minutes)),
-      daily_upload_cap: Math.max(1, Math.round(cfg.schedule.daily_upload_cap)),
-      backlog_alert_days: Math.max(1, Math.round(cfg.schedule.backlog_alert_days)),
+      upload_interval_minutes: clampInt(cfg.schedule.upload_interval_minutes, 1, 120, 10),
+      daily_upload_cap: clampInt(cfg.schedule.daily_upload_cap, 1, 50, 6),
+      backlog_alert_days: clampInt(cfg.schedule.backlog_alert_days, 1, 90, 7),
       timezone: cfg.schedule.timezone.trim() || 'UTC',
       state_file: cfg.schedule.state_file.trim() || 'temp/scheduler_state.json',
       platforms: normalizePlatforms(cfg.schedule.platforms),

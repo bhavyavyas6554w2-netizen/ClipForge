@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -56,15 +57,47 @@ def is_valid_env_var_name(value: str) -> bool:
     return bool(_ENV_VAR_NAME_RE.match(cleaned))
 
 
+def _safe_dict(value: Any) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _safe_int(value: Any, default: int) -> int:
+    if value is None or isinstance(value, bool) or value == "":
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(num):
+        return default
+    return int(round(num))
+
+
+def _safe_float(value: Any, default: float) -> float:
+    if value is None or isinstance(value, bool) or value == "":
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
 def _optional_clamped_percent(
     value: Any,
     min_val: float = 0.0,
     max_val: float = 100.0,
 ) -> float | None:
-    """Parse an optional percentage field, returning None if omitted."""
-    if value is None or value == "":
+    """Parse an optional percentage field, returning None if omitted or non-finite."""
+    if value is None or value == "" or isinstance(value, bool):
         return None
-    return max(min_val, min(max_val, float(value)))
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return max(min_val, min(max_val, num))
 
 
 @dataclass(frozen=True)
@@ -611,51 +644,62 @@ def load_config(
         raise FileNotFoundError(f"Configuration file not found: {cfg_path}")
 
     with cfg_path.open("r", encoding="utf-8") as fh:
-        data: dict[str, Any] = json.load(fh)
+        raw_loaded: Any = json.load(fh)
+    if not isinstance(raw_loaded, dict):
+        raise ValueError(f"Configuration root in {cfg_path} must be a JSON object.")
+    data: dict[str, Any] = raw_loaded
 
     channels: list[ChannelConfig] = []
-    for ch in data.get("channels", []):
-        raw_plat = str(ch.get("platform") or "youtube").strip().lower()
-        plat = raw_plat if raw_plat in SUPPORTED_SOURCE_PLATFORMS else "custom"
-        raw_url = ch.get("source_url")
-        channels.append(
-            ChannelConfig(
-                name=str(ch.get("name") or ""),
-                channel_id=str(ch.get("channel_id") or ""),
-                handle=ch.get("handle"),
-                enabled=bool(ch.get("enabled", True)),
-                platform=plat,
-                source_url=str(raw_url).strip() if raw_url else None,
+    raw_channels = data.get("channels")
+    if isinstance(raw_channels, list):
+        for ch in raw_channels:
+            if not isinstance(ch, dict):
+                continue
+            raw_plat = str(ch.get("platform") or "youtube").strip().lower()
+            plat = raw_plat if raw_plat in SUPPORTED_SOURCE_PLATFORMS else "custom"
+            raw_url = ch.get("source_url")
+            channels.append(
+                ChannelConfig(
+                    name=str(ch.get("name") or ""),
+                    channel_id=str(ch.get("channel_id") or ""),
+                    handle=ch.get("handle"),
+                    enabled=bool(ch.get("enabled", True)),
+                    platform=plat,
+                    source_url=str(raw_url).strip() if raw_url else None,
+                )
             )
-        )
 
-    scanner_raw = data.get("scanner", {})
+    scanner_raw = _safe_dict(data.get("scanner"))
     scanner = ScannerConfig(
-        lookback_hours=int(scanner_raw.get("lookback_hours", 24)),
-        max_rss_entries=int(scanner_raw.get("max_rss_entries", 15)),
-        request_timeout_seconds=int(scanner_raw.get("request_timeout_seconds", 15)),
+        lookback_hours=max(1, min(720, _safe_int(scanner_raw.get("lookback_hours"), 24))),
+        max_rss_entries=max(1, min(100, _safe_int(scanner_raw.get("max_rss_entries"), 15))),
+        request_timeout_seconds=max(1, min(300, _safe_int(scanner_raw.get("request_timeout_seconds"), 15))),
         include_shorts=bool(scanner_raw.get("include_shorts", True)),
         english_only=bool(scanner_raw.get("english_only", True)),
         allow_unknown_language=bool(scanner_raw.get("allow_unknown_language", True)),
     )
 
-    dl_raw = data.get("download", {})
+    dl_raw = _safe_dict(data.get("download"))
     env_cookies = os.getenv("YT_COOKIES_FILE", "").strip()
-    raw_cookies = env_cookies or str(dl_raw.get("cookies_file", "")).strip()
+    raw_cookies = env_cookies or str(dl_raw.get("cookies_file") or "").strip()
     cookies_path = _resolve_path(raw_cookies, base_dir) if raw_cookies else None
 
-    raw_js_runtimes = dl_raw.get("js_runtimes", ["deno", "node"])
-    js_runtimes = tuple(str(r).strip() for r in raw_js_runtimes if str(r).strip()) or ("deno", "node")
+    raw_js_runtimes = dl_raw.get("js_runtimes")
+    js_runtimes = (
+        tuple(str(r).strip() for r in raw_js_runtimes if str(r).strip())
+        if isinstance(raw_js_runtimes, (list, tuple))
+        else ("deno", "node")
+    ) or ("deno", "node")
 
-    raw_pot_mode = str(dl_raw.get("po_token_mode", "auto")).strip().lower()
+    raw_pot_mode = str(dl_raw.get("po_token_mode") or "auto").strip().lower()
     po_token_mode = raw_pot_mode if raw_pot_mode in SUPPORTED_PO_TOKEN_MODES else "auto"
 
     raw_pot_url = (
         os.getenv("YT_POT_SERVER_URL", "").strip()
-        or str(dl_raw.get("po_token_server_url", "http://127.0.0.1:4416")).strip()
+        or str(dl_raw.get("po_token_server_url") or "http://127.0.0.1:4416").strip()
         or "http://127.0.0.1:4416"
     )
-    raw_clients = dl_raw.get("player_clients", DEFAULT_PLAYER_CLIENTS)
+    raw_clients = dl_raw.get("player_clients")
     player_clients = (
         tuple(str(c).strip() for c in raw_clients if str(c).strip())
         if isinstance(raw_clients, (list, tuple))
@@ -670,12 +714,15 @@ def load_config(
     else:
         use_po_token = bool(dl_raw.get("use_po_token", True))
 
+    raw_format_sort = dl_raw.get("format_sort")
     download = DownloadConfig(
-        output_dir=_resolve_path(dl_raw.get("output_dir", "temp/downloads"), base_dir),
-        chunks_dir=_resolve_path(dl_raw.get("chunks_dir", "temp/chunks"), base_dir),
-        format_spec=str(dl_raw.get("format_spec", DEFAULT_FORMAT_SPEC)),
-        format_sort=tuple(
-            dl_raw.get("format_sort", ["lang", "vcodec:h264", "ext:mp4:m4a", "acodec:aac"])
+        output_dir=_resolve_path(str(dl_raw.get("output_dir") or "temp/downloads"), base_dir),
+        chunks_dir=_resolve_path(str(dl_raw.get("chunks_dir") or "temp/chunks"), base_dir),
+        format_spec=str(dl_raw.get("format_spec") or DEFAULT_FORMAT_SPEC),
+        format_sort=(
+            tuple(str(s) for s in raw_format_sort if str(s).strip())
+            if isinstance(raw_format_sort, (list, tuple))
+            else ("lang", "vcodec:h264", "ext:mp4:m4a", "acodec:aac")
         ),
         js_runtimes=js_runtimes,
         use_po_token=use_po_token,
@@ -683,61 +730,64 @@ def load_config(
         po_token_server_url=raw_pot_url,
         player_clients=player_clients,
         cookies_fallback=bool(dl_raw.get("cookies_fallback", True)),
-        merge_output_format=str(dl_raw.get("merge_output_format", "mp4")),
+        merge_output_format=str(dl_raw.get("merge_output_format") or "mp4"),
         cookies_file=cookies_path,
-        chunk_duration_seconds=int(dl_raw.get("chunk_duration_seconds", 3600)),
+        chunk_duration_seconds=max(60, _safe_int(dl_raw.get("chunk_duration_seconds"), 3600)),
         section_duration_seconds=max(
-            300, int(dl_raw.get("section_duration_seconds", 5400))
+            300, _safe_int(dl_raw.get("section_duration_seconds"), 5400)
         ),
         long_video_threshold_seconds=max(
-            600, int(dl_raw.get("long_video_threshold_seconds", 7200))
+            600, _safe_int(dl_raw.get("long_video_threshold_seconds"), 7200)
         ),
         full_download_max_hours=max(
-            0.5, float(dl_raw.get("full_download_max_hours", 6.0))
+            0.5, _safe_float(dl_raw.get("full_download_max_hours"), 6.0)
         ),
         long_video_max_height=max(
-            360, int(dl_raw.get("long_video_max_height", 720))
+            360, _safe_int(dl_raw.get("long_video_max_height"), 720)
         ),
         disk_safety_ratio=max(
-            0.1, min(0.9, float(dl_raw.get("disk_safety_ratio", 0.50)))
+            0.1, min(0.9, _safe_float(dl_raw.get("disk_safety_ratio"), 0.50))
         ),
     )
 
-    moments_raw = data.get("moments", {})
+    moments_raw = _safe_dict(data.get("moments"))
     raw_lang = moments_raw.get("whisper_language")
-    raw_overlap = float(moments_raw.get("dedup_overlap_ratio", 0.5))
+    raw_overlap = _safe_float(moments_raw.get("dedup_overlap_ratio"), 0.5)
+    min_clip_s = max(1.0, min(600.0, _safe_float(moments_raw.get("min_clip_seconds"), 20.0)))
+    max_clip_s = max(min_clip_s, min(600.0, _safe_float(moments_raw.get("max_clip_seconds"), 60.0)))
+    target_clip_s = max(min_clip_s, min(max_clip_s, _safe_float(moments_raw.get("target_clip_seconds"), 45.0)))
     moments = MomentsConfig(
-        clips_dir=_resolve_path(moments_raw.get("clips_dir", "temp/aclips"), base_dir),
-        min_clip_seconds=float(moments_raw.get("min_clip_seconds", 20.0)),
-        max_clip_seconds=float(moments_raw.get("max_clip_seconds", 60.0)),
-        target_clip_seconds=float(moments_raw.get("target_clip_seconds", 45.0)),
-        min_gap_seconds=float(moments_raw.get("min_gap_seconds", 15.0)),
-        energy_threshold_z=float(moments_raw.get("energy_threshold_z", 1.0)),
-        min_score_threshold=float(moments_raw.get("min_score_threshold", 0.5)),
-        whisper_model=str(moments_raw.get("whisper_model", "base")),
-        whisper_device=str(moments_raw.get("whisper_device", "cpu")),
-        whisper_compute_type=str(moments_raw.get("whisper_compute_type", "int8")),
-        whisper_cpu_threads=int(moments_raw.get("whisper_cpu_threads", 2)),
+        clips_dir=_resolve_path(str(moments_raw.get("clips_dir") or "temp/aclips"), base_dir),
+        min_clip_seconds=min_clip_s,
+        max_clip_seconds=max_clip_s,
+        target_clip_seconds=target_clip_s,
+        min_gap_seconds=max(0.0, min(600.0, _safe_float(moments_raw.get("min_gap_seconds"), 15.0))),
+        energy_threshold_z=max(-5.0, min(20.0, _safe_float(moments_raw.get("energy_threshold_z"), 1.0))),
+        min_score_threshold=max(0.0, min(1.0, _safe_float(moments_raw.get("min_score_threshold"), 0.5))),
+        whisper_model=str(moments_raw.get("whisper_model") or "base"),
+        whisper_device=str(moments_raw.get("whisper_device") or "cpu"),
+        whisper_compute_type=str(moments_raw.get("whisper_compute_type") or "int8"),
+        whisper_cpu_threads=max(1, min(32, _safe_int(moments_raw.get("whisper_cpu_threads"), 2))),
         whisper_language=str(raw_lang).strip() if raw_lang else None,
-        freellm_model=str(moments_raw.get("freellm_model", "gpt-4o-mini")),
-        freellm_timeout_seconds=int(moments_raw.get("freellm_timeout_seconds", 90)),
+        freellm_model=str(moments_raw.get("freellm_model") or "gpt-4o-mini"),
+        freellm_timeout_seconds=max(10, min(600, _safe_int(moments_raw.get("freellm_timeout_seconds"), 90))),
         reencode_clips=bool(moments_raw.get("reencode_clips", False)),
         deduplicate_clips=bool(moments_raw.get("deduplicate_clips", True)),
         dedup_overlap_ratio=max(0.1, min(1.0, raw_overlap)),
         clip_history_file=_resolve_path(
-            str(moments_raw.get("clip_history_file", "temp/clip_history.json")), base_dir
+            str(moments_raw.get("clip_history_file") or "temp/clip_history.json"), base_dir
         ),
         windowed_transcription=bool(moments_raw.get("windowed_transcription", True)),
         use_groq_whisper=bool(moments_raw.get("use_groq_whisper", True)),
         groq_whisper_model=str(
-            moments_raw.get("groq_whisper_model", "whisper-large-v3-turbo")
+            moments_raw.get("groq_whisper_model") or "whisper-large-v3-turbo"
         ).strip()
         or "whisper-large-v3-turbo",
         groq_whisper_timeout_seconds=max(
-            15, int(moments_raw.get("groq_whisper_timeout_seconds", 120))
+            15, _safe_int(moments_raw.get("groq_whisper_timeout_seconds"), 120)
         ),
         section_overlap_seconds=max(
-            0.0, min(60.0, float(moments_raw.get("section_overlap_seconds", 15.0)))
+            0.0, min(60.0, _safe_float(moments_raw.get("section_overlap_seconds"), 15.0))
         ),
     )
 
@@ -807,16 +857,14 @@ def load_config(
         provider_order=ai_provider_order,
     )
 
-    editor_raw = data.get("editor", {})
-    facecam_raw = editor_raw.get("facecam", {})
-    subtitles_raw = editor_raw.get("subtitles", {})
-    branding_raw = editor_raw.get("branding", {})
-    music_raw = editor_raw.get("music", {}) or {}
+    editor_raw = _safe_dict(data.get("editor"))
+    facecam_raw = _safe_dict(editor_raw.get("facecam"))
+    subtitles_raw = _safe_dict(editor_raw.get("subtitles"))
+    branding_raw = _safe_dict(editor_raw.get("branding"))
+    music_raw = _safe_dict(editor_raw.get("music"))
 
-    drive_raw = data.get("drive", {})
-    storage_raw = data.get("storage") or {}
-    if not isinstance(storage_raw, dict):
-        storage_raw = {}
+    drive_raw = _safe_dict(data.get("drive"))
+    storage_raw = _safe_dict(data.get("storage"))
     creds_env = os.getenv("GOOGLE_DRIVE_CREDENTIALS_FILE", "").strip() or "credentials.json"
     token_env = os.getenv("GOOGLE_TOKEN_FILE", "").strip() or "token.json"
     drive_music_name = str(
@@ -840,12 +888,12 @@ def load_config(
         pclips_folder_id=os.getenv("DRIVE_PCLIPS_FOLDER_ID", "").strip() or None,
         music_folder_id=os.getenv("DRIVE_MUSIC_FOLDER_ID", "").strip() or None,
         state_folder_id=os.getenv("DRIVE_STATE_FOLDER_ID", "").strip() or None,
-        aclips_folder_name=str(drive_raw.get("aclips_folder_name", "Aclips")),
-        cclips_folder_name=str(drive_raw.get("cclips_folder_name", "Cclips")),
-        pclips_folder_name=str(drive_raw.get("pclips_folder_name", "Pclips")),
+        aclips_folder_name=str(drive_raw.get("aclips_folder_name") or "Aclips"),
+        cclips_folder_name=str(drive_raw.get("cclips_folder_name") or "Cclips"),
+        pclips_folder_name=str(drive_raw.get("pclips_folder_name") or "Pclips"),
         music_folder_name=drive_music_name,
         state_folder_name=state_folder_name,
-        top_k=int(drive_raw.get("top_k", 6)),
+        top_k=max(1, min(100, _safe_int(drive_raw.get("top_k"), 6))),
     )
 
     raw_storage_mode = str(
@@ -855,78 +903,84 @@ def load_config(
     storage_mode = raw_storage_mode if raw_storage_mode in SUPPORTED_STORAGE_MODES else "auto"
     storage = StorageConfig(
         mode=storage_mode,
-        safety_buffer_gb=max(0.25, float(storage_raw.get("safety_buffer_gb", 2.0))),
-        lite_threshold_gb=max(2.0, float(storage_raw.get("lite_threshold_gb", 30.0))),
-        lite_aclips_cap=max(1, int(storage_raw.get("lite_aclips_cap", 12))),
-        high_aclips_cap=max(1, int(storage_raw.get("high_aclips_cap", 200))),
-        lite_matrix_workers=max(1, min(5, int(storage_raw.get("lite_matrix_workers", 3)))),
-        high_matrix_workers=max(1, min(10, int(storage_raw.get("high_matrix_workers", 6)))),
+        safety_buffer_gb=max(0.25, _safe_float(storage_raw.get("safety_buffer_gb"), 2.0)),
+        lite_threshold_gb=max(2.0, _safe_float(storage_raw.get("lite_threshold_gb"), 30.0)),
+        lite_aclips_cap=max(1, _safe_int(storage_raw.get("lite_aclips_cap"), 12)),
+        high_aclips_cap=max(1, _safe_int(storage_raw.get("high_aclips_cap"), 200)),
+        lite_matrix_workers=max(1, min(5, _safe_int(storage_raw.get("lite_matrix_workers"), 3))),
+        high_matrix_workers=max(1, min(10, _safe_int(storage_raw.get("high_matrix_workers"), 6))),
         delete_after_upload=bool(storage_raw.get("delete_after_upload", True)),
         state_folder_name=state_folder_name,
-        soft_timeout_minutes=max(15, min(350, int(storage_raw.get("soft_timeout_minutes", 270)))),
+        soft_timeout_minutes=max(15, min(350, _safe_int(storage_raw.get("soft_timeout_minutes"), 270))),
         ingestion_state_file=_resolve_path(
             str(storage_raw.get("ingestion_state_file") or "temp/ingestion_state.json"),
             base_dir,
         ),
     )
 
-    raw_model_path = str(facecam_raw.get("model_path", "")).strip()
+    raw_model_path = str(facecam_raw.get("model_path") or "").strip()
     facecam = FacecamConfig(
         enabled=bool(facecam_raw.get("enabled", True)),
-        layout=str(facecam_raw.get("layout", "round")),
-        radius=int(facecam_raw.get("radius", 24)),
-        size_ratio=float(facecam_raw.get("size_ratio", 0.28)),
-        split_ratio=float(facecam_raw.get("split_ratio", 0.5)),
-        position=str(facecam_raw.get("position", "top_right")),
-        margin_x=int(facecam_raw.get("margin_x", 36)),
-        margin_y=int(facecam_raw.get("margin_y", 72)),
-        x_offset=int(facecam_raw["x_offset"]) if facecam_raw.get("x_offset") is not None else None,
-        y_offset=int(facecam_raw["y_offset"]) if facecam_raw.get("y_offset") is not None else None,
-        sample_frames=int(facecam_raw.get("sample_frames", 12)),
-        min_detection_confidence=float(facecam_raw.get("min_detection_confidence", 0.5)),
+        layout=str(facecam_raw.get("layout") or "round"),
+        radius=max(0, min(200, _safe_int(facecam_raw.get("radius"), 24))),
+        size_ratio=max(0.1, min(0.8, _safe_float(facecam_raw.get("size_ratio"), 0.28))),
+        split_ratio=max(0.1, min(0.9, _safe_float(facecam_raw.get("split_ratio"), 0.5))),
+        position=str(facecam_raw.get("position") or "top_right"),
+        margin_x=max(0, min(400, _safe_int(facecam_raw.get("margin_x"), 36))),
+        margin_y=max(0, min(600, _safe_int(facecam_raw.get("margin_y"), 72))),
+        x_offset=_safe_int(facecam_raw["x_offset"], 0) if facecam_raw.get("x_offset") is not None else None,
+        y_offset=_safe_int(facecam_raw["y_offset"], 0) if facecam_raw.get("y_offset") is not None else None,
+        sample_frames=max(1, min(60, _safe_int(facecam_raw.get("sample_frames"), 12))),
+        min_detection_confidence=max(
+            0.1, min(0.99, _safe_float(facecam_raw.get("min_detection_confidence"), 0.5))
+        ),
         model_path=_resolve_path(raw_model_path, base_dir)
         if raw_model_path
         else _resolve_path("assets/models/blaze_face_short_range.tflite", base_dir),
     )
 
-    sub_pos = str(subtitles_raw.get("position", "bottom")).strip().lower().replace("-", "_")
+    sub_pos = str(subtitles_raw.get("position") or "bottom").strip().lower().replace("-", "_")
     if sub_pos not in {"top", "center", "bottom", "custom"}:
         sub_pos = "bottom"
-    raw_prof_mode = str(subtitles_raw.get("profanity_filter_mode", "mask")).strip().lower()
+    raw_prof_mode = str(subtitles_raw.get("profanity_filter_mode") or "mask").strip().lower()
     prof_mode = raw_prof_mode if raw_prof_mode in {"mask", "remove", "off"} else "mask"
     raw_custom_blocked = subtitles_raw.get("custom_blocked_words") or ()
+    if isinstance(raw_custom_blocked, str):
+        raw_custom_blocked = [raw_custom_blocked]
+    elif not isinstance(raw_custom_blocked, (list, tuple)):
+        raw_custom_blocked = ()
     custom_blocked = tuple(
         str(w).strip() for w in raw_custom_blocked if str(w).strip()
     )
     subtitles = SubtitlesConfig(
         enabled=bool(subtitles_raw.get("enabled", True)),
-        font=str(subtitles_raw.get("font", "Montserrat Captions")),
-        size=int(subtitles_raw.get("size", 54)),
+        font=str(subtitles_raw.get("font") or "Montserrat Captions"),
+        size=max(12, min(140, _safe_int(subtitles_raw.get("size"), 54))),
         position=sub_pos,
         x_percent=_optional_clamped_percent(subtitles_raw.get("x_percent"), 0.0, 100.0),
         y_percent=_optional_clamped_percent(subtitles_raw.get("y_percent"), 0.0, 100.0),
-        weight=str(subtitles_raw.get("weight", "bold")),
-        animation=str(subtitles_raw.get("animation", "karaoke_color_fill")),
-        filter=str(subtitles_raw.get("filter", "thick_outer_stroke")),
-        fonts_dir=_resolve_path(str(subtitles_raw.get("fonts_dir", "assets/fonts")), base_dir),
-        max_words_per_line=int(subtitles_raw.get("max_words_per_line", 4)),
-        primary_color=str(subtitles_raw.get("primary_color", "#FFFFFF")),
-        highlight_color=str(subtitles_raw.get("highlight_color", "#FFE600")),
-        whisper_model=str(subtitles_raw.get("whisper_model", moments.whisper_model)),
-        whisper_device=str(subtitles_raw.get("whisper_device", moments.whisper_device)),
+        weight=str(subtitles_raw.get("weight") or "bold"),
+        animation=str(subtitles_raw.get("animation") or "karaoke_color_fill"),
+        filter=str(subtitles_raw.get("filter") or "thick_outer_stroke"),
+        fonts_dir=_resolve_path(str(subtitles_raw.get("fonts_dir") or "assets/fonts"), base_dir),
+        max_words_per_line=max(1, min(10, _safe_int(subtitles_raw.get("max_words_per_line"), 4))),
+        primary_color=str(subtitles_raw.get("primary_color") or "#FFFFFF"),
+        highlight_color=str(subtitles_raw.get("highlight_color") or "#FFE600"),
+        whisper_model=str(subtitles_raw.get("whisper_model") or moments.whisper_model),
+        whisper_device=str(subtitles_raw.get("whisper_device") or moments.whisper_device),
         whisper_compute_type=str(
-            subtitles_raw.get("whisper_compute_type", moments.whisper_compute_type)
+            subtitles_raw.get("whisper_compute_type") or moments.whisper_compute_type
         ),
         whisper_cpu_threads=max(
-            1, int(subtitles_raw.get("whisper_cpu_threads", moments.whisper_cpu_threads))
+            1, min(32, _safe_int(subtitles_raw.get("whisper_cpu_threads"), moments.whisper_cpu_threads))
         ),
         profanity_filter_enabled=bool(subtitles_raw.get("profanity_filter_enabled", True)),
         profanity_filter_mode=prof_mode,
         custom_blocked_words=custom_blocked,
     )
 
-    brand_name = str(data.get("brand_name", "ClipForge"))
-    wm_pos = str(branding_raw.get("watermark_position", "top_left")).strip().lower().replace("-", "_")
+    brand_name = str(data.get("brand_name") or "ClipForge")
+    wm_pos = str(branding_raw.get("watermark_position") or "top_left").strip().lower().replace("-", "_")
     if wm_pos not in {
         "top_left",
         "top_right",
@@ -938,13 +992,12 @@ def load_config(
         "disabled",
     }:
         wm_pos = "top_left"
-    raw_logo_shape = str(branding_raw.get("logo_shape", "rounded")).strip().lower()
+    raw_logo_shape = str(branding_raw.get("logo_shape") or "rounded").strip().lower()
     logo_shape = raw_logo_shape if raw_logo_shape in SUPPORTED_LOGO_SHAPES else "rounded"
-    raw_logo_size = branding_raw.get("logo_size", 28)
-    logo_size = max(14, min(96, int(28 if raw_logo_size is None else raw_logo_size)))
+    logo_size = max(14, min(96, _safe_int(branding_raw.get("logo_size"), 28)))
     branding = BrandingConfig(
         enabled=bool(branding_raw.get("enabled", True)),
-        brand_text=str(branding_raw.get("brand_text", brand_name)),
+        brand_text=str(branding_raw.get("brand_text", brand_name) or brand_name),
         logo_data_url=str(branding_raw.get("logo_data_url") or "").strip(),
         logo_path=str(branding_raw.get("logo_path") or "").strip(),
         logo_shape=logo_shape,
@@ -958,10 +1011,10 @@ def load_config(
         watermark_y_percent=_optional_clamped_percent(
             branding_raw.get("watermark_y_percent"), 0.0, 100.0
         ),
-        watermark_opacity=float(branding_raw.get("watermark_opacity", 0.78)),
+        watermark_opacity=max(0.15, min(1.0, _safe_float(branding_raw.get("watermark_opacity"), 0.78))),
         end_card_enabled=bool(branding_raw.get("end_card_enabled", True)),
-        end_card_seconds=float(branding_raw.get("end_card_seconds", 1.6)),
-        end_card_subtitle=str(branding_raw.get("end_card_subtitle", "Subscribe & Follow")),
+        end_card_seconds=max(0.0, min(10.0, _safe_float(branding_raw.get("end_card_seconds"), 1.6))),
+        end_card_subtitle=str(branding_raw.get("end_card_subtitle") or "Subscribe & Follow"),
     )
 
     music_source = str(music_raw.get("source") or "local_or_drive").strip().lower()
@@ -1005,10 +1058,10 @@ def load_config(
     else:
         music_tracks = default_music_tracks()
 
-    raw_manual_vol = float(music_raw.get("manual_volume", 0.18))
-    raw_voice_vol = float(music_raw.get("voice_volume", 1.0))
-    raw_normal_db = float(music_raw.get("auto_normal_level_db", -15.0))
-    raw_duck_db = float(music_raw.get("auto_duck_level_db", -24.0))
+    raw_manual_vol = _safe_float(music_raw.get("manual_volume"), 0.18)
+    raw_voice_vol = _safe_float(music_raw.get("voice_volume"), 1.0)
+    raw_normal_db = _safe_float(music_raw.get("auto_normal_level_db"), -15.0)
+    raw_duck_db = _safe_float(music_raw.get("auto_duck_level_db"), -24.0)
     raw_music_hist = str(music_raw.get("history_file") or "temp/music_history.json").strip()
     music = MusicConfig(
         enabled=bool(music_raw.get("enabled", False)),
@@ -1028,60 +1081,64 @@ def load_config(
         auto_duck_level_db=max(-48.0, min(0.0, raw_duck_db)),
         auto_normal_level_db=max(-40.0, min(0.0, raw_normal_db)),
         voice_volume=max(0.0, min(1.5, raw_voice_vol)),
-        fade_in_seconds=max(0.0, float(music_raw.get("fade_in_seconds", 0.8))),
-        fade_out_seconds=max(0.0, float(music_raw.get("fade_out_seconds", 1.2))),
+        fade_in_seconds=max(0.0, min(10.0, _safe_float(music_raw.get("fade_in_seconds"), 0.8))),
+        fade_out_seconds=max(0.0, min(10.0, _safe_float(music_raw.get("fade_out_seconds"), 1.2))),
         loop_if_shorter=bool(music_raw.get("loop_if_shorter", True)),
         tracks=music_tracks,
         history_file=_resolve_path(raw_music_hist, base_dir),
     )
 
     editor = EditorConfig(
-        output_dir=_resolve_path(str(editor_raw.get("output_dir", "temp/cclips")), base_dir),
-        target_width=int(editor_raw.get("target_width", 1080)),
-        target_height=int(editor_raw.get("target_height", 1920)),
-        fps=int(editor_raw.get("fps", 30)),
-        video_crf=int(editor_raw.get("video_crf", 22)),
-        video_preset=str(editor_raw.get("video_preset", "veryfast")),
-        audio_bitrate=str(editor_raw.get("audio_bitrate", "192k")),
+        output_dir=_resolve_path(str(editor_raw.get("output_dir") or "temp/cclips"), base_dir),
+        target_width=max(64, min(2160, _safe_int(editor_raw.get("target_width"), 1080))),
+        target_height=max(64, min(3840, _safe_int(editor_raw.get("target_height"), 1920))),
+        fps=max(15, min(60, _safe_int(editor_raw.get("fps"), 30))),
+        video_crf=max(14, min(35, _safe_int(editor_raw.get("video_crf"), 22))),
+        video_preset=str(editor_raw.get("video_preset") or "veryfast"),
+        audio_bitrate=str(editor_raw.get("audio_bitrate") or "192k"),
         facecam=facecam,
         subtitles=subtitles,
         branding=branding,
         music=music,
     )
 
-    schedule_raw = data.get("schedule", {})
-    raw_platforms = schedule_raw.get("platforms", ["youtube", "instagram", "facebook"])
+    schedule_raw = _safe_dict(data.get("schedule"))
+    raw_platforms = schedule_raw.get("platforms")
+    if isinstance(raw_platforms, (list, tuple)):
+        schedule_platforms = tuple(str(p).strip().lower() for p in raw_platforms if str(p).strip())
+    else:
+        schedule_platforms = ("youtube", "instagram", "facebook")
     schedule = ScheduleConfig(
-        edit_start_time=str(schedule_raw.get("edit_start_time", "05:00")),
-        upload_start_time=str(schedule_raw.get("upload_start_time", "07:00")),
-        upload_interval_minutes=int(schedule_raw.get("upload_interval_minutes", 10)),
-        daily_upload_cap=int(schedule_raw.get("daily_upload_cap", 6)),
-        backlog_alert_days=int(schedule_raw.get("backlog_alert_days", 7)),
+        edit_start_time=str(schedule_raw.get("edit_start_time") or "05:00"),
+        upload_start_time=str(schedule_raw.get("upload_start_time") or "07:00"),
+        upload_interval_minutes=max(1, min(120, _safe_int(schedule_raw.get("upload_interval_minutes"), 10))),
+        daily_upload_cap=max(0, min(50, _safe_int(schedule_raw.get("daily_upload_cap"), 6))),
+        backlog_alert_days=max(1, min(90, _safe_int(schedule_raw.get("backlog_alert_days"), 7))),
         timezone=os.getenv("CLIPFORGE_TIMEZONE", "").strip()
-        or str(schedule_raw.get("timezone", "UTC")),
+        or str(schedule_raw.get("timezone") or "UTC"),
         state_file=_resolve_path(
-            str(schedule_raw.get("state_file", "temp/scheduler_state.json")), base_dir
+            str(schedule_raw.get("state_file") or "temp/scheduler_state.json"), base_dir
         ),
-        platforms=tuple(str(p).strip().lower() for p in raw_platforms if str(p).strip()),
+        platforms=schedule_platforms,
     )
 
-    uploader_raw = data.get("uploader", {})
+    uploader_raw = _safe_dict(data.get("uploader"))
     yt_secrets_env = os.getenv("YOUTUBE_CLIENT_SECRETS_FILE", "").strip() or creds_env
     yt_token_env = os.getenv("YOUTUBE_TOKEN_FILE", "").strip() or token_env
-    graph_ver = str(uploader_raw.get("graph_api_version", "v21.0"))
+    graph_ver = str(uploader_raw.get("graph_api_version") or "v21.0")
     uploader = UploaderConfig(
         youtube_client_secrets_file=_resolve_path(yt_secrets_env, base_dir),
         youtube_token_file=_resolve_path(yt_token_env, base_dir),
-        youtube_privacy_status=str(uploader_raw.get("youtube_privacy_status", "public")),
-        youtube_category_id=str(uploader_raw.get("youtube_category_id", "20")),
+        youtube_privacy_status=str(uploader_raw.get("youtube_privacy_status") or "public"),
+        youtube_category_id=str(uploader_raw.get("youtube_category_id") or "20"),
         instagram_access_token=os.getenv("INSTAGRAM_ACCESS_TOKEN", "").strip() or None,
         instagram_ig_user_id=os.getenv("INSTAGRAM_IG_USER_ID", "").strip() or None,
-        instagram_graph_api_version=str(uploader_raw.get("instagram_graph_api_version", graph_ver)),
+        instagram_graph_api_version=str(uploader_raw.get("instagram_graph_api_version") or graph_ver),
         facebook_access_token=os.getenv("FACEBOOK_ACCESS_TOKEN", "").strip() or None,
         facebook_page_id=os.getenv("FACEBOOK_PAGE_ID", "").strip() or None,
-        facebook_graph_api_version=str(uploader_raw.get("facebook_graph_api_version", graph_ver)),
+        facebook_graph_api_version=str(uploader_raw.get("facebook_graph_api_version") or graph_ver),
         public_video_base_url=os.getenv("PUBLIC_VIDEO_BASE_URL", "").strip() or None,
-        request_timeout_seconds=int(uploader_raw.get("request_timeout_seconds", 120)),
+        request_timeout_seconds=max(5, min(600, _safe_int(uploader_raw.get("request_timeout_seconds"), 120))),
     )
 
     gmail_alert = GmailAlertConfig(

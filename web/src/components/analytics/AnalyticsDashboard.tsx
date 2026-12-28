@@ -77,6 +77,20 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
   const [showCliHelp, setShowCliHelp] = useState(false);
   const [selectedClip, setSelectedClip] = useState<CrossPlatformClipMetric | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const syncLockRef = useRef(false);
+  const dispatchLockRef = useRef(false);
+  const importLockRef = useRef(false);
+  const syncSeqRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeAbortRef.current?.abort();
+    };
+  }, []);
 
   const ghConn = useMemo(() => loadGitHubConnection(), []);
   const isGitHubConnected = useMemo(() => validateGitHubConnection(ghConn) === null, [ghConn]);
@@ -105,9 +119,14 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
 
   const handleImportFile = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || importLockRef.current) {
+      e.target.value = '';
+      return;
+    }
+    importLockRef.current = true;
     try {
       const text = await file.text();
+      if (!mountedRef.current) return;
       const parsed = validateAndParseAnalyticsSnapshot(JSON.parse(text));
       setImportedSnapshot(parsed);
       setDateRange(parsed.date_range || '28d');
@@ -118,9 +137,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         )} total views).`,
       );
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Invalid analytics JSON.';
       onNotify?.('error', `Analytics import failed: ${msg}`);
     } finally {
+      importLockRef.current = false;
       e.target.value = '';
     }
   };
@@ -135,13 +156,22 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     onNotify?.('success', `Exported analytics_snapshot_${activeSnapshot.date_range}.json`);
   };
 
   const handleLiveSync = async () => {
+    if (syncLockRef.current) return;
+    syncLockRef.current = true;
+    const seq = ++syncSeqRef.current;
+    activeAbortRef.current?.abort();
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
     setSyncing(true);
     setCloudNotice(null);
+    const liveGhConn = loadGitHubConnection();
+    const liveGhConnected = validateGitHubConnection(liveGhConn) === null;
     try {
       const cleanBase = apiUrl.trim().replace(/\/+$/, '');
       let parsedUrl: URL;
@@ -166,26 +196,30 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
           parsedUrl.hostname === '[::1]');
 
       const syncFromGitHub = async () => {
-        const ghSnapshot = await fetchGitHubAnalyticsSnapshot(ghConn);
+        const ghSnapshot = await fetchGitHubAnalyticsSnapshot(liveGhConn, {
+          signal: controller.signal,
+        });
+        if (!mountedRef.current || seq !== syncSeqRef.current) return;
         setImportedSnapshot(ghSnapshot);
         setDateRange(ghSnapshot.date_range || dateRange);
         setCloudNotice(null);
         onNotify?.(
           'success',
-          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${ghConn.repo}).`,
+          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${liveGhConn.repo}).`,
         );
       };
 
       const syncFromBridge = async () => {
         const resp = await fetch(
           `${parsedUrl.origin}${parsedUrl.pathname.replace(/\/+$/, '')}/api/analytics?range=${encodeURIComponent(dateRange)}`,
-          { cache: 'no-store' },
+          { cache: 'no-store', signal: controller.signal },
         );
         if (!resp.ok) {
           throw new Error(`HTTP ${resp.status}`);
         }
         const data: unknown = await resp.json();
         const parsed = validateAndParseAnalyticsSnapshot(data);
+        if (!mountedRef.current || seq !== syncSeqRef.current) return;
         setImportedSnapshot(parsed);
         setCloudNotice(null);
         const modeLabel = formatSyncModeLabel(parsed.data_mode);
@@ -206,12 +240,12 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
 
       // On HTTPS deployments (e.g. Cloudflare Pages/Workers), avoid mixed-content fetch to http://127.0.0.1
       // when a private GitHub repo is already connected — query CORS-enabled GitHub Contents API first.
-      if (isHttpsOrigin && isLocalLoopback && isGitHubConnected) {
+      if (isHttpsOrigin && isLocalLoopback && liveGhConnected) {
         await syncFromGitHub();
         return;
       }
 
-      if (isHttpsOrigin && isLocalLoopback && !isGitHubConnected) {
+      if (isHttpsOrigin && isLocalLoopback && !liveGhConnected) {
         setShowCliHelp(true);
         throw new Error(
           'Browser blocks http://127.0.0.1 requests from HTTPS origins. Connect your private GitHub repo in the Manual tab, set an HTTPS Worker/Tunnel Bridge URL, or import analytics_snapshot.json.',
@@ -223,10 +257,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         await syncFromBridge();
         return;
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
         bridgeError = err instanceof Error ? err.message : 'Connection refused';
       }
 
-      if (isGitHubConnected) {
+      if (liveGhConnected) {
         await syncFromGitHub();
         return;
       }
@@ -235,6 +270,9 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         `Local analytics bridge not reachable (${bridgeError}) and no GitHub repository connected.`,
       );
     } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current || seq !== syncSeqRef.current) {
+        return;
+      }
       setShowCliHelp(true);
       if (err instanceof GitHubSnapshotMissingError) {
         setCloudNotice(err.message);
@@ -248,28 +286,40 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         `${msg} Run "Trigger Cloud Sync (GitHub Actions)", start "python -m clipforge.cli analytics-serve", or import analytics_snapshot.json.`,
       );
     } finally {
-      setSyncing(false);
+      syncLockRef.current = false;
+      if (mountedRef.current && seq === syncSeqRef.current) {
+        setSyncing(false);
+      }
     }
   };
 
   const handleDispatchCloudSync = async () => {
-    if (!isGitHubConnected) {
+    if (dispatchLockRef.current) return;
+    const liveGhConn = loadGitHubConnection();
+    if (validateGitHubConnection(liveGhConn) !== null) {
       onNotify?.('warning', 'Connect your private GitHub repo & PAT in the Manual tab first.');
       return;
     }
+    dispatchLockRef.current = true;
+    const controller = new AbortController();
     setDispatchingCloud(true);
     try {
-      await dispatchAnalyticsSyncWorkflow(ghConn, dateRange);
+      await dispatchAnalyticsSyncWorkflow(liveGhConn, dateRange, { signal: controller.signal });
+      if (!mountedRef.current) return;
       setCloudNotice(CLOUD_SNAPSHOT_MISSING_MESSAGE);
       onNotify?.(
         'success',
-        `Dispatched analytics-sync.yml on ${ghConn.repo} (${dateRange}). Wait ~60s for the analytics-data branch update, then click Sync Live API.`,
+        `Dispatched analytics-sync.yml on ${liveGhConn.repo} (${dateRange}). Wait ~60s for the analytics-data branch update, then click Sync Live API.`,
       );
     } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Dispatch failed';
       onNotify?.('error', msg);
     } finally {
-      setDispatchingCloud(false);
+      dispatchLockRef.current = false;
+      if (mountedRef.current) {
+        setDispatchingCloud(false);
+      }
     }
   };
 

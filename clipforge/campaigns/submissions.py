@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Sequence
@@ -123,18 +126,48 @@ def load_campaign_submissions(submissions_file: Path | str = DEFAULT_SUBMISSIONS
     return [CampaignSubmissionRecord.from_dict(item).to_dict() for item in raw_items if isinstance(item, dict)]
 
 
+_SUBMISSIONS_LOCK_GUARD = threading.Lock()
+_SUBMISSIONS_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _get_submissions_lock(path: Path) -> threading.RLock:
+    resolved = path.resolve()
+    with _SUBMISSIONS_LOCK_GUARD:
+        lock = _SUBMISSIONS_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _SUBMISSIONS_LOCKS[resolved] = lock
+        return lock
+
+
 def save_campaign_submissions(
     submissions_file: Path | str,
     records: Sequence[dict[str, Any] | CampaignSubmissionRecord],
 ) -> Path:
-    """Persist campaign submission records to submissions_file."""
+    """Persist campaign submission records atomically to submissions_file."""
     path = Path(submissions_file)
     path.parent.mkdir(parents=True, exist_ok=True)
     normalized = [
         r.to_dict() if isinstance(r, CampaignSubmissionRecord) else CampaignSubmissionRecord.from_dict(r).to_dict()
         for r in records
     ]
-    path.write_text(json.dumps(normalized, indent=2, ensure_ascii=False), encoding="utf-8")
+    payload_text = json.dumps(normalized, indent=2, ensure_ascii=False)
+    with _get_submissions_lock(path):
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.stem}_",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload_text)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     return path
 
 
@@ -168,23 +201,24 @@ def append_campaign_submission(
         created_at=now_iso,
     ).to_dict()
 
-    existing = load_campaign_submissions(submissions_file)
-    updated = False
-    for idx, item in enumerate(existing):
-        same_key = (
-            item.get("clip_id") == record["clip_id"]
-            and item.get("campaign_id") == record["campaign_id"]
-            and item.get("platform") == record["platform"]
-            and item.get("published_url") == record["published_url"]
-        )
-        if same_key:
-            existing[idx] = {**item, **record}
-            updated = True
-            break
-    if not updated:
-        existing.append(record)
+    with _get_submissions_lock(Path(submissions_file)):
+        existing = load_campaign_submissions(submissions_file)
+        updated = False
+        for idx, item in enumerate(existing):
+            same_key = (
+                item.get("clip_id") == record["clip_id"]
+                and item.get("campaign_id") == record["campaign_id"]
+                and item.get("platform") == record["platform"]
+                and item.get("published_url") == record["published_url"]
+            )
+            if same_key:
+                existing[idx] = {**item, **record}
+                updated = True
+                break
+        if not updated:
+            existing.append(record)
 
-    save_campaign_submissions(submissions_file, existing)
+        save_campaign_submissions(submissions_file, existing)
     return record
 
 
@@ -196,10 +230,11 @@ def update_submission_status(
     """Update a submission record's status ('ready_to_submit' or 'submitted')."""
     if status not in SUPPORTED_SUBMISSION_STATUSES:
         raise ValueError(f"Unsupported submission status '{status}'. Expected: {SUPPORTED_SUBMISSION_STATUSES}")
-    records = load_campaign_submissions(submissions_file)
-    for item in records:
-        if item.get("submission_id") == submission_id:
-            item["status"] = status
-            save_campaign_submissions(submissions_file, records)
-            return item
+    with _get_submissions_lock(Path(submissions_file)):
+        records = load_campaign_submissions(submissions_file)
+        for item in records:
+            if item.get("submission_id") == submission_id:
+                item["status"] = status
+                save_campaign_submissions(submissions_file, records)
+                return item
     return None

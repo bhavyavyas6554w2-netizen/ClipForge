@@ -110,7 +110,10 @@ def fetch_instagram_analytics(
         )
         profile_resp = http.get(base, **req_kwargs)
         profile_resp.raise_for_status()
-        profile = profile_resp.json() or {}
+        raw_profile = profile_resp.json()
+        if not isinstance(raw_profile, dict):
+            raise ValueError("Instagram Graph API profile payload is not a JSON object")
+        profile = raw_profile
     except Exception as exc:
         return (
             ConnectedSourceStatus(
@@ -209,6 +212,15 @@ def fetch_instagram_analytics(
             }
         )
 
+    try:
+        followers_count = int(profile.get("followers_count") or 0)
+    except (TypeError, ValueError):
+        followers_count = 0
+    try:
+        media_count = int(profile.get("media_count") or 0)
+    except (TypeError, ValueError):
+        media_count = 0
+
     username = str(profile.get("username") or ig_id)
     status = ConnectedSourceStatus(
         connected=True,
@@ -219,8 +231,8 @@ def fetch_instagram_analytics(
     payload = {
         "profile_summary": {
             "username": f"@{username.lstrip('@')}",
-            "followers_count": int(profile.get("followers_count") or 0),
-            "media_count": int(profile.get("media_count") or 0),
+            "followers_count": followers_count,
+            "media_count": media_count,
         },
         "account_daily": account_daily.get("data") or [],
         "account_totals": _extract_metric_total(account_totals),

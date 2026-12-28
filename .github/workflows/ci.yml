@@ -79,6 +79,10 @@ jobs:
         working-directory: web
         run: npm run build
 
+      - name: Run web chaos schema tests
+        working-directory: web
+        run: npm test
+
   landing-check:
     runs-on: ubuntu-latest
     steps:

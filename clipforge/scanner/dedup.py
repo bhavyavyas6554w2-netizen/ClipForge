@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
@@ -189,6 +192,20 @@ def load_clip_history_file(history_file: Path | None) -> list[ClipHistoryEntry]:
     return entries
 
 
+_HISTORY_LOCK_GUARD = threading.Lock()
+_HISTORY_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _get_history_lock(path: Path) -> threading.RLock:
+    resolved = path.resolve()
+    with _HISTORY_LOCK_GUARD:
+        lock = _HISTORY_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _HISTORY_LOCKS[resolved] = lock
+        return lock
+
+
 def save_clip_history_file(
     history_file: Path,
     entries: Sequence[ClipHistoryEntry],
@@ -217,8 +234,23 @@ def save_clip_history_file(
                 stage=entry.stage or prev.stage,
             )
 
-    payload = {"clips": [entry.to_dict() for entry in deduped.values()]}
-    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    payload_text = json.dumps({"clips": [entry.to_dict() for entry in deduped.values()]}, indent=2, ensure_ascii=False)
+    with _get_history_lock(path):
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{path.stem}_",
+            suffix=".tmp",
+            dir=str(path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload_text)
+            os.replace(tmp_name, path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
 
 def record_clips_in_history(
@@ -226,11 +258,15 @@ def record_clips_in_history(
     new_entries: Sequence[ClipHistoryEntry],
 ) -> list[ClipHistoryEntry]:
     """Append or update entries in clip_history.json and return the updated list."""
-    existing = load_clip_history_file(history_file)
-    merged = list(existing) + list(new_entries)
-    if history_file is not None and new_entries:
-        save_clip_history_file(Path(history_file), merged)
-    return merged
+    if history_file is None:
+        return list(new_entries)
+    path = Path(history_file)
+    with _get_history_lock(path):
+        existing = load_clip_history_file(path)
+        merged = list(existing) + list(new_entries)
+        if new_entries:
+            save_clip_history_file(path, merged)
+        return merged
 
 
 def _infer_stage_from_dir(stage_dir: Path) -> str:

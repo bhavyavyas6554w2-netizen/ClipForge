@@ -216,6 +216,22 @@ export function validateManualVideoUrl(rawInput: string): ManualVideoUrlCheck {
     };
   }
 
+  const isPurePlaylist =
+    ['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com'].includes(hostname) &&
+    parsed.pathname.replace(/\/+$/, '') === '/playlist' &&
+    !parsed.searchParams.get('v');
+  if (isPurePlaylist) {
+    return {
+      valid: false,
+      normalizedUrl: trimmed,
+      error: 'Playlist URLs without a specific video ID (?v=...) are not supported in Manual Mode.',
+      videoId: null,
+      hostname,
+      thumbnailUrl: null,
+      isYouTube: true,
+    };
+  }
+
   const videoId = extractYouTubeVideoId(trimmed);
   const isYouTube =
     videoId !== null ||
@@ -370,14 +386,14 @@ export function validateGitHubConnection(conn: GitHubConnectionConfig): string |
   const branch = conn.branch.trim() || 'main';
   const token = conn.token.trim();
 
-  if (!repo || !REPO_SLUG_RE.test(repo) || repo.includes('..')) {
+  if (!repo || repo.length > 140 || !REPO_SLUG_RE.test(repo) || repo.includes('..')) {
     return 'Enter a valid GitHub repository in owner/repo format.';
   }
-  if (!BRANCH_RE.test(branch) || branch.includes('..')) {
+  if (!branch || branch.length > 120 || !BRANCH_RE.test(branch) || branch.includes('..')) {
     return 'Enter a valid branch name (e.g. main).';
   }
-  if (!token) {
-    return 'Enter a Fine-Grained PAT with Actions: Read and write permission.';
+  if (!token || token.length > 300 || /\s/.test(token)) {
+    return 'Enter a valid Fine-Grained PAT (no spaces) with Actions: Read and write permission.';
   }
   return null;
 }
@@ -462,6 +478,7 @@ export async function dispatchManualClipWorkflow(params: {
   styleOverridesJson: string;
   uploadToDrive: boolean;
   autoUploadYouTube: boolean;
+  signal?: AbortSignal;
 }): Promise<void> {
   const validationErr = validateGitHubConnection(params.conn);
   if (validationErr) {
@@ -476,6 +493,7 @@ export async function dispatchManualClipWorkflow(params: {
     `https://api.github.com/repos/${repo}/actions/workflows/manual-clip.yml/dispatches`,
     {
       method: 'POST',
+      signal: params.signal,
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${token}`,
@@ -486,9 +504,9 @@ export async function dispatchManualClipWorkflow(params: {
         ref: branch,
         inputs: {
           video_url: params.videoUrl,
-          max_clips: String(Math.max(1, Math.round(params.maxClips))),
-          min_duration: String(Math.max(5, Math.round(params.minDuration))),
-          max_duration: String(Math.max(5, Math.round(params.maxDuration))),
+          max_clips: String(Math.min(500, Math.max(1, Math.round(params.maxClips || 1)))),
+          min_duration: String(Math.min(600, Math.max(5, Math.round(params.minDuration || 25)))),
+          max_duration: String(Math.min(600, Math.max(5, Math.round(params.maxDuration || 60)))),
           style_overrides_json: params.styleOverridesJson,
           upload_to_drive: params.uploadToDrive ? 'true' : 'false',
           auto_upload_youtube: params.autoUploadYouTube ? 'true' : 'false',
@@ -506,6 +524,7 @@ export async function dispatchManualClipWorkflow(params: {
 export async function fetchManualWorkflowRuns(
   conn: GitHubConnectionConfig,
   perPage = 5,
+  signal?: AbortSignal,
 ): Promise<ManualWorkflowRun[]> {
   const validationErr = validateGitHubConnection(conn);
   if (validationErr) {
@@ -519,6 +538,7 @@ export async function fetchManualWorkflowRuns(
     {
       method: 'GET',
       cache: 'no-store',
+      signal,
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${token}`,

@@ -79,7 +79,10 @@ def fetch_facebook_analytics(
         )
         page_resp = http.get(base, **req_kwargs)
         page_resp.raise_for_status()
-        page_info = page_resp.json() or {}
+        raw_page = page_resp.json()
+        if not isinstance(raw_page, dict):
+            raise ValueError("Facebook Graph API page payload is not a JSON object")
+        page_info = raw_page
     except Exception as exc:
         return (
             ConnectedSourceStatus(
@@ -151,6 +154,15 @@ def fetch_facebook_analytics(
             }
         )
 
+    try:
+        followers_count = int(page_info.get("followers_count") or 0)
+    except (TypeError, ValueError):
+        followers_count = 0
+    try:
+        fan_count = int(page_info.get("fan_count") or 0)
+    except (TypeError, ValueError):
+        fan_count = 0
+
     page_name = str(page_info.get("name") or page_id)
     status = ConnectedSourceStatus(
         connected=True,
@@ -161,8 +173,8 @@ def fetch_facebook_analytics(
     payload = {
         "page_summary": {
             "page_name": page_name,
-            "followers_count": int(page_info.get("followers_count") or 0),
-            "page_likes": int(page_info.get("fan_count") or 0),
+            "followers_count": followers_count,
+            "page_likes": fan_count,
         },
         "page_insights": page_insights.get("data") or [],
         "reels": reels_items,

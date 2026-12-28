@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import re
 import tempfile
 from dataclasses import dataclass
@@ -133,9 +134,27 @@ def hex_to_ass_bgr(hex_color: str, alpha: int = 0) -> str:
     return f"&H{a:02X}{b:02X}{g:02X}{r:02X}"
 
 
+def _coerce_finite_float(value: Any, default: float | None = 0.0) -> float | None:
+    """Parse value as a finite float or return default."""
+    if value is None:
+        return default
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
 def format_ass_timestamp(seconds: float) -> str:
-    """Format seconds into ASS H:MM:SS.cc timestamp."""
-    s = max(0.0, float(seconds))
+    """Format seconds into ASS H:MM:SS.cc timestamp, safely bounding non-finite values."""
+    try:
+        val = float(seconds)
+    except (TypeError, ValueError):
+        val = 0.0
+    if not math.isfinite(val):
+        s = 359999.99 if val > 0 else 0.0
+    else:
+        s = max(0.0, min(val, 999999.99))
     cs_total = int(round(s * 100.0))
     hours, rem = divmod(cs_total, 360000)
     minutes, rem = divmod(rem, 6000)
@@ -165,18 +184,35 @@ def coerce_subtitle_words(
     custom_blocked_words: Sequence[str] = (),
 ) -> list[SubtitleWord]:
     """Normalize word dicts or TranscriptWord objects into sorted, sanitized SubtitleWord items."""
+    safe_max_dur: float | None = None
+    if max_duration is not None:
+        parsed_max = _coerce_finite_float(max_duration, None)
+        if parsed_max is None or parsed_max <= 0.0:
+            return []
+        safe_max_dur = parsed_max
+
     out: list[SubtitleWord] = []
-    for item in raw_words:
+    for item in raw_words or ():
         if isinstance(item, SubtitleWord):
-            w_text, w_start, w_end = item.text, item.start, item.end
+            w_text = str(item.text or "").strip()
+            raw_start: Any = item.start
+            raw_end: Any = item.end
         elif isinstance(item, dict):
             w_text = str(item.get("word") or item.get("text") or "").strip()
-            w_start = float(item.get("start", 0.0))
-            w_end = float(item.get("end", w_start + 0.2))
+            raw_start = item.get("start", 0.0)
+            raw_end = item.get("end")
         else:
             w_text = str(getattr(item, "word", getattr(item, "text", ""))).strip()
-            w_start = float(getattr(item, "start", 0.0))
-            w_end = float(getattr(item, "end", w_start + 0.2))
+            raw_start = getattr(item, "start", 0.0)
+            raw_end = getattr(item, "end", None)
+
+        w_start = _coerce_finite_float(raw_start, None)
+        if w_start is None:
+            continue
+        w_start = max(0.0, w_start)
+        w_end = _coerce_finite_float(raw_end, w_start + 0.2)
+        if w_end is None:
+            w_end = w_start + 0.2
 
         w_text = sanitize_word_token(
             w_text,
@@ -186,12 +222,11 @@ def coerce_subtitle_words(
         )
         if not w_text:
             continue
-        w_start = max(0.0, w_start)
         w_end = max(w_start + 0.06, w_end)
-        if max_duration is not None:
-            if w_start >= max_duration:
+        if safe_max_dur is not None:
+            if w_start >= safe_max_dur:
                 continue
-            w_end = min(max_duration, w_end)
+            w_end = min(safe_max_dur, w_end)
             if w_end <= w_start:
                 continue
         out.append(SubtitleWord(text=w_text, start=round(w_start, 3), end=round(w_end, 3)))
@@ -243,7 +278,8 @@ def extract_word_timestamps_for_clip(
             whisper_model=whisper_model,
         )
 
-    lead = max(0.0, float(trim_lead_seconds or 0.0))
+    raw_lead = _coerce_finite_float(trim_lead_seconds, 0.0)
+    lead = max(0.0, raw_lead if raw_lead is not None else 0.0)
     all_words: list[Any] = []
     for seg in segments:
         if seg.words:
@@ -251,18 +287,24 @@ def extract_word_timestamps_for_clip(
                 w_text = str(getattr(w, "word", getattr(w, "text", ""))).strip()
                 if not w_text:
                     continue
-                w_start = float(getattr(w, "start", 0.0)) - lead
-                w_end = float(getattr(w, "end", w_start + 0.2)) - lead
+                raw_ws = _coerce_finite_float(getattr(w, "start", None), None)
+                if raw_ws is None:
+                    continue
+                w_start = raw_ws - lead
+                raw_we = _coerce_finite_float(getattr(w, "end", None), raw_ws + 0.2)
+                w_end = (raw_we if raw_we is not None else raw_ws + 0.2) - lead
                 if w_end <= 0.02:
                     continue
                 all_words.append(SubtitleWord(text=w_text, start=max(0.0, w_start), end=w_end))
         elif seg.text.strip():
             # Fallback if model returned segment without word items; preserve timing per token
             tokens = seg.text.strip().split()
-            span = max(0.1, seg.end - seg.start) / max(1, len(tokens))
+            seg_start = _coerce_finite_float(getattr(seg, "start", 0.0), 0.0) or 0.0
+            seg_end = _coerce_finite_float(getattr(seg, "end", seg_start + 0.1), seg_start + 0.1) or (seg_start + 0.1)
+            span = max(0.1, seg_end - seg_start) / max(1, len(tokens))
             for i, tok in enumerate(tokens):
-                w_start = (seg.start + i * span) - lead
-                w_end = (seg.start + (i + 1) * span) - lead
+                w_start = (seg_start + i * span) - lead
+                w_end = (seg_start + (i + 1) * span) - lead
                 if w_end <= 0.02:
                     continue
                 all_words.append(

@@ -1470,7 +1470,23 @@ def collect_analytics_snapshot(
             data_mode="not_connected",
         )
 
-    yt_status, yt_raw = fetch_youtube_analytics(
+    def _safe_fetch_platform(label: str, fn: Any, *f_args: Any, **f_kwargs: Any) -> tuple[ConnectedSourceStatus, dict[str, Any] | None]:
+        try:
+            return fn(*f_args, **f_kwargs)
+        except Exception as exc:
+            logger.warning("%s analytics fetch crashed safely: %s", label, redact_secrets(str(exc)))
+            return (
+                ConnectedSourceStatus(
+                    connected=False,
+                    status="sync_error",
+                    error=redact_secrets(str(exc)),
+                ),
+                None,
+            )
+
+    yt_status, yt_raw = _safe_fetch_platform(
+        "YouTube",
+        fetch_youtube_analytics,
         uploader_cfg=cfg.uploader,
         days=days,
         youtube_service=youtube_service,
@@ -1478,12 +1494,16 @@ def collect_analytics_snapshot(
         allow_interactive_oauth=allow_interactive_oauth,
         date_range=range_key,
     )
-    ig_status, ig_raw = fetch_instagram_analytics(
+    ig_status, ig_raw = _safe_fetch_platform(
+        "Instagram",
+        fetch_instagram_analytics,
         uploader_cfg=cfg.uploader,
         days=days,
         http_session=http_session,
     )
-    fb_status, fb_raw = fetch_facebook_analytics(
+    fb_status, fb_raw = _safe_fetch_platform(
+        "Facebook",
+        fetch_facebook_analytics,
         uploader_cfg=cfg.uploader,
         days=days,
         http_session=http_session,
@@ -1494,7 +1514,9 @@ def collect_analytics_snapshot(
         if not cp.enabled:
             continue
         if cp.analytics.enabled:
-            c_status, c_raw = fetch_custom_platform_analytics(
+            c_status, c_raw = _safe_fetch_platform(
+                cp.name,
+                fetch_custom_platform_analytics,
                 platform_cfg=cp,
                 days=days,
                 http_session=http_session,
@@ -1508,7 +1530,7 @@ def collect_analytics_snapshot(
                 account_id=cp.id,
             )
             c_raw = {}
-        custom_results.append((cp.id, c_status, c_raw))
+        custom_results.append((cp.id, c_status, c_raw or {}))
 
     connected_count = sum(1 for s in (yt_status, ig_status, fb_status) if s.connected) + sum(
         1 for _, s, _ in custom_results if s.connected

@@ -7,6 +7,8 @@ import json
 import logging
 import os
 import re
+import tempfile
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -277,6 +279,46 @@ def format_activity_timeline_for_prompt(
     return "\n".join(lines)
 
 
+_DEFAULT_SIG_LOCK = threading.Lock()
+_MEMORY_LOCKS: dict[Path, threading.RLock] = {}
+
+
+def _get_memory_lock(root: Path) -> threading.RLock:
+    resolved = root.resolve()
+    with _DEFAULT_SIG_LOCK:
+        lock = _MEMORY_LOCKS.get(resolved)
+        if lock is None:
+            lock = threading.RLock()
+            _MEMORY_LOCKS[resolved] = lock
+        return lock
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.stem}_",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _safe_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value) if value is not None else default
+    except (TypeError, ValueError):
+        return default
+
+
 class HealerMemoryStore:
     """Drive `_clipforge_state/healer_memory/` store with gitignored local `temp/healer_memory/` fallback."""
 
@@ -290,6 +332,7 @@ class HealerMemoryStore:
     ) -> None:
         self.drive_state_store = drive_state_store
         self.local_root = Path(local_root or Path("temp") / HEALER_MEMORY_ROOT_FOLDER).resolve()
+        self._lock = _get_memory_lock(self.local_root)
         self.max_activity_entries = max(1, int(max_activity_entries))
         self.extra_secrets = tuple(s for s in extra_secrets if s)
 
@@ -372,24 +415,24 @@ class HealerMemoryStore:
 
     def load_activity_log(self, *, limit: int | None = None) -> list[dict[str, Any]]:
         """Load rolling activity timeline entries from Drive or local fallback."""
-        remote_raw = self._pull_drive_text(
-            ACTIVITY_LOG_FILENAME,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
-        )
-        local_path = self._local_path(ACTIVITY_LOG_FILENAME)
-        local_raw = (
-            local_path.read_text(encoding="utf-8", errors="replace")
-            if local_path.is_file()
-            else None
-        )
-        raw = remote_raw if remote_raw is not None else local_raw
-        entries = _parse_jsonl_entries(raw)
-        if remote_raw is not None:
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            local_path.write_text(_serialize_jsonl_entries(entries[-self.max_activity_entries :]), encoding="utf-8")
-        if limit is not None and limit > 0:
-            return entries[-limit:]
-        return entries
+        with self._lock:
+            remote_raw = self._pull_drive_text(
+                ACTIVITY_LOG_FILENAME,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
+            )
+            local_path = self._local_path(ACTIVITY_LOG_FILENAME)
+            local_raw = (
+                local_path.read_text(encoding="utf-8", errors="replace")
+                if local_path.is_file()
+                else None
+            )
+            raw = remote_raw if remote_raw is not None else local_raw
+            entries = _parse_jsonl_entries(raw)
+            if remote_raw is not None:
+                _atomic_write_text(local_path, _serialize_jsonl_entries(entries[-self.max_activity_entries :]))
+            if limit is not None and limit > 0:
+                return entries[-limit:]
+            return entries
 
     def append_activity(
         self,
@@ -418,44 +461,44 @@ class HealerMemoryStore:
                 "details": dict(details) if isinstance(details, Mapping) else {},
             }
         )
-        existing = self.load_activity_log()
-        existing.append(entry)
-        trimmed = existing[-self.max_activity_entries :]
-        serialized = _serialize_jsonl_entries(trimmed)
+        with self._lock:
+            existing = self.load_activity_log()
+            existing.append(entry)
+            trimmed = existing[-self.max_activity_entries :]
+            serialized = _serialize_jsonl_entries(trimmed)
 
-        local_path = self._local_path(ACTIVITY_LOG_FILENAME)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(serialized, encoding="utf-8")
-        self._push_drive_text(
-            ACTIVITY_LOG_FILENAME,
-            serialized,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
-            mimetype="application/x-ndjson",
-        )
-        return entry
+            local_path = self._local_path(ACTIVITY_LOG_FILENAME)
+            _atomic_write_text(local_path, serialized)
+            self._push_drive_text(
+                ACTIVITY_LOG_FILENAME,
+                serialized,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
+                mimetype="application/x-ndjson",
+            )
+            return entry
 
     def load_incident_history(self, error_signature: str) -> list[dict[str, Any]]:
         """Load chronological incident occurrences for `<error_signature>`."""
         sig = sanitize_error_signature(error_signature)
-        remote = self._pull_drive_json(
-            INCIDENT_HISTORY_FILENAME,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER, INCIDENTS_SUBFOLDER, sig),
-        )
-        local_path = self._local_path(INCIDENTS_SUBFOLDER, sig, INCIDENT_HISTORY_FILENAME)
-        local_data: Any = None
-        if local_path.is_file():
-            try:
-                local_data = json.loads(local_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                local_data = None
-        payload = remote if isinstance(remote, list) else local_data
-        if not isinstance(payload, list):
-            return []
-        cleaned = [dict(item) for item in payload if isinstance(item, Mapping)]
-        if remote is not None:
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            local_path.write_text(json.dumps(cleaned, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        return cleaned
+        with self._lock:
+            remote = self._pull_drive_json(
+                INCIDENT_HISTORY_FILENAME,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER, INCIDENTS_SUBFOLDER, sig),
+            )
+            local_path = self._local_path(INCIDENTS_SUBFOLDER, sig, INCIDENT_HISTORY_FILENAME)
+            local_data: Any = None
+            if local_path.is_file():
+                try:
+                    local_data = json.loads(local_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    local_data = None
+            payload = remote if isinstance(remote, list) else local_data
+            if not isinstance(payload, list):
+                return []
+            cleaned = [dict(item) for item in payload if isinstance(item, Mapping)]
+            if remote is not None:
+                _atomic_write_text(local_path, json.dumps(cleaned, indent=2, ensure_ascii=False) + "\n")
+            return cleaned
 
     def record_incident_occurrence(
         self,
@@ -487,19 +530,19 @@ class HealerMemoryStore:
                 "failure_reason": str(failure_reason or ""),
             }
         )
-        history = self.load_incident_history(sig)
-        history.append(entry)
-        history = history[-100:]
+        with self._lock:
+            history = self.load_incident_history(sig)
+            history.append(entry)
+            history = history[-100:]
 
-        local_path = self._local_path(INCIDENTS_SUBFOLDER, sig, INCIDENT_HISTORY_FILENAME)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(json.dumps(history, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        self._push_drive_json(
-            INCIDENT_HISTORY_FILENAME,
-            history,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER, INCIDENTS_SUBFOLDER, sig),
-        )
-        return entry
+            local_path = self._local_path(INCIDENTS_SUBFOLDER, sig, INCIDENT_HISTORY_FILENAME)
+            _atomic_write_text(local_path, json.dumps(history, indent=2, ensure_ascii=False) + "\n")
+            self._push_drive_json(
+                INCIDENT_HISTORY_FILENAME,
+                history,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER, INCIDENTS_SUBFOLDER, sig),
+            )
+            return entry
 
     def write_last_context(
         self,
@@ -511,55 +554,55 @@ class HealerMemoryStore:
         """Write redacted traceback + repo activity snapshot to `incidents/<sig>/last_context.txt`."""
         sig = sanitize_error_signature(error_signature)
         safe_trace = redact_memory_text(traceback_excerpt, extra_secrets=self.extra_secrets)
-        timeline = format_activity_timeline_for_prompt(
-            activity_entries if activity_entries is not None else self.load_activity_log(limit=DEFAULT_PROMPT_ACTIVITY_LIMIT)
-        )
-        content = self._scrub(
-            "\n".join(
-                [
-                    f"=== Latest Redacted Failure Context ({sig}) ===",
-                    safe_trace.strip(),
-                    "",
-                    "=== Recent Repo Activity Snapshot ===",
-                    timeline,
-                    "",
-                ]
+        with self._lock:
+            timeline = format_activity_timeline_for_prompt(
+                activity_entries if activity_entries is not None else self.load_activity_log(limit=DEFAULT_PROMPT_ACTIVITY_LIMIT)
             )
-        )
-        local_path = self._local_path(INCIDENTS_SUBFOLDER, sig, INCIDENT_CONTEXT_FILENAME)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(content, encoding="utf-8")
-        self._push_drive_text(
-            INCIDENT_CONTEXT_FILENAME,
-            content,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER, INCIDENTS_SUBFOLDER, sig),
-            mimetype="text/plain",
-        )
-        return content
+            content = self._scrub(
+                "\n".join(
+                    [
+                        f"=== Latest Redacted Failure Context ({sig}) ===",
+                        safe_trace.strip(),
+                        "",
+                        "=== Recent Repo Activity Snapshot ===",
+                        timeline,
+                        "",
+                    ]
+                )
+            )
+            local_path = self._local_path(INCIDENTS_SUBFOLDER, sig, INCIDENT_CONTEXT_FILENAME)
+            _atomic_write_text(local_path, content)
+            self._push_drive_text(
+                INCIDENT_CONTEXT_FILENAME,
+                content,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER, INCIDENTS_SUBFOLDER, sig),
+                mimetype="text/plain",
+            )
+            return content
 
     def load_playbook(self, error_signature: str) -> dict[str, Any] | None:
         """Load verified reusable playbook `playbooks/<error_signature>.json` if it exists."""
         sig = sanitize_error_signature(error_signature)
         filename = f"{sig}.json"
-        remote = self._pull_drive_json(
-            filename,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
-        )
-        local_path = self._local_path(PLAYBOOKS_SUBFOLDER, filename)
-        local_data: Any = None
-        if local_path.is_file():
-            try:
-                local_data = json.loads(local_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                local_data = None
-        payload = remote if isinstance(remote, Mapping) else local_data
-        if not isinstance(payload, Mapping):
-            return None
-        clean = dict(payload)
-        if remote is not None:
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            local_path.write_text(json.dumps(clean, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        return clean
+        with self._lock:
+            remote = self._pull_drive_json(
+                filename,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
+            )
+            local_path = self._local_path(PLAYBOOKS_SUBFOLDER, filename)
+            local_data: Any = None
+            if local_path.is_file():
+                try:
+                    local_data = json.loads(local_path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    local_data = None
+            payload = remote if isinstance(remote, Mapping) else local_data
+            if not isinstance(payload, Mapping):
+                return None
+            clean = dict(payload)
+            if remote is not None:
+                _atomic_write_text(local_path, json.dumps(clean, indent=2, ensure_ascii=False) + "\n")
+            return clean
 
     def save_verified_playbook(
         self,
@@ -579,51 +622,55 @@ class HealerMemoryStore:
     ) -> dict[str, Any]:
         """Persist or update a verified playbook JSON (call ONLY after verification passes)."""
         sig = sanitize_error_signature(error_signature)
-        existing = self.load_playbook(sig)
-        ts = _utc_now_iso(now)
-        prev_count = int(existing.get("success_count") or 0) if existing else 0
-        created_at = str(existing.get("created_at") or ts) if existing else ts
-
-        payload: dict[str, Any] = self._scrub(
-            {
-                "error_signature": sig,
-                "category": str(category or "code_bug"),
-                "title": str(title or f"Verified fix for {sig}")[:120],
-                "root_cause": str(root_cause or ""),
-                "solution_type": str(solution_type or "code_patch"),
-                "target_files": [str(f) for f in target_files],
-                "patch_diff": str(patch_diff or ""),
-                "fix_instructions": str(fix_instructions or ""),
-                "verified_commit_sha": str(verified_commit_sha or ""),
-                "verified_tests": [str(t) for t in verified_tests] or ["tests/"],
-                "success_count": max(1, prev_count + 1 if existing else 1),
-                "created_at": created_at,
-                "last_verified_at": ts,
-            }
-        )
-        if search_replace_edits:
-            payload["search_replace_edits"] = self._scrub(
-                [
-                    {
-                        "path": str(e.get("path") or ""),
-                        "search": str(e.get("search") or ""),
-                        "replace": str(e.get("replace") or ""),
-                    }
-                    for e in search_replace_edits
-                    if isinstance(e, Mapping)
-                ]
+        with self._lock:
+            existing = self.load_playbook(sig)
+            ts = _utc_now_iso(now)
+            prev_count = max(0, _safe_int(existing.get("success_count"), 0)) if existing else 0
+            created_at = (
+                str(existing.get("created_at") or ts)
+                if existing and isinstance(existing.get("created_at"), str)
+                else ts
             )
 
-        filename = f"{sig}.json"
-        local_path = self._local_path(PLAYBOOKS_SUBFOLDER, filename)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        self._push_drive_json(
-            filename,
-            payload,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
-        )
-        return payload
+            payload: dict[str, Any] = self._scrub(
+                {
+                    "error_signature": sig,
+                    "category": str(category or "code_bug"),
+                    "title": str(title or f"Verified fix for {sig}")[:120],
+                    "root_cause": str(root_cause or ""),
+                    "solution_type": str(solution_type or "code_patch"),
+                    "target_files": [str(f) for f in target_files],
+                    "patch_diff": str(patch_diff or ""),
+                    "fix_instructions": str(fix_instructions or ""),
+                    "verified_commit_sha": str(verified_commit_sha or ""),
+                    "verified_tests": [str(t) for t in verified_tests] or ["tests/"],
+                    "success_count": max(1, prev_count + 1 if existing else 1),
+                    "created_at": created_at,
+                    "last_verified_at": ts,
+                }
+            )
+            if search_replace_edits:
+                payload["search_replace_edits"] = self._scrub(
+                    [
+                        {
+                            "path": str(e.get("path") or ""),
+                            "search": str(e.get("search") or ""),
+                            "replace": str(e.get("replace") or ""),
+                        }
+                        for e in search_replace_edits
+                        if isinstance(e, Mapping)
+                    ]
+                )
+
+            filename = f"{sig}.json"
+            local_path = self._local_path(PLAYBOOKS_SUBFOLDER, filename)
+            _atomic_write_text(local_path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+            self._push_drive_json(
+                filename,
+                payload,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
+            )
+            return payload
 
     def record_playbook_reuse(
         self,
@@ -634,44 +681,44 @@ class HealerMemoryStore:
     ) -> dict[str, Any] | None:
         """Increment `success_count` and refresh `last_verified_at` after verified playbook reuse."""
         sig = sanitize_error_signature(error_signature)
-        existing = self.load_playbook(sig)
-        if not existing:
-            return None
-        ts = _utc_now_iso(now)
-        updated = dict(existing)
-        updated["success_count"] = int(updated.get("success_count") or 0) + 1
-        updated["last_verified_at"] = ts
-        if verified_commit_sha:
-            updated["verified_commit_sha"] = self._scrub(str(verified_commit_sha))
+        with self._lock:
+            existing = self.load_playbook(sig)
+            if not existing:
+                return None
+            ts = _utc_now_iso(now)
+            updated = dict(existing)
+            updated["success_count"] = max(0, _safe_int(updated.get("success_count"), 0)) + 1
+            updated["last_verified_at"] = ts
+            if verified_commit_sha:
+                updated["verified_commit_sha"] = self._scrub(str(verified_commit_sha))
 
-        filename = f"{sig}.json"
-        local_path = self._local_path(PLAYBOOKS_SUBFOLDER, filename)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(json.dumps(updated, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        self._push_drive_json(
-            filename,
-            updated,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
-        )
-        return updated
+            filename = f"{sig}.json"
+            local_path = self._local_path(PLAYBOOKS_SUBFOLDER, filename)
+            _atomic_write_text(local_path, json.dumps(updated, indent=2, ensure_ascii=False) + "\n")
+            self._push_drive_json(
+                filename,
+                updated,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER, PLAYBOOKS_SUBFOLDER),
+            )
+            return updated
 
     def sync_seeded_catalog_index(self, *, now: datetime | None = None) -> dict[str, Any]:
         """Write/update `healer_memory/seeded_catalog_index.json` without modifying learned playbooks."""
         from clipforge.healer.seeded_playbooks import build_seeded_catalog_index
 
-        index_payload = build_seeded_catalog_index()
-        index_payload["updated_at"] = _utc_now_iso(now)
-        clean_payload = self._scrub(index_payload)
+        with self._lock:
+            index_payload = build_seeded_catalog_index()
+            index_payload["updated_at"] = _utc_now_iso(now)
+            clean_payload = self._scrub(index_payload)
 
-        local_path = self._local_path(SEEDED_CATALOG_INDEX_FILENAME)
-        local_path.parent.mkdir(parents=True, exist_ok=True)
-        local_path.write_text(json.dumps(clean_payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        self._push_drive_json(
-            SEEDED_CATALOG_INDEX_FILENAME,
-            clean_payload,
-            subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
-        )
-        return clean_payload
+            local_path = self._local_path(SEEDED_CATALOG_INDEX_FILENAME)
+            _atomic_write_text(local_path, json.dumps(clean_payload, indent=2, ensure_ascii=False) + "\n")
+            self._push_drive_json(
+                SEEDED_CATALOG_INDEX_FILENAME,
+                clean_payload,
+                subfolders=(HEALER_MEMORY_ROOT_FOLDER,),
+            )
+            return clean_payload
 
 
 def build_healer_memory_store(

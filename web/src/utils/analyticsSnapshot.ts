@@ -468,6 +468,84 @@ function normalizeDataMode(rawMode: unknown): AnalyticsDataMode {
   return 'not_connected';
 }
 
+function finiteNumber(raw: unknown, fallback = 0): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return fallback;
+}
+
+function finiteOrNull(raw: unknown): number | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function sanitizeArrayNumbers(value: unknown): unknown {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeArrayNumbers(item));
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === null && /(_usd|rpm|cpm|previous|value)$/i.test(k)) {
+        out[k] = null;
+      } else {
+        out[k] = sanitizeArrayNumbers(v);
+      }
+    }
+    return out;
+  }
+  return value;
+}
+
+function mergeSnapshotWithTemplate(template: unknown, incoming: unknown): unknown {
+  if (template === null) {
+    return finiteOrNull(incoming);
+  }
+  if (typeof template === 'number') {
+    return finiteNumber(incoming, template);
+  }
+  if (typeof template === 'boolean') {
+    return typeof incoming === 'boolean' ? incoming : template;
+  }
+  if (typeof template === 'string') {
+    return typeof incoming === 'string' ? incoming : template;
+  }
+  if (Array.isArray(template)) {
+    if (!Array.isArray(incoming)) return [...template];
+    return incoming.map((item) => sanitizeArrayNumbers(item));
+  }
+  if (template && typeof template === 'object') {
+    const tplObj = template as Record<string, unknown>;
+    const inObj =
+      incoming && typeof incoming === 'object' && !Array.isArray(incoming)
+        ? (incoming as Record<string, unknown>)
+        : {};
+    const out: Record<string, unknown> = {};
+    for (const [k, tplChild] of Object.entries(tplObj)) {
+      out[k] = mergeSnapshotWithTemplate(tplChild, inObj[k]);
+    }
+    // Preserve additional dynamic keys safely (e.g. extra connected_sources or active_hours_by_day keys)
+    for (const [k, inChild] of Object.entries(inObj)) {
+      if (!(k in out)) {
+        out[k] = sanitizeArrayNumbers(inChild);
+      }
+    }
+    return out;
+  }
+  return incoming;
+}
+
 export function validateAndParseAnalyticsSnapshot(raw: unknown): AnalyticsSnapshot {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('Analytics JSON must be an object.');
@@ -489,25 +567,75 @@ export function validateAndParseAnalyticsSnapshot(raw: unknown): AnalyticsSnapsh
     }
   }
 
-  const total = obj.total as Partial<AnalyticsSnapshot['total']> | undefined;
-  if (!total || !obj.youtube || !obj.instagram || !obj.facebook) {
+  const totalRaw = obj.total as Partial<AnalyticsSnapshot['total']> | undefined;
+  if (!totalRaw || !obj.youtube || !obj.instagram || !obj.facebook) {
     throw new Error(
       'Invalid analytics_snapshot.json: missing one of required sections (total, youtube, instagram, facebook).',
     );
   }
-  if (!total.kpis || !Array.isArray(total.daily_series)) {
+  if (!totalRaw.kpis || !Array.isArray(totalRaw.daily_series)) {
     throw new Error('Invalid analytics_snapshot.json: total section is missing kpis or daily_series.');
   }
 
-  const typed = obj as unknown as AnalyticsSnapshot;
+  const rawRange = String(obj.date_range ?? '28d').trim() as AnalyticsDateRange;
+  const safeRange: AnalyticsDateRange = DATE_RANGE_OPTIONS.some((r) => r.value === rawRange)
+    ? rawRange
+    : '28d';
+
+  const minimalConfig = {
+    brand_name: typeof obj.brand_name === 'string' && obj.brand_name.trim() ? obj.brand_name.trim() : 'ClipForge',
+    custom_platforms: [],
+  } as unknown as ClipForgeConfig;
+  const template = createEmptyAnalyticsSnapshot(minimalConfig, safeRange);
+  const merged = mergeSnapshotWithTemplate(template, obj) as AnalyticsSnapshot;
+
+  // Ensure platform_share falls back to template cards only if missing/empty, or keeps sanitized list
+  const rawTotalShare = Array.isArray(totalRaw.platform_share)
+    ? (sanitizeArrayNumbers(totalRaw.platform_share) as PlatformShareCard[])
+    : template.total.platform_share;
+
+  const cleanTotalViews = Math.max(0, finiteNumber(merged.total.kpis.views.value, 0));
+  const cleanTotalPrev = Math.max(0, finiteNumber(merged.total.kpis.views.previous, 0));
+
   return {
-    ...typed,
+    ...merged,
     mode: dataMode,
     data_mode: dataMode,
+    date_range: safeRange,
+    days: Math.max(1, Math.min(3650, Math.round(finiteNumber(obj.days, template.days)))),
     updated_at: String(obj.updated_at ?? obj.generated_at ?? ''),
     generated_at: String(obj.generated_at ?? obj.updated_at ?? ''),
-    notes: Array.isArray(typed.notes) ? typed.notes : [],
-    custom_platforms: Array.isArray(typed.custom_platforms) ? typed.custom_platforms : [],
+    notes: Array.isArray(obj.notes) ? obj.notes.map(String) : [],
+    custom_platforms: Array.isArray(obj.custom_platforms)
+      ? (sanitizeArrayNumbers(obj.custom_platforms) as CustomPlatformAnalyticsData[])
+      : [],
+    total: {
+      ...merged.total,
+      kpis: {
+        ...merged.total.kpis,
+        views: {
+          ...merged.total.kpis.views,
+          value: cleanTotalViews,
+          previous: cleanTotalPrev,
+        },
+        reach: {
+          ...merged.total.kpis.reach,
+          value: Math.max(0, finiteNumber(merged.total.kpis.reach.value, 0)),
+          previous: Math.max(0, finiteNumber(merged.total.kpis.reach.previous, 0)),
+        },
+        watch_time_hours: {
+          ...merged.total.kpis.watch_time_hours,
+          value: Math.max(0, finiteNumber(merged.total.kpis.watch_time_hours.value, 0)),
+          previous: Math.max(0, finiteNumber(merged.total.kpis.watch_time_hours.previous, 0)),
+        },
+        interactions: {
+          ...merged.total.kpis.interactions,
+          value: Math.max(0, finiteNumber(merged.total.kpis.interactions.value, 0)),
+          previous: Math.max(0, finiteNumber(merged.total.kpis.interactions.previous, 0)),
+        },
+      },
+      platform_share: rawTotalShare,
+    },
   };
 }
 
@@ -532,6 +660,7 @@ function decodeBase64Utf8(b64: string): string {
 
 export async function fetchGitHubAnalyticsSnapshot(
   conn: GitHubConnectionConfig,
+  options?: { signal?: AbortSignal },
 ): Promise<AnalyticsSnapshot> {
   const err = validateGitHubConnection(conn);
   if (err) {
@@ -558,7 +687,7 @@ export async function fetchGitHubAnalyticsSnapshot(
   for (const candidate of candidates) {
     const resp = await fetch(
       `https://api.github.com/repos/${repo}/contents/${candidate.path}?ref=${encodeURIComponent(candidate.ref)}`,
-      { headers, cache: 'no-store' },
+      { headers, cache: 'no-store', signal: options?.signal },
     );
     if (resp.ok) {
       const meta = (await resp.json()) as {
@@ -571,7 +700,10 @@ export async function fetchGitHubAnalyticsSnapshot(
         return validateAndParseAnalyticsSnapshot(JSON.parse(decoded));
       }
       if (meta.download_url) {
-        const rawResp = await fetch(meta.download_url, { cache: 'no-store' });
+        const rawResp = await fetch(meta.download_url, {
+          cache: 'no-store',
+          signal: options?.signal,
+        });
         if (rawResp.ok) {
           return validateAndParseAnalyticsSnapshot(await rawResp.json());
         }
@@ -593,6 +725,7 @@ export async function fetchGitHubAnalyticsSnapshot(
 export async function dispatchAnalyticsSyncWorkflow(
   conn: GitHubConnectionConfig,
   dateRange: AnalyticsDateRange,
+  options?: { signal?: AbortSignal },
 ): Promise<void> {
   const err = validateGitHubConnection(conn);
   if (err) {
@@ -604,6 +737,7 @@ export async function dispatchAnalyticsSyncWorkflow(
     `https://api.github.com/repos/${repo}/actions/workflows/analytics-sync.yml/dispatches`,
     {
       method: 'POST',
+      signal: options?.signal,
       headers: {
         Accept: 'application/vnd.github+json',
         Authorization: `Bearer ${conn.token.trim()}`,

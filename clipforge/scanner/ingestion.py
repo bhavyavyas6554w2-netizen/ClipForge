@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -102,10 +104,22 @@ class IngestionStateStore:
 
     def save(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
-        self.state_file.write_text(
-            json.dumps(self.to_payload(), indent=2, ensure_ascii=False),
-            encoding="utf-8",
+        payload = json.dumps(self.to_payload(), indent=2, ensure_ascii=False)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{self.state_file.stem}_",
+            suffix=".tmp",
+            dir=str(self.state_file.parent),
         )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+            os.replace(tmp_name, self.state_file)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
     def get(self, video_id: str) -> IngestionVideoState | None:
         return self.videos.get(video_id)

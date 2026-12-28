@@ -261,6 +261,39 @@ def _z_to_audio_score(z_val: float) -> float:
     return float(max(0.0, min(1.0, 1.0 / (1.0 + math.exp(-0.9 * (z_val - 0.5))))))
 
 
+def _finite_float(value: Any, default: float) -> float:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
+def _normalize_moments_bounds(moments_cfg: MomentsConfig) -> MomentsConfig:
+    """Clamp timing/threshold bounds to finite, strictly monotonic values."""
+    raw_min = _finite_float(getattr(moments_cfg, "min_clip_seconds", 20.0), 20.0)
+    min_s = max(1.0, min(600.0, raw_min))
+    raw_max = _finite_float(getattr(moments_cfg, "max_clip_seconds", 60.0), 60.0)
+    max_s = max(min_s, min(600.0, raw_max))
+    raw_target = _finite_float(getattr(moments_cfg, "target_clip_seconds", 45.0), 45.0)
+    target_s = max(min_s, min(max_s, raw_target))
+    raw_gap = _finite_float(getattr(moments_cfg, "min_gap_seconds", 15.0), 15.0)
+    min_gap_s = max(0.0, min(600.0, raw_gap))
+    thresh_z = max(-5.0, min(20.0, _finite_float(getattr(moments_cfg, "energy_threshold_z", 1.0), 1.0)))
+    min_score = max(0.0, min(1.0, _finite_float(getattr(moments_cfg, "min_score_threshold", 0.5), 0.5)))
+    overlap_ratio = max(0.1, min(1.0, _finite_float(getattr(moments_cfg, "dedup_overlap_ratio", 0.5), 0.5)))
+    return replace(
+        moments_cfg,
+        min_clip_seconds=min_s,
+        max_clip_seconds=max_s,
+        target_clip_seconds=target_s,
+        min_gap_seconds=min_gap_s,
+        energy_threshold_z=thresh_z,
+        min_score_threshold=min_score,
+        dedup_overlap_ratio=overlap_ratio,
+    )
+
+
 def _clamp_window(
     start: float,
     end: float,
@@ -268,15 +301,22 @@ def _clamp_window(
     min_seconds: float,
     max_seconds: float,
 ) -> tuple[float, float] | None:
+    if not (math.isfinite(chunk_duration) and math.isfinite(start) and math.isfinite(end)):
+        return None
+    if chunk_duration <= 0.0:
+        return None
+    min_s = max(0.5, _finite_float(min_seconds, 20.0))
+    max_s = max(min_s, _finite_float(max_seconds, 60.0))
+
     start = max(0.0, start)
     end = min(chunk_duration, end)
-    if end - start > max_seconds:
+    if end - start > max_s:
         center = 0.5 * (start + end)
-        start = max(0.0, center - 0.5 * max_seconds)
-        end = min(chunk_duration, start + max_seconds)
+        start = max(0.0, center - 0.5 * max_s)
+        end = min(chunk_duration, start + max_s)
 
-    if end - start < min_seconds:
-        needed = min_seconds - (end - start)
+    if end - start < min_s:
+        needed = min_s - (end - start)
         expand_left = min(start, needed * 0.4)
         start -= expand_left
         needed -= expand_left
@@ -286,7 +326,7 @@ def _clamp_window(
         if needed > 0 and start > 0:
             start = max(0.0, start - needed)
 
-    if end - start < min_seconds - 1e-3:
+    if end - start < min_s - 1e-3:
         return None
     return round(start, 3), round(end, 3)
 
@@ -297,32 +337,35 @@ def detect_audio_energy_peaks(
     moments_cfg: MomentsConfig,
 ) -> tuple[list[EnergyPeak], np.ndarray, np.ndarray]:
     """Detect non-overlapping audio energy peaks using librosa RMS + onset strength."""
+    eff_cfg = _normalize_moments_bounds(moments_cfg)
     y, sr = librosa.load(str(wav_path), sr=TARGET_SAMPLE_RATE, mono=True)
     times, combined_z = _compute_energy_curve(y, int(sr))
-    if times.size == 0:
+    if times.size == 0 or not math.isfinite(chunk_duration) or chunk_duration < eff_cfg.min_clip_seconds - 1e-3:
         return [], times, combined_z
 
-    working_z = combined_z.copy()
+    working_z = np.where(np.isfinite(combined_z), combined_z, -np.inf)
     peaks: list[EnergyPeak] = []
-    pre_roll = 0.35 * moments_cfg.target_clip_seconds
-    post_roll = 0.65 * moments_cfg.target_clip_seconds
+    pre_roll = 0.35 * eff_cfg.target_clip_seconds
+    post_roll = 0.65 * eff_cfg.target_clip_seconds
 
     while True:
         best_idx = int(np.argmax(working_z))
         best_z = float(working_z[best_idx])
-        if not math.isfinite(best_z) or best_z < moments_cfg.energy_threshold_z:
+        if not math.isfinite(best_z) or best_z < eff_cfg.energy_threshold_z:
             break
+
+        # Always clear the visited peak index so negative/tiny min_gap_seconds can never loop forever.
+        working_z[best_idx] = -np.inf
 
         peak_t = float(times[best_idx])
         clamped = _clamp_window(
             peak_t - pre_roll,
             peak_t + post_roll,
             chunk_duration=chunk_duration,
-            min_seconds=moments_cfg.min_clip_seconds,
-            max_seconds=moments_cfg.max_clip_seconds,
+            min_seconds=eff_cfg.min_clip_seconds,
+            max_seconds=eff_cfg.max_clip_seconds,
         )
         if clamped is None:
-            working_z[best_idx] = -np.inf
             continue
 
         win_start, win_end = clamped
@@ -336,8 +379,8 @@ def detect_audio_energy_peaks(
             )
         )
 
-        supp_start = max(0.0, win_start - moments_cfg.min_gap_seconds)
-        supp_end = min(chunk_duration, win_end + moments_cfg.min_gap_seconds)
+        supp_start = max(0.0, win_start - eff_cfg.min_gap_seconds)
+        supp_end = min(chunk_duration, win_end + eff_cfg.min_gap_seconds)
         mask = (times >= supp_start) & (times <= supp_end)
         working_z[mask] = -np.inf
 
@@ -1047,19 +1090,23 @@ def build_moment_candidates(
     moments_cfg: MomentsConfig,
 ) -> list[MomentCandidate]:
     """Merge audio energy peaks with speech-active windows and snap boundaries."""
+    eff_cfg = _normalize_moments_bounds(moments_cfg)
+    if not math.isfinite(chunk_duration) or chunk_duration < eff_cfg.min_clip_seconds - 1e-3:
+        return []
+
     raw_windows: list[tuple[float, float, float | None, float]] = [
         (p.start, p.end, p.peak_time, p.audio_score) for p in peaks
     ]
 
     # Supplement with speech-dense windows in regions not covered by audio peaks
     if segments:
-        step = max(moments_cfg.min_clip_seconds, moments_cfg.target_clip_seconds * 0.75)
+        step = max(1.0, eff_cfg.min_clip_seconds, eff_cfg.target_clip_seconds * 0.75)
         cursor = 0.0
-        while cursor + moments_cfg.min_clip_seconds <= chunk_duration + 1e-3:
-            w_end = min(chunk_duration, cursor + moments_cfg.target_clip_seconds)
-            w_start = max(0.0, w_end - moments_cfg.target_clip_seconds)
+        while cursor + eff_cfg.min_clip_seconds <= chunk_duration + 1e-3:
+            w_end = min(chunk_duration, cursor + eff_cfg.target_clip_seconds)
+            w_start = max(0.0, w_end - eff_cfg.target_clip_seconds)
             overlaps_existing = any(
-                min(w_end, ex_end) - max(w_start, ex_start) > 0.35 * (w_end - w_start)
+                min(w_end, ex_end) - max(w_start, ex_start) > 0.35 * max(1e-3, (w_end - w_start))
                 for ex_start, ex_end, _, _ in raw_windows
             )
             if not overlaps_existing:
@@ -1077,7 +1124,7 @@ def build_moment_candidates(
             end,
             segments=segments,
             chunk_duration=chunk_duration,
-            moments_cfg=moments_cfg,
+            moments_cfg=eff_cfg,
         )
         if snapped is None:
             continue
@@ -1357,35 +1404,58 @@ def score_candidates_with_freellm(
         if use_legacy_freellm_timeout
         else min(DEFAULT_FREELM_TIMEOUT_SECONDS, max(10, raw_timeout))
     )
-    try:
-        client = UniversalLLMClient(
-            effective_ai_cfg,
-            max_retries=1,
-            retry_backoff_seconds=0.5,
-            http_post=requests.post,
-        )
-        llm_resp = client.chat_json(
-            system_prompt=system_prompt,
-            user_prompt=json.dumps(user_payload, ensure_ascii=False),
-            temperature=effective_ai_cfg.temperature if effective_ai_cfg.temperature is not None else 0.2,
-            timeout_seconds=eff_timeout,
-            array_wrapper_key="scores",
-            http_post=requests.post,
-        )
-        llm_provider_label = llm_resp.provider
-        parsed = llm_resp.parsed_json or {}
-        by_id: dict[str, dict[str, Any]] = {}
-        for item in parsed.get("scores", []):
-            if not isinstance(item, dict):
-                continue
-            cid = str(item.get("candidate_id", "")).strip()
-            if cid:
-                by_id[cid] = item
-    except Exception as exc:
+    by_id: dict[str, dict[str, Any]] = {}
+    batch_size = 40
+    batches = [
+        candidate_summaries[i : i + batch_size]
+        for i in range(0, len(candidate_summaries), batch_size)
+    ]
+    all_batches_failed = True
+    last_exc: Exception | None = None
+    client = UniversalLLMClient(
+        effective_ai_cfg,
+        max_retries=1,
+        retry_backoff_seconds=0.5,
+        http_post=requests.post,
+    )
+    for batch_summaries in batches:
+        batch_payload: dict[str, Any] = {
+            "channel_name": channel_name,
+            "video_title": video_title,
+            "candidates": batch_summaries,
+        }
+        if eff_brief:
+            batch_payload["campaign_brief"] = eff_brief
+        if eff_banned:
+            batch_payload["banned_keywords"] = list(eff_banned)
+        try:
+            llm_resp = client.chat_json(
+                system_prompt=system_prompt,
+                user_prompt=json.dumps(batch_payload, ensure_ascii=False),
+                temperature=effective_ai_cfg.temperature if effective_ai_cfg.temperature is not None else 0.2,
+                timeout_seconds=eff_timeout,
+                array_wrapper_key="scores",
+                http_post=requests.post,
+            )
+            llm_provider_label = llm_resp.provider
+            parsed = llm_resp.parsed_json or {}
+            scores_list = parsed.get("scores", [])
+            if isinstance(scores_list, list):
+                all_batches_failed = False
+                for item in scores_list:
+                    if not isinstance(item, dict):
+                        continue
+                    cid = str(item.get("candidate_id", "")).strip()
+                    if cid:
+                        by_id[cid] = item
+        except Exception as exc:
+            last_exc = exc
+
+    if all_batches_failed:
         secrets = effective_ai_cfg.all_known_secrets()
         logger.warning(
             "AI moment scoring failed (%s); falling back to heuristic scoring.",
-            redact_secrets(str(exc), secrets),
+            redact_secrets(str(last_exc or "empty response"), secrets),
         )
         return [
             _heuristic_score_candidate(c, brief_text=eff_brief, banned_keywords=eff_banned)
@@ -1407,7 +1477,13 @@ def score_candidates_with_freellm(
             )
             continue
 
-        raw_score = float(item.get("score", 0.0))
+        raw_score_val = _finite_float(item.get("score"), float("nan"))
+        if not math.isfinite(raw_score_val):
+            scored.append(
+                _heuristic_score_candidate(cand, brief_text=eff_brief, banned_keywords=eff_banned)
+            )
+            continue
+        raw_score = raw_score_val
         if raw_score > 1.0:
             raw_score = raw_score / 10.0
         llm_score = round(float(max(0.0, min(1.0, raw_score))), 4)
@@ -1416,7 +1492,13 @@ def score_candidates_with_freellm(
             str(item.get("hook_title") or cand.transcript[:60] or cand.candidate_id).strip()
         ) or cand.candidate_id
         reason = str(item.get("reason") or f"Scored by {llm_provider_label}").strip()
-        tags = [str(t) for t in (item.get("tags") or [])][:5]
+        raw_tags = item.get("tags")
+        if isinstance(raw_tags, str):
+            tags = [t.strip() for t in re.split(r"[\s,]+", raw_tags) if t.strip()][:5]
+        elif isinstance(raw_tags, (list, tuple)):
+            tags = [str(t).strip() for t in raw_tags if str(t).strip()][:5]
+        else:
+            tags = []
         # Guard against LLM picking a banned keyword in hook_title or transcript
         post_banned = find_banned_keyword_matches(f"{cand.transcript} {hook_title}", eff_banned)
         if post_banned:
@@ -1706,23 +1788,44 @@ def extract_best_moments(
     preloaded_history: Sequence[ClipHistoryEntry] | None = None,
     on_clip_extracted: Callable[[ExtractedClip], None] | None = None,
     groq_api_key: str | None = None,
+    max_clips: int | None = None,
 ) -> list[ExtractedClip]:
     """Run the full Phase 2 best-moment detection & extraction pipeline on one chunk."""
+    if max_clips is not None:
+        try:
+            cap_val = int(max_clips)
+        except (TypeError, ValueError):
+            cap_val = 0
+        if cap_val <= 0:
+            return []
+        max_clips_limit: int | None = min(500, cap_val)
+    else:
+        max_clips_limit = None
+
     chunk_path = Path(chunk_path)
     chunk_duration = get_video_duration(chunk_path)
+    eff_moments_cfg = _normalize_moments_bounds(moments_cfg)
+    if not math.isfinite(chunk_duration) or chunk_duration < eff_moments_cfg.min_clip_seconds - 1e-3:
+        logger.info(
+            "Skipping chunk %s: duration %.2fs < min_clip_seconds %.2fs.",
+            chunk_path.name,
+            chunk_duration if math.isfinite(chunk_duration) else 0.0,
+            eff_moments_cfg.min_clip_seconds,
+        )
+        return []
+
     resolved_video_id = video_id or chunk_path.stem
     resolved_title = video_title or chunk_path.stem
-    base_clips_dir = Path(output_dir or moments_cfg.clips_dir)
+    base_clips_dir = Path(output_dir or eff_moments_cfg.clips_dir)
     dest_dir = base_clips_dir / _slugify(channel_name)
     dest_dir.mkdir(parents=True, exist_ok=True)
 
-    eff_moments_cfg = moments_cfg
     if campaign is not None:
-        eff_min = max(1.0, float(campaign.min_seconds))
-        eff_max = max(eff_min, float(campaign.max_seconds))
-        eff_target = max(eff_min, min(eff_max, float(moments_cfg.target_clip_seconds)))
+        eff_min = max(1.0, min(600.0, _finite_float(campaign.min_seconds, eff_moments_cfg.min_clip_seconds)))
+        eff_max = max(eff_min, min(600.0, _finite_float(campaign.max_seconds, eff_moments_cfg.max_clip_seconds)))
+        eff_target = max(eff_min, min(eff_max, eff_moments_cfg.target_clip_seconds))
         eff_moments_cfg = replace(
-            moments_cfg,
+            eff_moments_cfg,
             min_clip_seconds=eff_min,
             max_clip_seconds=eff_max,
             target_clip_seconds=eff_target,
@@ -1927,6 +2030,9 @@ def extract_best_moments(
                 stage="aclips",
             )
         )
+
+    if max_clips_limit is not None and len(non_duplicate_selected) > max_clips_limit:
+        non_duplicate_selected = non_duplicate_selected[:max_clips_limit]
 
     non_duplicate_selected.sort(key=lambda item: item.candidate.start_seconds)
 

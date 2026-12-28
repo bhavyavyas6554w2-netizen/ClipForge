@@ -138,6 +138,17 @@ export function App() {
   } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mobileDockRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const mountedRef = useRef(true);
+  const importLockRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -181,8 +192,11 @@ export function App() {
 
   const showToast = (kind: 'success' | 'warning' | 'error', text: string) => {
     setToast({ kind, text });
-    window.setTimeout(() => {
-      setToast((cur) => (cur?.text === text ? null : cur));
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) {
+        setToast((cur) => (cur?.text === text ? null : cur));
+      }
     }, 4500);
   };
 
@@ -285,11 +299,17 @@ export function App() {
 
   const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || importLockRef.current) {
+      e.target.value = '';
+      return;
+    }
+    importLockRef.current = true;
     try {
       const text = await file.text();
+      if (!mountedRef.current) return;
       handleImportText(text);
     } finally {
+      importLockRef.current = false;
       e.target.value = '';
     }
   };
@@ -305,7 +325,7 @@ export function App() {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     showToast('success', 'Exported config.json matching clipforge/config.py schema.');
   };
 

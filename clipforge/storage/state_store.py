@@ -122,7 +122,7 @@ class DriveStateStore:
         *,
         subfolders: Sequence[str] | str | None = None,
     ) -> Any | None:
-        """Read a JSON state file from Drive _clipforge_state/ (or nested subfolder), returning None if absent."""
+        """Read a JSON state file from Drive _clipforge_state/ (or nested subfolder), returning None if absent or corrupt."""
         folder_id = self._find_subfolder_path(subfolders)
         if not folder_id:
             return None
@@ -130,7 +130,11 @@ class DriveStateStore:
         match = self.drive_client.find_file_in_folder(folder_id, filename)
         if match is None:
             return None
-        return self.drive_client.read_json_file(match.id)
+        try:
+            return self.drive_client.read_json_file(match.id)
+        except (ValueError, UnicodeDecodeError) as exc:
+            logger.warning("Ignoring corrupted remote JSON state '%s': %s", filename, exc)
+            return None
 
     def push_json(
         self,

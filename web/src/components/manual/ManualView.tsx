@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -114,6 +114,24 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   const [trackerOpen, setTrackerOpen] = useState(false);
   const [hashtagsDraft, setHashtagsDraft] = useState<string | null>(null);
 
+  const mountedRef = useRef(true);
+  const dispatchLockRef = useRef(false);
+  const runsLockRef = useRef(false);
+  const runsSeqRef = useRef(0);
+  const runsAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const followUpTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      runsAbortRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current);
+    };
+  }, []);
+
   const du = config.direct_upload;
   const displayHashtags = hashtagsDraft ?? (du.default_hashtags ?? []).join(' ');
   const updateDirectUpload = (patch: Partial<typeof du>) => {
@@ -191,16 +209,27 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   const refreshRuns = useCallback(
     async (connToUse: GitHubConnectionConfig, silent = false) => {
       if (validateGitHubConnection(connToUse) !== null) return;
+      if (!silent && runsLockRef.current) return;
+      if (!silent) runsLockRef.current = true;
+      const seq = ++runsSeqRef.current;
+      runsAbortRef.current?.abort();
+      const controller = new AbortController();
+      runsAbortRef.current = controller;
       if (!silent) setRunsLoading(true);
       try {
-        const list = await fetchManualWorkflowRuns(connToUse, 5);
+        const list = await fetchManualWorkflowRuns(connToUse, 5, controller.signal);
+        if (!mountedRef.current || seq !== runsSeqRef.current) return;
         setRuns(list);
         setRunsError(null);
       } catch (err) {
+        if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current || seq !== runsSeqRef.current) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Unable to fetch workflow runs.';
         setRunsError(msg);
       } finally {
-        if (!silent) setRunsLoading(false);
+        if (!silent) runsLockRef.current = false;
+        if (!silent && mountedRef.current && seq === runsSeqRef.current) setRunsLoading(false);
       }
     },
     [],
@@ -208,22 +237,25 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
 
   useEffect(() => {
     if (!isGitHubConnected) return;
+    const controller = new AbortController();
     let cancelled = false;
-    void fetchManualWorkflowRuns(ghConn, 5)
+    void fetchManualWorkflowRuns(ghConn, 5, controller.signal)
       .then((list) => {
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current) {
           setRuns(list);
           setRunsError(null);
         }
       })
       .catch((err: unknown) => {
-        if (!cancelled) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (!cancelled && mountedRef.current) {
           const msg = err instanceof Error ? err.message : 'Unable to fetch workflow runs.';
           setRunsError(msg);
         }
       });
     return () => {
       cancelled = true;
+      controller.abort();
     };
   }, [ghConn, isGitHubConnected]);
 
@@ -275,11 +307,14 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   const handlePasteFromClipboard = async () => {
     try {
       const text = await navigator.clipboard.readText();
+      if (!mountedRef.current) return;
       if (text) {
         setVideoUrl(text.trim());
       }
     } catch {
-      onNotify?.('warning', 'Clipboard access unavailable; paste directly into the URL box.');
+      if (mountedRef.current) {
+        onNotify?.('warning', 'Clipboard access unavailable; paste directly into the URL box.');
+      }
     }
   };
 
@@ -290,16 +325,22 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     }
     try {
       await navigator.clipboard.writeText(cliCommand);
+      if (!mountedRef.current) return;
       setCopiedCli(true);
       onNotify?.('success', 'Copied manual CLI command to clipboard.');
-      window.setTimeout(() => setCopiedCli(false), 2000);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) setCopiedCli(false);
+      }, 2000);
     } catch {
+      if (!mountedRef.current) return;
       setShowCliPreview(true);
       onNotify?.('warning', 'Clipboard blocked; copy the CLI command from the preview box.');
     }
   };
 
   const handleGenerateCloud = async () => {
+    if (dispatchLockRef.current) return;
     if (!urlCheck.valid) {
       onNotify?.('error', urlCheck.error || 'Enter a valid http:// or https:// video URL.');
       return;
@@ -309,6 +350,7 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
       onNotify?.('warning', 'Connect your GitHub repository & Fine-Grained PAT to run in the cloud.');
       return;
     }
+    dispatchLockRef.current = true;
     setDispatching(true);
     try {
       await dispatchManualClipWorkflow({
@@ -321,20 +363,28 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
         uploadToDrive,
         autoUploadYouTube,
       });
+      if (!mountedRef.current) return;
       onNotify?.(
         'success',
         `Dispatched manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Polling run status...`,
       );
       setTrackerOpen(true);
-      window.setTimeout(() => {
-        void refreshRuns(ghConn);
+      if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current);
+      followUpTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          void refreshRuns(ghConn);
+        }
       }, 1600);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to dispatch workflow.';
       setRunsError(msg);
       onNotify?.('error', msg);
     } finally {
-      setDispatching(false);
+      dispatchLockRef.current = false;
+      if (mountedRef.current) {
+        setDispatching(false);
+      }
     }
   };
 

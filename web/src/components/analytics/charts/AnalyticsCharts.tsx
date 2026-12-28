@@ -4,6 +4,10 @@ import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import { formatCompactNumber } from '../../../utils/analyticsSnapshot';
 import { SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../../utils/motion';
 
+function safeFinite(v: unknown, fallback = 0): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
 export interface ChartSeries {
   id: string;
   label: string;
@@ -104,14 +108,15 @@ export function KpiStatCard({
 
   const sparkPath = (() => {
     if (!sparkValues || sparkValues.length < 2) return null;
-    const min = Math.min(...sparkValues);
-    const max = Math.max(...sparkValues);
+    const cleanVals = sparkValues.map((v) => safeFinite(v, 0));
+    const min = Math.min(...cleanVals);
+    const max = Math.max(...cleanVals);
     const span = max - min || 1;
     const w = 56;
     const h = 22;
-    return sparkValues
+    return cleanVals
       .map((v, i) => {
-        const x = (i / (sparkValues.length - 1)) * w;
+        const x = (i / (cleanVals.length - 1)) * w;
         const y = h - 3 - ((v - min) / span) * (h - 6);
         return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
       })
@@ -245,15 +250,20 @@ export function TimeSeriesAreaChart({
   const plotH = height - padTop - padBottom;
 
   const allVals = [
-    ...series.flatMap((s) => s.values),
-    ...(typicalBand ? [...typicalBand.low, ...typicalBand.high] : []),
+    ...series.flatMap((s) => s.values.map((v) => Math.max(0, safeFinite(v, 0)))),
+    ...(typicalBand
+      ? [
+          ...typicalBand.low.map((v) => Math.max(0, safeFinite(v, 0))),
+          ...typicalBand.high.map((v) => Math.max(0, safeFinite(v, 0))),
+        ]
+      : []),
   ];
   const rawMax = Math.max(1, ...allVals);
   const yMax = rawMax * 1.1;
 
   const xAt = (i: number) =>
     count === 1 ? padLeft + plotW / 2 : padLeft + (i / (count - 1)) * plotW;
-  const yAt = (v: number) => padTop + plotH - (Math.max(0, v) / yMax) * plotH;
+  const yAt = (v: number) => padTop + plotH - (Math.max(0, safeFinite(v, 0)) / yMax) * plotH;
 
   const buildPolyline = (vals: number[]) =>
     vals.map((v, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
@@ -509,7 +519,10 @@ export function MicroBarHistogram({
       </div>
     );
   }
-  const maxVal = Math.max(1, ...items.map((i) => Math.max(i.value, i.secondaryValue ?? 0)));
+  const maxVal = Math.max(
+    1,
+    ...items.map((i) => Math.max(safeFinite(i.value, 0), safeFinite(i.secondaryValue, 0))),
+  );
 
   return (
     <div className="space-y-1.5">
@@ -518,7 +531,7 @@ export function MicroBarHistogram({
           <>
             <span className="font-mono text-muted-foreground">{items[hovered].label}</span>
             <span className="font-mono font-semibold text-foreground tabular-nums">
-              {valueFormatter(items[hovered].value)}
+              {valueFormatter(safeFinite(items[hovered].value, 0))}
             </span>
           </>
         ) : (
@@ -531,7 +544,7 @@ export function MicroBarHistogram({
         onMouseLeave={() => setHovered(null)}
       >
         {items.map((item, idx) => {
-          const pct = Math.max(6, (item.value / maxVal) * 100);
+          const pct = Math.max(6, Math.min(100, (Math.max(0, safeFinite(item.value, 0)) / maxVal) * 100));
           const isHov = hovered === idx;
           return (
             <div
@@ -579,10 +592,10 @@ export function RetentionCurveChart({
   const padB = 26;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
-  const maxY = Math.max(105, ...points.map((p) => p.retention_pct));
+  const maxY = Math.max(105, ...points.map((p) => safeFinite(p.retention_pct, 0)));
 
-  const xAt = (pct: number) => padL + (pct / 100) * plotW;
-  const yAt = (val: number) => padT + plotH - (val / maxY) * plotH;
+  const xAt = (pct: number) => padL + (Math.max(0, Math.min(100, safeFinite(pct, 0))) / 100) * plotW;
+  const yAt = (val: number) => padT + plotH - (Math.max(0, safeFinite(val, 0)) / maxY) * plotH;
 
   const linePath = points
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(p.pct_progress).toFixed(1)},${yAt(p.retention_pct).toFixed(1)}`)
@@ -705,7 +718,8 @@ export function ActivityHeatmapGrid({
   }
 
   const cellBg = (val: number) => {
-    const pct = Math.max(8, Math.min(96, Math.round(val * 0.94)));
+    const clean = Math.max(0, Math.min(100, safeFinite(val, 0)));
+    const pct = Math.max(8, Math.min(96, Math.round(clean * 0.94)));
     return `color-mix(in srgb, var(--cf-primary) ${pct}%, var(--cf-surface-elevated))`;
   };
 
@@ -779,7 +793,7 @@ export function DonutBreakdownChart({
   centerBottom: string;
   size?: number;
 }) {
-  const rawSum = segments.reduce((s, item) => s + Math.max(0, item.value), 0);
+  const rawSum = segments.reduce((s, item) => s + Math.max(0, safeFinite(item.value, 0)), 0);
   const total = Math.max(0.001, rawSum);
   const strokeW = 14;
   const radius = (size - strokeW) / 2;
@@ -792,7 +806,7 @@ export function DonutBreakdownChart({
     Array<{ label: string; value: number; color: string; displayText?: string; dash: number; offset: number; nextCum: number }>
   >((acc, seg) => {
     const prevCum = acc.length > 0 ? acc[acc.length - 1].nextCum : 0;
-    const frac = Math.max(0, seg.value) / total;
+    const frac = Math.max(0, safeFinite(seg.value, 0)) / total;
     acc.push({
       ...seg,
       dash: frac * circumference,
@@ -837,7 +851,8 @@ export function DonutBreakdownChart({
 
       <div className="min-w-[140px] flex-1 space-y-2">
         {segments.map((seg) => {
-          const pct = rawSum <= 0 ? '0.0' : ((Math.max(0, seg.value) / total) * 100).toFixed(1);
+          const safeVal = Math.max(0, safeFinite(seg.value, 0));
+          const pct = rawSum <= 0 ? '0.0' : ((safeVal / total) * 100).toFixed(1);
           return (
             <div key={seg.label} className="flex items-center justify-between gap-2 text-xs">
               <span className="flex min-w-0 items-center gap-2 text-[var(--cf-text-secondary)]">
@@ -865,22 +880,28 @@ export function HorizontalRatioBar({
   return (
     <div className="space-y-2.5">
       <div className={`flex w-full overflow-hidden rounded-full border border-border/50 bg-[var(--cf-surface-elevated)] ${heightClass}`}>
-        {items.map((item) => (
-          <div
-            key={item.label}
-            style={{ width: `${Math.max(0, item.pct)}%`, backgroundColor: item.color }}
-            title={`${item.label}: ${item.pct}%`}
-          />
-        ))}
+        {items.map((item) => {
+          const safePct = Math.max(0, Math.min(100, safeFinite(item.pct, 0)));
+          return (
+            <div
+              key={item.label}
+              style={{ width: `${safePct}%`, backgroundColor: item.color }}
+              title={`${item.label}: ${safePct}%`}
+            />
+          );
+        })}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
-        {items.map((item) => (
-          <div key={item.label} className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color }} />
-            <span className="text-[var(--cf-text-secondary)]">{item.label}</span>
-            <span className="font-mono font-semibold text-foreground tabular-nums">{item.pct}%</span>
-          </div>
-        ))}
+        {items.map((item) => {
+          const safePct = Math.max(0, Math.min(100, safeFinite(item.pct, 0)));
+          return (
+            <div key={item.label} className="flex items-center gap-1.5">
+              <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: item.color }} />
+              <span className="text-[var(--cf-text-secondary)]">{item.label}</span>
+              <span className="font-mono font-semibold text-foreground tabular-nums">{safePct}%</span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

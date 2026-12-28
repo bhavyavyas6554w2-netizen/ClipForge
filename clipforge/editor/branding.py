@@ -6,8 +6,10 @@ import base64
 import binascii
 import io
 import logging
+import math
 import re
 import unicodedata
+import zlib
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,6 +27,8 @@ _LOGO_DATA_URL_RE = re.compile(
 MAX_LOGO_DATA_URL_CHARS = 3 * 1024 * 1024
 MAX_LOGO_DECODED_BYTES = 2 * 1024 * 1024
 MAX_LOGO_FILE_BYTES = 5 * 1024 * 1024
+MAX_LOGO_SOURCE_DIMENSION = 4096
+MAX_LOGO_TARGET_SIZE = 512
 
 PLACEHOLDER_CREATOR_NAMES: frozenset[str] = frozenset(
     {
@@ -182,22 +186,34 @@ def _apply_logo_shape(
     if shape_norm not in SUPPORTED_LOGO_SHAPES:
         shape_norm = "rounded"
 
+    if img.width <= 0 or img.height <= 0:
+        return img.convert("RGBA")
+
     rgba = img.convert("RGBA")
-    if target_size is not None and target_size > 0:
+    safe_target: int | None = None
+    if target_size is not None:
+        try:
+            t_float = float(target_size)
+            if math.isfinite(t_float) and t_float > 0:
+                safe_target = max(1, min(MAX_LOGO_TARGET_SIZE, int(round(t_float))))
+        except (TypeError, ValueError):
+            safe_target = None
+
+    if safe_target is not None:
         if shape_norm == "circle":
             rgba = ImageOps.fit(
                 rgba,
-                (target_size, target_size),
+                (safe_target, safe_target),
                 method=Image.Resampling.LANCZOS,
             )
         else:
             aspect = rgba.width / float(max(1, rgba.height))
             if aspect > 2.2:
-                new_w = max(1, int(round(target_size * 2.2)))
+                new_w = max(1, int(round(safe_target * 2.2)))
                 new_h = max(1, int(round(new_w / aspect)))
             else:
-                new_h = target_size
-                new_w = max(1, int(round(target_size * aspect)))
+                new_h = safe_target
+                new_w = max(1, int(round(safe_target * aspect)))
             rgba = rgba.resize((new_w, new_h), Image.Resampling.LANCZOS)
     elif shape_norm == "circle" and rgba.width != rgba.height:
         side = max(1, min(rgba.width, rgba.height))
@@ -207,7 +223,9 @@ def _apply_logo_shape(
         return rgba
 
     w, h = rgba.size
-    ss = 4
+    if w <= 0 or h <= 0:
+        return rgba
+    ss = 4 if max(w, h) <= 512 else (2 if max(w, h) <= 1024 else 1)
     mask = Image.new("L", (w * ss, h * ss), 0)
     mdraw = ImageDraw.Draw(mask)
     if shape_norm == "circle":
@@ -216,11 +234,22 @@ def _apply_logo_shape(
         rad = max(2, int(round(min(w, h) * 0.22 * ss)))
         mdraw.rounded_rectangle((0, 0, w * ss - 1, h * ss - 1), radius=rad, fill=255)
 
-    aa_mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+    aa_mask = mask.resize((w, h), Image.Resampling.LANCZOS) if ss > 1 else mask
     merged_alpha = ImageChops.multiply(rgba.getchannel("A"), aa_mask)
     out = rgba.copy()
     out.putalpha(merged_alpha)
     return out
+
+
+def _open_safe_logo_image(source: io.BytesIO | Path) -> Image.Image:
+    with Image.open(source) as opened:
+        w, h = opened.size
+        if w <= 0 or h <= 0:
+            raise ValueError(f"Logo image has invalid dimensions: {w}x{h}")
+        if w > MAX_LOGO_SOURCE_DIMENSION or h > MAX_LOGO_SOURCE_DIMENSION or (w * h) > (MAX_LOGO_SOURCE_DIMENSION ** 2):
+            raise ValueError(f"Logo image dimensions {w}x{h} exceed safety limit")
+        opened.load()
+        return opened.convert("RGBA")
 
 
 def load_brand_logo_image(
@@ -252,10 +281,17 @@ def load_brand_logo_image(
             raw_bytes = base64.b64decode(b64_payload, validate=True)
             if not raw_bytes or len(raw_bytes) > MAX_LOGO_DECODED_BYTES:
                 raise ValueError("Decoded logo image exceeds 2 MB size limit")
-            with Image.open(io.BytesIO(raw_bytes)) as opened:
-                opened.load()
-                loaded = opened.convert("RGBA")
-        except (ValueError, binascii.Error, OSError) as exc:
+            loaded = _open_safe_logo_image(io.BytesIO(raw_bytes))
+        except (
+            ValueError,
+            binascii.Error,
+            OSError,
+            EOFError,
+            MemoryError,
+            zlib.error,
+            Image.DecompressionBombError,
+            ArithmeticError,
+        ) as exc:
             logger.warning("Ignoring invalid branding.logo_data_url (%s); falling back.", exc)
             loaded = None
 
@@ -270,10 +306,16 @@ def load_brand_logo_image(
                 raise FileNotFoundError(f"Logo file not found: {logo_path_raw}")
             if cand.stat().st_size > MAX_LOGO_FILE_BYTES:
                 raise ValueError(f"Logo file exceeds {MAX_LOGO_FILE_BYTES} bytes limit")
-            with Image.open(cand) as opened:
-                opened.load()
-                loaded = opened.convert("RGBA")
-        except (ValueError, OSError) as exc:
+            loaded = _open_safe_logo_image(cand)
+        except (
+            ValueError,
+            OSError,
+            EOFError,
+            MemoryError,
+            zlib.error,
+            Image.DecompressionBombError,
+            ArithmeticError,
+        ) as exc:
             logger.warning("Ignoring invalid branding.logo_path (%s); falling back.", exc)
             loaded = None
 
@@ -331,7 +373,8 @@ def create_watermark_png(
     w += w % 2
     h += h % 2
 
-    alpha_scale = max(0.15, min(1.0, float(opacity)))
+    raw_op = float(opacity) if isinstance(opacity, (int, float)) and math.isfinite(float(opacity)) else 0.78
+    alpha_scale = max(0.15, min(1.0, raw_op))
     # Ensure reliable dark contrast backing even over bright/white gameplay frames
     bg_alpha = max(185, int(round(228 * alpha_scale))) if alpha_scale >= 0.5 else int(round(228 * alpha_scale))
     fg_alpha = max(215, int(round(255 * alpha_scale))) if alpha_scale >= 0.5 else int(round(255 * alpha_scale))
@@ -404,8 +447,10 @@ def resolve_watermark_xy(
 
     if pos == "custom":
         # Center badge on user-chosen (x_percent, y_percent) matching web preview translate(-50%, -50%)
-        xp = max(0.0, min(100.0, float(14.0 if x_percent is None else x_percent)))
-        yp = max(0.0, min(100.0, float(8.0 if y_percent is None else y_percent)))
+        raw_xp = 14.0 if x_percent is None else float(x_percent)
+        raw_yp = 8.0 if y_percent is None else float(y_percent)
+        xp = max(0.0, min(100.0, raw_xp if math.isfinite(raw_xp) else 14.0))
+        yp = max(0.0, min(100.0, raw_yp if math.isfinite(raw_yp) else 8.0))
         cx = (xp / 100.0) * canvas_w
         cy = (yp / 100.0) * canvas_h
         max_x = max(0, canvas_w - badge_w)

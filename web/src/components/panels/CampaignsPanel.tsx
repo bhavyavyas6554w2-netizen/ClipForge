@@ -199,6 +199,22 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [syncingTracker, setSyncingTracker] = useState(false);
   const submissionsFileRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+  const discoverLockRef = useRef(false);
+  const syncLockRef = useRef(false);
+  const importLockRef = useRef(false);
+  const togglingIdsRef = useRef<Set<string>>(new Set());
+  const abortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -275,11 +291,19 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   };
 
   const handleDiscoverCampaigns = async () => {
+    if (discoverLockRef.current) return;
+    discoverLockRef.current = true;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     setDiscovering(true);
     try {
-      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/discover');
+      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/discover', {
+        signal: controller.signal,
+      });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const payload = (await resp.json()) as { campaigns?: DiscoveredCampaignItem[] };
+      if (!mountedRef.current) return;
       const items = Array.isArray(payload.campaigns) ? payload.campaigns : [];
       setDiscovered(items);
       if (items.length === 0) {
@@ -290,14 +314,16 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       } else {
         onNotify?.('success', `Discovered ${items.length} campaign opportunities via ClipForge API.`);
       }
-    } catch {
+    } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current) return;
       setDiscovered([]);
       onNotify?.(
         'warning',
         'Local ClipForge API not reachable. Start "python -m clipforge.cli analytics-serve" with discovery_feed_url configured to scan live campaigns.',
       );
     } finally {
-      setDiscovering(false);
+      discoverLockRef.current = false;
+      if (mountedRef.current) setDiscovering(false);
     }
   };
 
@@ -338,16 +364,22 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   const handleCopyUrl = async (submissionId: string, url: string) => {
     try {
       await navigator.clipboard.writeText(url);
+      if (!mountedRef.current) return;
       setCopiedId(submissionId);
-      window.setTimeout(() => {
-        setCopiedId((cur) => (cur === submissionId ? null : cur));
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        if (mountedRef.current) {
+          setCopiedId((cur) => (cur === submissionId ? null : cur));
+        }
       }, 1800);
     } catch {
-      onNotify?.('error', 'Clipboard write failed.');
+      if (mountedRef.current) onNotify?.('error', 'Clipboard write failed.');
     }
   };
 
   const handleToggleSubmissionStatus = async (sub: CampaignSubmissionRecord) => {
+    if (togglingIdsRef.current.has(sub.submission_id)) return;
+    togglingIdsRef.current.add(sub.submission_id);
     const nextStatus = sub.status === 'ready_to_submit' ? 'submitted' : 'ready_to_submit';
     setSubmissions((prev) =>
       prev.map((item) =>
@@ -362,43 +394,61 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       });
     } catch {
       // Offline mode: local tracker state still updates
+    } finally {
+      togglingIdsRef.current.delete(sub.submission_id);
     }
   };
 
   const handleImportSubmissions = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || importLockRef.current) {
+      e.target.value = '';
+      return;
+    }
+    importLockRef.current = true;
     try {
-      const parsed = parseSubmissionsPayload(JSON.parse(await file.text()));
+      const text = await file.text();
+      if (!mountedRef.current) return;
+      const parsed = parseSubmissionsPayload(JSON.parse(text));
       setSubmissions(parsed);
       onNotify?.('success', `Imported ${parsed.length} submission record(s).`);
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Invalid submissions JSON.';
       onNotify?.('error', `Submission import failed: ${msg}`);
     } finally {
+      importLockRef.current = false;
       e.target.value = '';
     }
   };
 
   const handleSyncSubmissionsApi = async () => {
+    if (syncLockRef.current) return;
+    syncLockRef.current = true;
+    const controller = new AbortController();
     setSyncingTracker(true);
     try {
-      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/submissions');
+      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/submissions', {
+        signal: controller.signal,
+      });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const payload = (await resp.json()) as unknown;
+      if (!mountedRef.current) return;
       const parsed = parseSubmissionsPayload(payload);
       setSubmissions(parsed);
       onNotify?.(
         'success',
         `Synced ${parsed.length} submission record(s) from temp/campaign_submissions.json.`,
       );
-    } catch {
+    } catch (err) {
+      if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current) return;
       onNotify?.(
         'warning',
         'Local server not reachable. Import temp/campaign_submissions.json directly or start "python -m clipforge.cli analytics-serve".',
       );
     } finally {
-      setSyncingTracker(false);
+      syncLockRef.current = false;
+      if (mountedRef.current) setSyncingTracker(false);
     }
   };
 
