@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 from typing import Any
@@ -10,7 +11,7 @@ import requests
 
 from clipforge.analytics.models import ConnectedSourceStatus
 from clipforge.config import CustomPlatformConfig, is_valid_env_var_name
-from clipforge.security import redact_secrets, validate_http_url
+from clipforge.security import redact_secrets, validate_credentialed_url
 
 logger = logging.getLogger(__name__)
 
@@ -48,10 +49,19 @@ def _to_number(val: Any, fallback: int = 0) -> int:
 
 
 def _send_analytics_request(http_client: Any, method: str, url: str, **kwargs: Any) -> Any:
-    if hasattr(http_client, "request"):
-        return http_client.request(method, url, **kwargs)
-    fn = getattr(http_client, method.lower())
-    return fn(url, **kwargs)
+    fn = http_client.request if hasattr(http_client, "request") else getattr(http_client, method.lower())
+    call_kwargs = dict(kwargs)
+    try:
+        sig = inspect.signature(fn)
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "allow_redirects" for p in sig.parameters.values()):
+            call_kwargs["allow_redirects"] = False
+    except (TypeError, ValueError):
+        pass
+    resp = fn(method, url, **call_kwargs) if hasattr(http_client, "request") else fn(url, **call_kwargs)
+    status_code = getattr(resp, "status_code", None)
+    if isinstance(status_code, int) and 300 <= status_code < 400:
+        raise RuntimeError(f"HTTP redirect ({status_code}) rejected to protect custom analytics credentials.")
+    return resp
 
 
 def fetch_custom_platform_analytics(
@@ -108,7 +118,7 @@ def fetch_custom_platform_analytics(
                     status="invalid_env_var",
                     account_name=platform_cfg.name,
                     account_id=platform_cfg.id,
-                    error=f"Invalid api_key_env_var '{env_var}'",
+                    error="Invalid api_key_env_var configuration: provide an env var NAME only.",
                 ),
                 {},
             )
@@ -132,8 +142,13 @@ def fetch_custom_platform_analytics(
     if method not in {"GET", "POST"}:
         method = "GET"
 
+    has_credentials = bool(token) or bool(headers)
     try:
-        endpoint_url = validate_http_url(an.endpoint_url)
+        endpoint_url = validate_credentialed_url(
+            an.endpoint_url,
+            has_credentials=has_credentials,
+            allow_loopback_http=False,
+        )
         req_kwargs: dict[str, Any] = {"headers": headers, "timeout": 30}
         if method == "POST":
             req_kwargs["json"] = {"days": days}

@@ -42,7 +42,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: clipforge-manual-${{ github.run_id }}
+  group: clipforge-manual-clip
   cancel-in-progress: false
 
 jobs:

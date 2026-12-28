@@ -109,6 +109,24 @@ def _discover_stage1_videos(cfg: AppConfig) -> tuple[list[ScannedVideo], dict[st
     )
     video_campaign_map: dict[str, CampaignBrief] = {}
     if cfg.campaigns and cfg.campaigns.enabled:
+        channel_url_to_ids: dict[str, set[str]] = {}
+        for ch in cfg.channels:
+            if not ch.enabled:
+                continue
+            keys: list[str] = []
+            if ch.source_url:
+                keys.append(ch.source_url.strip().rstrip("/").lower())
+            if ch.handle:
+                handle_clean = ch.handle.strip().lstrip("@").lower()
+                if handle_clean:
+                    keys.append(f"https://www.youtube.com/@{handle_clean}")
+                    keys.append(f"https://youtube.com/@{handle_clean}")
+            if ch.channel_id:
+                keys.append(f"https://www.youtube.com/channel/{ch.channel_id.strip().lower()}")
+            for k in keys:
+                if k:
+                    channel_url_to_ids.setdefault(k, set()).add(ch.channel_id)
+
         known_urls = {
             (ch.source_url or "").strip().lower()
             for ch in cfg.channels
@@ -128,6 +146,12 @@ def _discover_stage1_videos(cfg: AppConfig) -> tuple[list[ScannedVideo], dict[st
                 continue
             for src_url in camp.source_urls:
                 clean_src = src_url.strip()
+                norm_src = clean_src.rstrip("/").lower()
+                matched_channel_ids = channel_url_to_ids.get(norm_src, set())
+                if matched_channel_ids:
+                    for v in videos:
+                        if v.channel_id in matched_channel_ids:
+                            video_campaign_map.setdefault(v.video_id, camp)
                 if not clean_src or clean_src.lower() in known_urls:
                     continue
                 known_urls.add(clean_src.lower())
@@ -514,7 +538,7 @@ def run_stage1_ingest(
     ) -> list[ExtractedClip]:
         nonlocal pending_aclips_count, extracted_count, uploaded_count
 
-        def _on_clip(clip: ExtractedClip) -> None:
+        def _on_clip(clip: ExtractedClip) -> bool:
             nonlocal pending_aclips_count, uploaded_count
             uploaded_ok = True
             if upload_drive and client is not None:
@@ -548,7 +572,7 @@ def run_stage1_ingest(
                                 "local ingestion_state.json preserved.",
                                 redact_secrets(str(sync_exc)),
                             )
-                finally:
+                if uploaded_ok:
                     clip.clip_path.unlink(missing_ok=True)
                     clip.metadata_path.unlink(missing_ok=True)
             if uploaded_ok:
@@ -562,6 +586,7 @@ def run_stage1_ingest(
                         stage="aclips",
                     )
                 )
+            return uploaded_ok
 
         clips = extract_best_moments(
             chunk_path=chunk_path,
@@ -704,36 +729,43 @@ def run_stage1_ingest(
                             chunk_duration_seconds=cfg.download.chunk_duration_seconds,
                         )
                         running_offset = 0.0
+                        resume_sec = float(st.next_start_sec) if st is not None else 0.0
+                        all_chunks_ok = True
                         try:
                             for idx_chunk, chunk_path in enumerate(chunk_res.chunks):
                                 try:
-                                    if idx_chunk >= part_idx:
+                                    part_dur = get_video_duration(chunk_path)
+                                except Exception:
+                                    part_dur = float(cfg.download.chunk_duration_seconds)
+                                chunk_end = running_offset + part_dur
+                                try:
+                                    if chunk_end > resume_sec + 1.0:
+                                        failures_before = len(upload_failures)
                                         _process_single_chunk(
                                             chunk_path,
                                             cand=cand,
                                             eff_campaign=eff_campaign,
                                             offset_seconds=running_offset,
                                         )
-                                        part_dur = get_video_duration(chunk_path)
-                                        ingestion.mark_part_completed(
-                                            cand.video_id,
-                                            part_index=idx_chunk,
-                                            next_start_sec=running_offset + part_dur,
-                                            total_duration_sec=total_dur,
-                                        )
-                                        _sync_state()
+                                        if len(upload_failures) == failures_before:
+                                            ingestion.mark_part_completed(
+                                                cand.video_id,
+                                                part_index=idx_chunk,
+                                                next_start_sec=chunk_end,
+                                                total_duration_sec=total_dur,
+                                            )
+                                            _sync_state()
+                                        else:
+                                            all_chunks_ok = False
                                 finally:
-                                    try:
-                                        running_offset += get_video_duration(chunk_path)
-                                    except Exception:
-                                        running_offset += float(cfg.download.chunk_duration_seconds)
+                                    running_offset = chunk_end
                                     if upload_drive:
                                         chunk_path.unlink(missing_ok=True)
                         finally:
                             if upload_drive:
                                 for cp in chunk_res.chunks:
                                     cp.unlink(missing_ok=True)
-                        finished_video = True
+                        finished_video = all_chunks_ok
                     finally:
                         sec_res.file_path.unlink(missing_ok=True)
                     break
@@ -1187,6 +1219,7 @@ def stage2_finalize(
     *,
     run_id: str,
     dry_run: bool = False,
+    keep_plan: bool = False,
     drive_client: GoogleDriveClient | None = None,
 ) -> dict[str, Any]:
     """Merge parallel worker deltas into _clipforge_state/ and remove temporary plan JSON."""
@@ -1206,7 +1239,7 @@ def stage2_finalize(
     )
 
     plan_deleted = False
-    if not dry_run:
+    if not dry_run and not keep_plan:
         state_folder_id = state_store.ensure_state_folder()
         plan_file = client.find_file_in_folder(state_folder_id, f"stage2_plan_{safe_run}.json")
         if plan_file is not None:

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: clipforge-notify-private-sync
+  cancel-in-progress: false
+
 jobs:
   notify:
     if: ${{ github.event.repository.private == false }}

@@ -187,9 +187,15 @@ jobs:
           YT_USE_PO_TOKEN: ${{ vars.YT_USE_PO_TOKEN || secrets.YT_USE_PO_TOKEN }}
           YT_POT_SERVER_URL: ${{ vars.YT_POT_SERVER_URL || secrets.YT_POT_SERVER_URL }}
           CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
+          EVENT_NAME: ${{ github.event_name }}
+          ALLOW_NON_UTC_CRON: ${{ vars.CLIPFORGE_ALLOW_NON_UTC_CRON || 'false' }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE_WINDOW: ${{ inputs.force_window }}
         run: |
+          if [ "${EVENT_NAME:-}" = "schedule" ] && [ "${CLIPFORGE_TIMEZONE:-UTC}" != "UTC" ] && [ "${ALLOW_NON_UTC_CRON:-false}" != "true" ]; then
+            echo "Non-UTC CLIPFORGE_TIMEZONE ('${CLIPFORGE_TIMEZONE}') on scheduled run requires aligning the workflow UTC cron and setting CLIPFORGE_ALLOW_NON_UTC_CRON=true." >&2
+            exit 1
+          fi
           mkdir -p temp
           FLAGS=()
           if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS+=(--dry-run); fi
@@ -267,7 +273,7 @@ jobs:
 
   stage2-edit:
     needs: stage2-plan
-    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.outputs.has_work == 'true' && needs.stage2-plan.outputs.worker_csv != '' }}
+    if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && inputs.dry_run != true && needs.stage2-plan.outputs.has_work == 'true' && needs.stage2-plan.outputs.worker_csv != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
@@ -338,7 +344,7 @@ jobs:
 
   stage2-finalize:
     needs: [stage2-plan, stage2-edit]
-    if: ${{ always() && !cancelled() && (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && needs.stage2-plan.result == 'success' && needs.stage2-plan.outputs.has_work == 'true' }}
+    if: ${{ always() && !cancelled() && (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' && inputs.dry_run != true && needs.stage2-plan.result == 'success' && needs.stage2-plan.outputs.has_work == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -381,10 +387,12 @@ jobs:
           DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
           DRY_RUN: ${{ inputs.dry_run }}
           RUN_ID_VAL: ${{ needs.stage2-plan.outputs.run_id }}
+          EDIT_RESULT: ${{ needs.stage2-edit.result }}
         run: |
           mkdir -p temp
           FLAGS=(--run-id "$RUN_ID_VAL")
           if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS+=(--dry-run); fi
+          if [ "${EDIT_RESULT:-}" != "success" ]; then FLAGS+=(--keep-plan); fi
           python -m clipforge.cli stage2-finalize "${FLAGS[@]}"
 
       - name: Clean up credential files

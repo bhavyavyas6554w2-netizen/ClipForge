@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -12,11 +14,31 @@ from clipforge.scanner.dedup import (
     ClipHistoryEntry,
     load_clip_history_file,
     parse_history_entry,
+    record_clips_in_history,
     save_clip_history_file,
 )
 from clipforge.storage.gdrive import DriveFile, GoogleDriveClient
 
 logger = logging.getLogger(__name__)
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.stem}_",
+        suffix=".tmp",
+        dir=str(path.parent),
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
 
 STATE_FILENAMES: dict[str, str] = {
     "clip_history": "clip_history.json",
@@ -280,14 +302,18 @@ class DriveStateStore:
         new_music_events: list[dict[str, Any]] = []
         edited_ids: list[str] = []
         merged_delta_names: list[str] = []
+        failed_deltas: list[str] = []
 
         for df in delta_files:
             try:
                 raw = self.drive_client.read_json_file(df.id)
             except Exception as exc:
                 logger.warning("Failed reading worker delta %s: %s", df.name, exc)
+                failed_deltas.append(df.name)
                 continue
             if not isinstance(raw, dict):
+                logger.warning("Worker delta %s returned non-object payload.", df.name)
+                failed_deltas.append(df.name)
                 continue
             for item in raw.get("clip_entries") or []:
                 if isinstance(item, dict):
@@ -301,9 +327,18 @@ class DriveStateStore:
                 edited_ids.append(str(cid))
             merged_delta_names.append(df.name)
 
-        merged_clips = list(existing_clips) + new_clips
-        if merged_clips or new_clips:
-            save_clip_history_file(clip_history_path, merged_clips)
+        if failed_deltas:
+            raise RuntimeError(
+                f"Incomplete worker delta merge for run {safe_run}; failed reading: {', '.join(failed_deltas)}"
+            )
+
+        if new_clips:
+            # Re-pull canonical clip_history right before merge/push to minimize lost updates across writers.
+            self.sync_down_to_paths({"clip_history": clip_history_path})
+            record_clips_in_history(clip_history_path, new_clips)
+            self.push_from_path("clip_history", clip_history_path)
+        elif existing_clips:
+            save_clip_history_file(clip_history_path, existing_clips)
             self.push_from_path("clip_history", clip_history_path)
 
         if music_history_path is not None and new_music_events:
@@ -337,10 +372,9 @@ class DriveStateStore:
             music_state["recent_track_ids"] = recent_ids[-24:]
             music_state["cycle_track_ids"] = cycle_ids[-24:]
             music_state["history"] = history_list[-200:]
-            music_history_path.parent.mkdir(parents=True, exist_ok=True)
-            music_history_path.write_text(
+            _atomic_write_text(
+                music_history_path,
                 json.dumps(music_state, indent=2, ensure_ascii=False),
-                encoding="utf-8",
             )
             self.push_from_path("music_history", music_history_path)
 

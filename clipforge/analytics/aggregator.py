@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import logging
 from dataclasses import asdict
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -18,6 +20,9 @@ from clipforge.analytics.models import (
 )
 from clipforge.analytics.youtube import fetch_youtube_analytics
 from clipforge.config import AppConfig
+from clipforge.security import redact_secrets
+
+logger = logging.getLogger(__name__)
 
 
 def _pct_delta(curr: float, prev: float) -> float:
@@ -1558,16 +1563,58 @@ def collect_analytics_snapshot(
         data_mode=data_mode,
     )
 
-    if yt_raw:
-        _merge_live_youtube(snapshot, yt_raw)
-    if ig_raw:
-        _merge_live_instagram(snapshot, ig_raw)
-    if fb_raw:
-        _merge_live_facebook(snapshot, fb_raw)
-    if custom_results:
-        _merge_live_custom_platforms(snapshot, custom_results)
+    def _safe_merge(plat_key: str, label: str, merge_fn: Any, raw_data: Any) -> None:
+        baseline_section = copy.deepcopy(snapshot.get(plat_key))
+        baseline_share = copy.deepcopy(snapshot["total"]["platform_share"])
+        baseline_notes = list(snapshot["notes"])
+        baseline_custom = copy.deepcopy(snapshot.get("custom_platforms"))
+        try:
+            merge_fn(snapshot, raw_data)
+        except Exception as exc:
+            safe_err = redact_secrets(str(exc))
+            logger.warning("%s analytics normalization failed safely: %s", label, safe_err)
+            if plat_key in snapshot and baseline_section is not None:
+                snapshot[plat_key] = baseline_section
+            snapshot["total"]["platform_share"] = baseline_share
+            snapshot["notes"] = baseline_notes
+            if baseline_custom is not None:
+                snapshot["custom_platforms"] = baseline_custom
+            if plat_key in snapshot["connected_sources"]:
+                snapshot["connected_sources"][plat_key] = ConnectedSourceStatus(
+                    connected=False,
+                    status="sync_error",
+                    error=safe_err,
+                ).to_dict()
+            elif plat_key == "custom_platforms":
+                for cp_id, _, _ in custom_results:
+                    if cp_id in snapshot["connected_sources"]:
+                        snapshot["connected_sources"][cp_id] = ConnectedSourceStatus(
+                            connected=False,
+                            status="sync_error",
+                            error=safe_err,
+                        ).to_dict()
 
-    if connected_count > 0 or snapshot.get("custom_platforms"):
+    if yt_raw:
+        _safe_merge("youtube", "YouTube", _merge_live_youtube, yt_raw)
+    if ig_raw:
+        _safe_merge("instagram", "Instagram", _merge_live_instagram, ig_raw)
+    if fb_raw:
+        _safe_merge("facebook", "Facebook", _merge_live_facebook, fb_raw)
+    if custom_results:
+        _safe_merge("custom_platforms", "Custom Platforms", _merge_live_custom_platforms, custom_results)
+
+    connected_after = sum(
+        1 for entry in snapshot["connected_sources"].values() if isinstance(entry, dict) and entry.get("connected")
+    )
+    eff_mode = (
+        "live"
+        if connected_after == total_expected and total_expected > 0
+        else ("partial" if connected_after > 0 else "not_connected")
+    )
+    snapshot["mode"] = eff_mode
+    snapshot["data_mode"] = eff_mode
+
+    if connected_after > 0 or snapshot.get("custom_platforms"):
         _recompute_total_rollup(snapshot)
 
     return snapshot

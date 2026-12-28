@@ -40,6 +40,33 @@ _TOKEN_PREFIX_RES: tuple[re.Pattern[str], ...] = (
     re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"),
 )
 
+ALLOW_MARKER = "secret-scan: allow"
+
+# Shared secret-scanning rules used by both clipforge.healer.patcher and scripts/secret_scan.py.
+SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Google API Key", re.compile(r"AIza[0-9A-Za-z\-_]{20,}")),
+    ("Google OAuth Access Token", re.compile(r"ya29\.[0-9A-Za-z\-_]{15,}")),
+    ("Google OAuth Refresh Token", re.compile(r"1//[0-9A-Za-z\-_]{20,}")),
+    ("Google OAuth Client Secret", re.compile(r"GOCSPX-[0-9A-Za-z\-_]{12,}")),
+    ("Google OAuth Client ID", re.compile(r"[0-9]{10,}-[0-9a-zA-Z]{20,}\.apps\.googleusercontent\.com")),
+    ("GitHub Token", re.compile(r"\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}")),
+    ("API Secret Key (sk-)", re.compile(r"\bsk-[A-Za-z0-9\-_]{16,}")),
+    ("NVIDIA NIM API Key", re.compile(r"\bnvapi-[A-Za-z0-9\-_]{16,}")),
+    ("Groq API Key", re.compile(r"\bgsk_[A-Za-z0-9]{16,}")),
+    ("xAI API Key", re.compile(r"\bxai-[A-Za-z0-9\-_]{16,}")),
+    ("Meta Graph Token (EAA)", re.compile(r"\bEAA[A-Za-z0-9]{20,}")),
+    ("Telegram Bot Token", re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}")),
+    ("Private Key Header", re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----")),
+    ("JWT Token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
+    ("Windows User Path", re.compile(r"[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\s\"'`<>]+")),
+    (
+        "Hardcoded Secret Assignment",
+        re.compile(
+            r"(?i)(?:access_token|refresh_token|client_secret|gmail_app_password|app_password|api_key)\s*[:=]\s*[\"']([A-Za-z0-9_\-]{16,})[\"']"
+        ),
+    ),
+)
+
 _SENSITIVE_ENV_SUBSTRINGS = (
     "SECRET",
     "TOKEN",
@@ -261,6 +288,65 @@ def validate_http_url(
                 raise ValueError(f"Private or link-local IP '{host}' is not allowed.")
 
     return raw
+
+
+def is_loopback_host(host: str) -> bool:
+    """Return True if ``host`` refers strictly to local loopback (localhost, 127.0.0.1, ::1)."""
+    clean = str(host or "").strip().lower().strip("[]")
+    if clean in {"localhost", "ip6-localhost"}:
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_credentialed_url(
+    url: str,
+    *,
+    has_credentials: bool = True,
+    allow_loopback_http: bool = False,
+    allow_private_ips: bool = True,
+    disallow_credentials: bool = True,
+) -> str:
+    """Validate an HTTP(S) URL, enforcing HTTPS whenever credentials are transmitted."""
+    validated = validate_http_url(
+        url,
+        allow_localhost=True,
+        allow_private_ips=allow_private_ips,
+        require_https=False,
+        disallow_credentials=disallow_credentials,
+    )
+    if has_credentials:
+        parsed = urlsplit(validated)
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").strip().lower()
+        if scheme != "https" and not (allow_loopback_http and is_loopback_host(host)):
+            raise ValueError(
+                "HTTPS is required when sending credentials to external endpoints."
+            )
+    return validated
+
+
+def redact_url_for_log(url: str | None) -> str:
+    """Strip query strings, fragments, and embedded userinfo from a URL before logging."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parsed = urlsplit(raw)
+        if parsed.scheme and parsed.netloc:
+            host = parsed.hostname or ""
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            port = f":{parsed.port}" if parsed.port else ""
+            safe_base = f"{parsed.scheme}://{host}{port}{parsed.path}"
+            if parsed.query:
+                safe_base += "?[REDACTED_QUERY]"
+            return redact_secrets(safe_base)
+    except Exception:
+        pass
+    return redact_secrets(raw)
 
 
 def chmod_owner_only(path: str | Path) -> None:

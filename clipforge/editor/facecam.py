@@ -1211,7 +1211,7 @@ def _build_full_bleed_crop_filter(
 ) -> str:
     """Scale and smart-crop a frame to fill the full 9:16 canvas with zero blur bars."""
     if subject_hint_x is not None and 0.05 <= subject_hint_x <= 0.95:
-        x_expr = f"max(0,min(iw-ow,round({subject_hint_x:.4f}*iw-ow/2)))"
+        x_expr = f"max(0\\,min(iw-ow\\,round({subject_hint_x:.4f}*iw-ow/2)))"
     else:
         x_expr = "(iw-ow)/2"
     return (
@@ -1357,7 +1357,7 @@ def build_facecam_filter_graph(
     pip_filters = [
         f"[cam_src]{crop_expr},scale={cam_size}:{cam_size}:force_original_aspect_ratio=increase,"
         f"crop={cam_size}:{cam_size},format=rgba[cam_rgba]",
-        f"[{mask_idx}:v]format=gray,loop=loop=-1:size=1:start=0,setpts=N/({fps}*TB)[cam_alpha]",
+        f"[{mask_idx}:v]format=rgba,alphaextract,loop=loop=-1:size=1:start=0,setpts=N/({fps}*TB)[cam_alpha]",
         "[cam_rgba][cam_alpha]alphamerge=shortest=1:eof_action=repeat[cam_masked]",
         f"[base_canvas][cam_masked]overlay={cam_x}:{cam_y}:shortest=1:eof_action=repeat:format=auto[with_cam]",
         f"[{border_idx}:v]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/({fps}*TB)[cam_border]",

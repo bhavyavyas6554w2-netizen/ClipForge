@@ -112,17 +112,38 @@ def collect_env_secrets(environ: Mapping[str, str] | None = None) -> list[str]:
     return secrets
 
 
+_JSON_CREDENTIAL_FIELD_RE = re.compile(
+    r"(?i)"
+    r"([\"']?"
+    r"(?:access_token|refresh_token|id_token|client_secret|api_key|apikey|"
+    r"app_password|password|passwd|secret|private_key|ssh_key|auth_token|"
+    r"oauth_token|bearer_token|session_token|token|authorization|x-api-key|x-goog-api-key)"
+    r"[\"']?\s*[:=]\s*)"
+    r"(?:\"([^\"]*)\"|'([^']*)'|([^\s,}\]]+))"
+)
+
+
 def scrub_log_text(
     text: str | None,
     *,
     extra_secrets: Iterable[str | None] = (),
     environ: Mapping[str, str] | None = None,
 ) -> str:
-    """Scrub API keys, OAuth tokens, passwords, and sensitive env values from log text."""
+    """Scrub API keys, OAuth tokens, passwords, JSON secret fields, and env values from log text."""
     if not text:
         return ""
     combined_secrets = [*collect_env_secrets(environ), *extra_secrets]
     cleaned = redact_secrets(text, extra_secrets=combined_secrets)
+    # Scrub JSON/dict/key-value credential fields even when values lack known token prefixes.
+    def _mask_json_field(match: re.Match[str]) -> str:
+        prefix = match.group(1)
+        if match.group(2) is not None:
+            return f'{prefix}"[REDACTED]"'
+        if match.group(3) is not None:
+            return f"{prefix}'[REDACTED]'"
+        return f"{prefix}[REDACTED]"
+
+    cleaned = _JSON_CREDENTIAL_FIELD_RE.sub(_mask_json_field, cleaned)
     # Scrub Azure SAS / signed query parameters that can appear in GitHub log redirect URLs.
     cleaned = re.sub(r"([?&](?:sig|se|sp|sv|sr|skoid|sktid|skt|ske|sks|skv)=)[^&\s'\"]+", r"\1[REDACTED]", cleaned)
     return cleaned

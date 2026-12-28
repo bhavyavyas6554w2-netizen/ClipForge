@@ -167,13 +167,14 @@ def upload_to_instagram_reels(
             if status_code == "FINISHED":
                 break
             if status_code in {"ERROR", "EXPIRED"}:
+                safe_poll = redact_secrets(str(poll_data), [token])
                 return PlatformUploadResult(
                     platform="instagram",
                     clip_id=metadata.clip_id,
                     success=False,
                     dry_run=False,
                     status="container_error",
-                    error=f"Instagram container {creation_id} failed: {poll_data}",
+                    error=f"Instagram container {creation_id} failed: {safe_poll}",
                 )
             sleep_fn(poll_interval_seconds)
 

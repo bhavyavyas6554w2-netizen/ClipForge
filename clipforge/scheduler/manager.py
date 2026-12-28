@@ -600,7 +600,11 @@ def _summarize_upload_completion(
     results: Sequence[PlatformUploadResult],
     already_done: set[str],
 ) -> tuple[bool, bool, list[str]]:
-    succeeded_now = [r for r in results if r.success]
+    succeeded_now = [
+        r
+        for r in results
+        if r.success and (r.status or "").strip().lower() not in UNCONFIGURED_PLATFORM_STATUSES
+    ]
     active_failures = [
         r
         for r in results
@@ -724,6 +728,11 @@ def _mark_clip_uploaded(
 
     if delete_after_upload:
         if drive_client is not None and clip.drive_video_file_id:
+            if completed_platforms:
+                drive_client.update_app_properties(
+                    clip.drive_video_file_id,
+                    {"uploaded_platforms": ",".join(sorted({p.strip().lower() for p in completed_platforms}))},
+                )
             drive_client.delete_clip_pair(
                 clip.drive_video_file_id,
                 clip.drive_metadata_file_id,
@@ -1195,7 +1204,21 @@ def run_next_upload_slot(
 
     executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
     if not dry_run:
+        if any_success:
+            _record_partial_platforms(
+                next_item.clip,
+                completed_platforms=completed_platforms,
+                drive_client=drive_client,
+            )
         if all_configured_succeeded:
+            state.record_upload(
+                day_str=day_str,
+                clip_id=next_item.clip.clip_id,
+                source_folder=next_item.source_folder,
+                platforms=executed_platforms,
+                dry_run=dry_run,
+            )
+            _sync_stage3_state_up(cfg, state_store, dry_run=dry_run)
             _mark_clip_uploaded(
                 next_item.clip,
                 drive_client=drive_client,
@@ -1204,19 +1227,6 @@ def run_next_upload_slot(
                 permanent_delete=permanent_delete,
                 clip_history_file=clip_history_file,
                 completed_platforms=completed_platforms,
-            )
-            state.record_upload(
-                day_str=day_str,
-                clip_id=next_item.clip.clip_id,
-                source_folder=next_item.source_folder,
-                platforms=executed_platforms,
-                dry_run=dry_run,
-            )
-        elif any_success:
-            _record_partial_platforms(
-                next_item.clip,
-                completed_platforms=completed_platforms,
-                drive_client=drive_client,
             )
 
     uploads_after = total_today + (1 if (all_configured_succeeded and not dry_run) else 0)
@@ -1396,7 +1406,20 @@ def run_daily_upload_batch(
         )
         executed_platforms = tuple(r.platform for r in platform_results) or target_platforms
         if not dry_run:
+            if any_success:
+                _record_partial_platforms(
+                    item.clip,
+                    completed_platforms=completed_platforms,
+                    drive_client=drive_client,
+                )
             if all_configured_succeeded:
+                state.record_upload(
+                    day_str=day_str,
+                    clip_id=item.clip.clip_id,
+                    source_folder=item.source_folder,
+                    platforms=executed_platforms,
+                    dry_run=dry_run,
+                )
                 _mark_clip_uploaded(
                     item.clip,
                     drive_client=drive_client,
@@ -1405,19 +1428,6 @@ def run_daily_upload_batch(
                     permanent_delete=permanent_delete,
                     clip_history_file=clip_history_file,
                     completed_platforms=completed_platforms,
-                )
-                state.record_upload(
-                    day_str=day_str,
-                    clip_id=item.clip.clip_id,
-                    source_folder=item.source_folder,
-                    platforms=executed_platforms,
-                    dry_run=dry_run,
-                )
-            elif any_success:
-                _record_partial_platforms(
-                    item.clip,
-                    completed_platforms=completed_platforms,
-                    drive_client=drive_client,
                 )
         if all_configured_succeeded or dry_run:
             completed_in_batch += 1
@@ -1649,6 +1659,7 @@ def run_edit_window(
                 cfg.editor.output_dir.parent / "pclips",
                 cfg.editor.output_dir.parent / "uploaded",
             ],
+            commit_history=False,
         )
     else:
         selection = select_top_clips_from_local(
@@ -1658,6 +1669,7 @@ def run_edit_window(
             deduplicate_clips=cfg.moments.deduplicate_clips,
             dedup_overlap_ratio=cfg.moments.dedup_overlap_ratio,
             clip_history_file=cfg.moments.clip_history_file,
+            commit_history=False,
         )
 
     edited_ids: list[str] = []
@@ -1716,6 +1728,23 @@ def run_edit_window(
                 campaign=camp,
             )
         edited_ids.append(edited.clip_id)
+        if cfg.moments.deduplicate_clips and cfg.moments.clip_history_file is not None:
+            c_start = clip_rec.start_sec if clip_rec.start_sec is not None else clip_rec.start_seconds
+            c_end = clip_rec.end_sec if clip_rec.end_sec is not None else clip_rec.end_seconds
+            if clip_rec.video_id and c_end > c_start:
+                record_clips_in_history(
+                    cfg.moments.clip_history_file,
+                    [
+                        ClipHistoryEntry(
+                            video_id=clip_rec.video_id,
+                            start_sec=c_start,
+                            end_sec=c_end,
+                            clip_name=clip_rec.clip_id,
+                            created_at=datetime.now(timezone.utc).isoformat(),
+                            stage="selected",
+                        )
+                    ],
+                )
 
     return {
         "executed": True,

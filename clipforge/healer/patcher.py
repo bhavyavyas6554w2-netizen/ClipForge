@@ -8,8 +8,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Mapping
 
-from clipforge.security import ensure_within_dir
-from scripts.secret_scan import SECRET_RULES
+from clipforge.security import ALLOW_MARKER, SECRET_RULES, ensure_within_dir
 
 PROTECTED_EXACT_PATHS: frozenset[str] = frozenset(
     {
@@ -89,9 +88,8 @@ class PatchResult:
 def normalize_repo_rel_path(raw_path: str) -> str:
     """Normalize a candidate repository-relative path without resolving symlinks."""
     raw = str(raw_path or "").replace("\x00", "").strip().replace("\\", "/")
-    while raw.startswith("./"):
-        raw = raw[2:]
-    return raw.rstrip("/")
+    parts = [p for p in raw.split("/") if p and p != "."]
+    return "/".join(parts)
 
 
 def is_protected_path(rel_path: str) -> bool:
@@ -138,22 +136,34 @@ def validate_patch_path(
     *,
     allow_workflow_edits: bool = False,
 ) -> tuple[str, Path]:
-    """Validate path safety, protected-path blocklist, allowlist, and repo boundary."""
-    norm = normalize_repo_rel_path(raw_path)
-    if not norm or norm.startswith("/") or (len(norm) >= 2 and norm[1] == ":"):
+    """Validate path safety, canonicalize symlinks/dots, and enforce blocklist + allowlist."""
+    raw_clean = str(raw_path or "").replace("\x00", "").strip().replace("\\", "/")
+    if not raw_clean or raw_clean.startswith("/") or (len(raw_clean) >= 2 and raw_clean[1] == ":"):
         raise ProtectedPathError(f"Absolute or empty path rejected: '{raw_path}'")
-    if ".." in norm.split("/"):
-        raise ProtectedPathError(f"Path traversal rejected: '{raw_path}'")
+    raw_segments = raw_clean.split("/")
+    if ".." in raw_segments or "." in raw_segments or "" in raw_segments:
+        raise ProtectedPathError(f"Non-canonical or traversal path rejected: '{raw_path}'")
 
-    if is_protected_path(norm):
-        raise ProtectedPathError(f"Modification of protected path is hard-blocked: '{norm}'")
-    if not is_allowed_path(norm, allow_workflow_edits=allow_workflow_edits):
-        raise ProtectedPathError(f"Path '{norm}' is outside the allowed healer directories.")
+    norm = normalize_repo_rel_path(raw_clean)
+    root = Path(repo_root).resolve(strict=False)
 
-    resolved = ensure_within_dir(repo_root / norm, repo_root)
+    # Reject symlinks at EVERY intermediate directory component as well as the leaf.
+    cursor = root
+    for seg in norm.split("/"):
+        cursor = cursor / seg
+        if cursor.is_symlink():
+            raise ProtectedPathError(f"Symlink component is blocked: '{norm}'")
+
+    resolved = ensure_within_dir(root / norm, root)
+    canonical_rel = resolved.relative_to(root).as_posix()
+
+    if is_protected_path(canonical_rel):
+        raise ProtectedPathError(f"Modification of protected path is hard-blocked: '{canonical_rel}'")
+    if not is_allowed_path(canonical_rel, allow_workflow_edits=allow_workflow_edits):
+        raise ProtectedPathError(f"Path '{canonical_rel}' is outside the allowed healer directories.")
     if resolved.is_symlink():
-        raise ProtectedPathError(f"Symlink target modification is blocked: '{norm}'")
-    return norm, resolved
+        raise ProtectedPathError(f"Symlink target modification is blocked: '{canonical_rel}'")
+    return canonical_rel, resolved
 
 
 def parse_patch_payload(payload: Mapping[str, Any]) -> tuple[str, list[SearchReplaceEdit]]:
@@ -204,7 +214,7 @@ def _count_diff_lines(before: str, after: str) -> tuple[int, int]:
 
 def _scan_text_for_secrets(rel_path: str, content: str) -> None:
     for line_no, line in enumerate(content.splitlines(), 1):
-        if "secret-scan: allow" in line:
+        if ALLOW_MARKER in line:
             continue
         for rule_name, pattern in SECRET_RULES:
             if pattern.search(line):

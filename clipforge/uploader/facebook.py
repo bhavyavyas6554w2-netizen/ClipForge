@@ -104,7 +104,7 @@ def upload_to_facebook_reels(
                 status="api_error",
                 error=f"Facebook upload_phase=start returned invalid payload: {redact_secrets(str(start_data), [token])}",
             )
-        upload_url = validate_http_url(upload_url)
+        upload_url = validate_http_url(upload_url, require_https=True)
 
         with video_path.open("rb") as fh:
             upload_resp = http.post(
@@ -132,7 +132,7 @@ def upload_to_facebook_reels(
         )
         finish_resp.raise_for_status()
         finish_data = finish_resp.json() or {}
-        ok = bool(finish_data.get("success", True))
+        ok = isinstance(finish_data, dict) and finish_data.get("success") is True
         return PlatformUploadResult(
             platform="facebook",
             clip_id=metadata.clip_id,

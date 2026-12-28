@@ -8,6 +8,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from clipforge.security import ALLOW_MARKER, SECRET_RULES  # noqa: E402
+
 FORBIDDEN_FILE_PATTERNS: tuple[str, ...] = (
     ".env",
     ".env.*",
@@ -79,32 +85,6 @@ SKIP_DIR_PREFIXES: tuple[str, ...] = (
     "temp/",
     "__pycache__/",
 )
-
-SECRET_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("Google API Key", re.compile(r"AIza[0-9A-Za-z\-_]{20,}")),
-    ("Google OAuth Access Token", re.compile(r"ya29\.[0-9A-Za-z\-_]{15,}")),
-    ("Google OAuth Refresh Token", re.compile(r"1//[0-9A-Za-z\-_]{20,}")),
-    ("Google OAuth Client Secret", re.compile(r"GOCSPX-[0-9A-Za-z\-_]{12,}")),
-    ("Google OAuth Client ID", re.compile(r"[0-9]{10,}-[0-9a-zA-Z]{20,}\.apps\.googleusercontent\.com")),
-    ("GitHub Token", re.compile(r"\b(?:ghp|gho|ghs|ghu)_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}")),
-    ("API Secret Key (sk-)", re.compile(r"\bsk-[A-Za-z0-9\-_]{16,}")),
-    ("NVIDIA NIM API Key", re.compile(r"\bnvapi-[A-Za-z0-9\-_]{16,}")),
-    ("Groq API Key", re.compile(r"\bgsk_[A-Za-z0-9]{16,}")),
-    ("xAI API Key", re.compile(r"\bxai-[A-Za-z0-9\-_]{16,}")),
-    ("Meta Graph Token (EAA)", re.compile(r"\bEAA[A-Za-z0-9]{20,}")),
-    ("Telegram Bot Token", re.compile(r"\b\d{8,12}:[A-Za-z0-9_-]{30,}")),
-    ("Private Key Header", re.compile(r"-----BEGIN (?:RSA |OPENSSH |EC |DSA )?PRIVATE KEY-----")),
-    ("JWT Token", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
-    ("Windows User Path", re.compile(r"[A-Za-z]:(?:\\\\|\\|/)Users(?:\\\\|\\|/)[^\s\"'`<>]+")),
-    (
-        "Hardcoded Secret Assignment",
-        re.compile(
-            r"(?i)(?:access_token|refresh_token|client_secret|gmail_app_password|app_password|api_key)\s*[:=]\s*[\"']([A-Za-z0-9_\-]{16,})[\"']"
-        ),
-    ),
-)
-
-ALLOW_MARKER = "secret-scan: allow"
 
 
 def _mask_secret(raw: str) -> str:

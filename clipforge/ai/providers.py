@@ -396,7 +396,7 @@ def resolve_provider_chain(
                 return cfg_base_url
             return env_base_url or freellm_base_url or cfg_base_url
         if is_primary:
-            if not order_active and cfg_base_url and cfg_provider in (prov, "auto"):
+            if not order_active and cfg_base_url and cfg_provider == prov:
                 return cfg_base_url
             if env_provider == prov and env_base_url:
                 return env_base_url

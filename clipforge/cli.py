@@ -46,6 +46,8 @@ from clipforge.scheduler import (
 from clipforge.storage import GoogleDriveClient, StorageQuotaGuard
 from clipforge.uploader import build_upload_metadata, run_direct_upload, upload_to_platforms
 
+logger = logging.getLogger(__name__)
+
 
 def _configure_logging(verbose: bool) -> None:
     level = logging.DEBUG if verbose else logging.INFO
@@ -357,6 +359,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     stage2_fin_parser.add_argument("--run-id", required=True, type=str, help="Run ID from stage2-plan")
     stage2_fin_parser.add_argument("--dry-run", action="store_true", help="Merge dry run without deleting deltas")
+    stage2_fin_parser.add_argument(
+        "--keep-plan",
+        action="store_true",
+        help="Retain stage2_plan_<run_id>.json after merging (e.g. when a worker shard failed and may be retried)",
+    )
 
     # Phase 6 commands (Analytics)
     analytics_sync_parser = subparsers.add_parser(
@@ -1115,6 +1122,8 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        if not args.dry_run and report.reason in {"all_platforms_failed", "partial_platform_failure"}:
+            return 1
         return 0
 
     if args.command == "schedule-day":
@@ -1150,6 +1159,11 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
         )
         print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        if not args.dry_run and any(
+            sr.reason in {"all_platforms_failed", "partial_platform_failure"}
+            for sr in report.slot_reports
+        ):
+            return 1
         return 0
 
     if args.command == "check-backlog":
@@ -1222,9 +1236,9 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        if not args.dry_run and report.get("upload_failures"):
+            return 1
         return 0
-
-    if args.command == "stage2-plan":
         try:
             report = stage2_plan(
                 cfg=cfg,
@@ -1269,6 +1283,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             raise
         print(json.dumps(report, indent=2, ensure_ascii=False))
+        if not args.dry_run and report.get("failed_clips"):
+            return 1
         return 0
 
     if args.command == "stage2-finalize":
@@ -1277,6 +1293,7 @@ def main(argv: list[str] | None = None) -> int:
                 cfg=cfg,
                 run_id=args.run_id,
                 dry_run=args.dry_run,
+                keep_plan=args.keep_plan,
             )
         except Exception as exc:
             _record_cli_activity(

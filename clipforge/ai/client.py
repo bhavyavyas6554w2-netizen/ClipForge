@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -20,7 +21,7 @@ from clipforge.ai.providers import (
     GEMINI_FALLBACK_MODELS,
     ResolvedProviderTarget,
 )
-from clipforge.security import redact_secrets, validate_http_url
+from clipforge.security import redact_secrets, validate_credentialed_url, validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +169,26 @@ def _build_gemini_models_url(base_url: str) -> str:
     return f"{cleaned}/models"
 
 
+def _call_without_redirects(fn: Callable[..., Any], url: str, **kwargs: Any) -> Any:
+    """Invoke HTTP request callable with allow_redirects=False when supported."""
+    call_kwargs = dict(kwargs)
+    try:
+        sig = inspect.signature(fn)
+        accepts_kw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "allow_redirects"
+            for p in sig.parameters.values()
+        )
+        if accepts_kw:
+            call_kwargs["allow_redirects"] = False
+    except (TypeError, ValueError):
+        pass
+    resp = fn(url, **call_kwargs)
+    status_code = getattr(resp, "status_code", None)
+    if isinstance(status_code, int) and 300 <= status_code < 400:
+        raise RuntimeError(f"HTTP redirect ({status_code}) rejected to protect provider credentials.")
+    return resp
+
+
 def _discover_gemini_models(
     base_url: str,
     api_key: str,
@@ -177,8 +198,13 @@ def _discover_gemini_models(
 ) -> list[str]:
     """Query Gemini GET /v1beta/models to discover active generateContent Flash models."""
     try:
-        url = validate_http_url(_build_gemini_models_url(base_url))
-        resp = get_fn(
+        url = validate_credentialed_url(
+            _build_gemini_models_url(base_url),
+            has_credentials=bool(api_key),
+            allow_loopback_http=True,
+        )
+        resp = _call_without_redirects(
+            get_fn,
             url,
             headers={"x-goog-api-key": api_key},
             timeout=min(20, max(5, timeout)),
@@ -226,7 +252,11 @@ def _build_provider_request(
 ) -> tuple[str, dict[str, str], dict[str, Any]]:
     """Build (validated_url, headers, json_payload) for a specific provider target."""
     if target.protocol == "gemini":
-        url = validate_http_url(_build_gemini_url(target.base_url, target.model))
+        url = validate_credentialed_url(
+            _build_gemini_url(target.base_url, target.model),
+            has_credentials=bool(target.api_key),
+            allow_loopback_http=True,
+        )
         headers = {
             "x-goog-api-key": target.api_key,
             "Content-Type": "application/json",
@@ -246,7 +276,11 @@ def _build_provider_request(
         return url, headers, payload
 
     if target.protocol == "anthropic":
-        url = validate_http_url(_build_anthropic_url(target.base_url))
+        url = validate_credentialed_url(
+            _build_anthropic_url(target.base_url),
+            has_credentials=bool(target.api_key),
+            allow_loopback_http=True,
+        )
         headers = {
             "x-api-key": target.api_key,
             "anthropic-version": DEFAULT_ANTHROPIC_VERSION,
@@ -263,7 +297,11 @@ def _build_provider_request(
         return url, headers, payload
 
     # Default: OpenAI-compatible protocol (openai, nvidia, groq, openrouter, deepseek, mistral, xai, custom)
-    url = validate_http_url(_build_openai_url(target.base_url))
+    url = validate_credentialed_url(
+        _build_openai_url(target.base_url),
+        has_credentials=bool(target.api_key),
+        allow_loopback_http=True,
+    )
     headers = {"Content-Type": "application/json"}
     if target.api_key:
         headers["Authorization"] = f"Bearer {target.api_key}"
@@ -502,7 +540,8 @@ class UniversalLLMClient:
                 for attempt in range(self.max_retries + 1):
                     total_attempts += 1
                     try:
-                        resp = post_fn(
+                        resp = _call_without_redirects(
+                            post_fn,
                             url,
                             headers=headers,
                             json=payload,
@@ -760,7 +799,13 @@ class UniversalLLMClient:
                             json_mode=json_mode,
                         )
                         total_attempts += 1
-                        resp = post_fn(url, headers=headers, json=payload, timeout=eff_timeout)
+                        resp = _call_without_redirects(
+                            post_fn,
+                            url,
+                            headers=headers,
+                            json=payload,
+                            timeout=eff_timeout,
+                        )
                         status_code = getattr(resp, "status_code", None)
                         if isinstance(status_code, int) and status_code in RETRYABLE_STATUS_CODES:
                             err_snippet = redact_secrets(

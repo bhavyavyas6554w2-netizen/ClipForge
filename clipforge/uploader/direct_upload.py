@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Sequence
 
 from clipforge.ai import UniversalLLMClient
+from clipforge.ai.providers import coerce_ai_config
 from clipforge.config import AppConfig, DirectUploadConfig
+from clipforge.scanner.dedup import _interprocess_history_lock
 from clipforge.security import (
     ensure_within_dir,
     redact_secrets,
@@ -237,7 +239,7 @@ def _enhance_metadata_with_ai(
     hashtags: Sequence[str],
 ) -> tuple[str, str, list[str]]:
     """Optionally polish title, description, and hashtags via UniversalLLMClient with safe fallback."""
-    client = UniversalLLMClient(cfg.ai, freellm_cfg=cfg.freellm)
+    client = UniversalLLMClient(coerce_ai_config(cfg.ai, cfg.freellm))
     system_prompt = (
         "You write concise, high-converting short-form video titles, captions, and hashtags "
         "for YouTube Shorts, Instagram Reels, and Facebook Reels. "
@@ -476,16 +478,33 @@ def run_direct_upload(
     )
 
     upload_lock = _get_direct_upload_lock(folder_id, history_filename)
-    with upload_lock:
+    local_lock_path = Path(tempfile.gettempdir()) / f"clipforge_du_{sanitize_filename_component(folder_id)}_{sanitize_filename_component(history_filename)}.lock"
+    with upload_lock, _interprocess_history_lock(local_lock_path):
         try:
             raw_history = state_store.pull_json(history_filename)
         except Exception as exc:
-            logger.warning(
-                "Corrupt or unreadable %s (%s); starting with empty history document.",
+            safe_err = redact_secrets(str(exc))
+            logger.error(
+                "Failed reading remote %s (%s); aborting direct-upload run to prevent duplicate uploads.",
                 history_filename,
-                redact_secrets(str(exc)),
+                safe_err,
             )
-            raw_history = {}
+            return DirectUploadReport(
+                executed=False,
+                dry_run=dry_run,
+                drive_folder=folder_name,
+                drive_folder_id=folder_id,
+                history_filename=history_filename,
+                total_videos_found=0,
+                skipped_count=0,
+                processed_count=0,
+                uploaded_count=0,
+                partial_count=0,
+                failed_count=0,
+                deleted_count=0,
+                reason=f"Failed reading {history_filename}: {safe_err}",
+                items=[],
+            )
         history_doc = _normalize_history_doc(raw_history)
         records: list[dict[str, Any]] = history_doc["records"]
 
@@ -547,10 +566,8 @@ def run_direct_upload(
             already_completed_for_targets = bool(
                 existing_rec
                 and existing_rec.get("status") == "completed"
-                and (
-                    set(target_platforms).issubset(already_done)
-                    or set(target_platforms).issubset(prev_targets)
-                )
+                and bool(already_done)
+                and set(target_platforms).issubset(already_done)
             )
             remaining_platforms = [p for p in target_platforms if p not in already_done]
 
@@ -667,7 +684,8 @@ def run_direct_upload(
                         if dry_run:
                             continue
 
-                        if res.success:
+                        norm_status = (res.status or "").strip().lower()
+                        if res.success and norm_status not in UNCONFIGURED_PLATFORM_STATUSES:
                             if plat not in record["uploaded_platforms"]:
                                 record["uploaded_platforms"].append(plat)
                             if res.remote_id:
@@ -675,12 +693,15 @@ def run_direct_upload(
                             if res.remote_url:
                                 record["platform_urls"][plat] = res.remote_url
                             record["last_error"] = None
-                        else:
+                        elif not res.success:
                             err_text = f"{plat}: {res.error or res.status or 'upload_failed'}"
                             record["last_error"] = err_text
-                            norm_status = (res.status or "").strip().lower()
                             if platforms_explicit or norm_status not in UNCONFIGURED_PLATFORM_STATUSES:
                                 active_failures.append(err_text)
+                        else:
+                            # Explicitly targeted destination returned disabled/unconfigured -> do not mark completed.
+                            if platforms_explicit:
+                                active_failures.append(f"{plat}: {res.status or 'disabled'}")
 
                         now_iso = datetime.now(timezone.utc).isoformat()
                         record["uploaded_at"] = now_iso

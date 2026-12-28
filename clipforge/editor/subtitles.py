@@ -163,11 +163,11 @@ def format_ass_timestamp(seconds: float) -> str:
 
 
 def escape_ffmpeg_filter_path(path: Path) -> str:
-    """Escape a filesystem path for FFmpeg libass filter arguments on Windows/POSIX."""
+    """Escape a filesystem path for single-quoted FFmpeg libass filter arguments on Windows/POSIX."""
     posix = path.resolve().as_posix()
     posix = posix.replace("\\", "/")
     posix = posix.replace(":", r"\:")
-    posix = posix.replace("'", r"\'")
+    posix = posix.replace("'", r"'\''")
     return posix
 
 

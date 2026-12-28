@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -34,6 +35,11 @@ from clipforge.scanner import (
     get_video_duration,
     plan_video_download_strategy,
     split_into_chunks,
+)
+from clipforge.scanner.dedup import (
+    ClipHistoryEntry,
+    load_clip_history_file,
+    record_clips_in_history,
 )
 from clipforge.scanner.downloader import YouTubeDownloadError, load_video_info_sidecar
 from clipforge.scanner.moment_extractor import ExtractedClip
@@ -718,7 +724,8 @@ def run_manual_clip(
         else:
             drive_status = "skipped_no_config"
 
-    resolved_video_id = extract_video_id_from_url(clean_url) or "manual_video"
+    url_hash = hashlib.sha256(clean_url.encode("utf-8")).hexdigest()[:12]
+    resolved_video_id = extract_video_id_from_url(clean_url) or f"manual_{url_hash}"
     storage_mode = eff_cfg.storage.mode if eff_cfg.storage is not None else "auto"
     if upload_drive and eff_drive_client is not None:
         try:
@@ -765,6 +772,10 @@ def run_manual_clip(
 
     with tempfile.TemporaryDirectory(prefix="clipforge_manual_raw_") as raw_tmp_str:
         raw_clips_dir = Path(raw_tmp_str)
+        canonical_history_file = eff_cfg.moments.clip_history_file
+        preloaded_manual_history: list[ClipHistoryEntry] | None = None
+        if not skip_dedup and canonical_history_file is not None:
+            preloaded_manual_history = load_clip_history_file(canonical_history_file)
         eff_moments: MomentsConfig = replace(
             eff_cfg.moments,
             clips_dir=raw_clips_dir,
@@ -772,11 +783,7 @@ def run_manual_clip(
             max_clip_seconds=eff_max,
             target_clip_seconds=eff_target,
             deduplicate_clips=False if skip_dedup else eff_cfg.moments.deduplicate_clips,
-            clip_history_file=(
-                raw_clips_dir / "manual_skip_dedup_history.json"
-                if skip_dedup
-                else eff_cfg.moments.clip_history_file
-            ),
+            clip_history_file=raw_clips_dir / "manual_scratch_history.json",
         )
 
         extracted_all: list[ExtractedClip] = []
@@ -852,6 +859,7 @@ def run_manual_clip(
                                         whisper_model=whisper_model,
                                         chunk_offset_seconds=running_offset,
                                         drive_client=eff_drive_client if not skip_dedup else None,
+                                        preloaded_history=preloaded_manual_history,
                                     )
                                     extracted_all.extend(chunk_clips)
                                     try:
@@ -883,6 +891,7 @@ def run_manual_clip(
                         whisper_model=whisper_model,
                         chunk_offset_seconds=start_sec,
                         drive_client=eff_drive_client if not skip_dedup else None,
+                        preloaded_history=preloaded_manual_history,
                     )
                     extracted_all.extend(part_clips)
                 finally:
@@ -925,8 +934,8 @@ def run_manual_clip(
                     raise
 
             downloaded_path_str = str(local_video)
-            if resolved_video_id == "manual_video":
-                resolved_video_id = local_video.stem
+            if resolved_video_id.startswith("manual_"):
+                resolved_video_id = f"{resolved_video_id}_{local_video.stem}"[:64]
             dl_sidecar = load_video_info_sidecar(local_video)
             if dl_sidecar or probe_info:
                 creator_name, resolved_channel_id, resolved_title, resolved_source_url = _resolve_manual_video_metadata(
@@ -958,6 +967,7 @@ def run_manual_clip(
                                 whisper_model=whisper_model,
                                 chunk_offset_seconds=running_offset,
                                 drive_client=eff_drive_client if not skip_dedup else None,
+                                preloaded_history=preloaded_manual_history,
                             )
                             extracted_all.extend(chunk_clips)
                             try:
@@ -1009,6 +1019,23 @@ def run_manual_clip(
                 raw_clip.clip_path.unlink(missing_ok=True)
                 raw_clip.metadata_path.unlink(missing_ok=True)
             edited_results.append(edited)
+            if not skip_dedup and canonical_history_file is not None and eff_moments.deduplicate_clips:
+                r_start = raw_clip.start_sec if raw_clip.start_sec is not None else raw_clip.start_seconds
+                r_end = raw_clip.end_sec if raw_clip.end_sec is not None else raw_clip.end_seconds
+                if raw_clip.video_id and r_end > r_start:
+                    record_clips_in_history(
+                        canonical_history_file,
+                        [
+                            ClipHistoryEntry(
+                                video_id=raw_clip.video_id,
+                                start_sec=r_start,
+                                end_sec=r_end,
+                                clip_name=raw_clip.clip_id,
+                                created_at=raw_clip.created_at,
+                                stage="manual_selected",
+                            )
+                        ],
+                    )
 
             if auto_upload:
                 sub_cfg = eff_editor.subtitles

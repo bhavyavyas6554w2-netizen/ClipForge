@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 from pathlib import Path
@@ -22,7 +23,7 @@ from clipforge.campaigns.models import (
     normalize_string_list,
     slugify_campaign_id,
 )
-from clipforge.security import validate_http_url
+from clipforge.security import redact_secrets, validate_credentialed_url, validate_http_url
 
 logger = logging.getLogger(__name__)
 
@@ -279,9 +280,9 @@ def load_raw_campaigns(
         return [], "none"
 
     if target.lower().startswith(("http://", "https://")):
-        target = validate_http_url(target)
         headers = {"Accept": "application/json"}
         env_name = str(api_key_env_var or "").strip()
+        token = ""
         if env_name:
             if not is_clean_env_var_name(env_name):
                 raise ValueError(
@@ -290,9 +291,20 @@ def load_raw_campaigns(
             token = os.getenv(env_name, "").strip()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
+        target = validate_credentialed_url(
+            target,
+            has_credentials=bool(token),
+            allow_loopback_http=False,
+        )
 
         http = session or requests
-        resp = http.get(target, headers=headers, timeout=timeout_seconds)
+        try:
+            resp = http.get(target, headers=headers, timeout=timeout_seconds, allow_redirects=False)
+        except TypeError:
+            resp = http.get(target, headers=headers, timeout=timeout_seconds)
+        status_code = getattr(resp, "status_code", 200)
+        if isinstance(status_code, int) and 300 <= status_code < 400:
+            raise ValueError("Campaign discovery feed returned an unexpected redirect.")
         resp.raise_for_status()
         return _extract_records_from_payload(resp.json()), target
 
@@ -330,6 +342,20 @@ def filter_campaigns(
     return kept
 
 
+def _normalize_campaign_records(raw_items: Sequence[dict[str, Any]]) -> list[DiscoveredCampaign]:
+    normalized: list[DiscoveredCampaign] = []
+    for idx, item in enumerate(raw_items):
+        try:
+            normalized.append(normalize_campaign_record(item, index=idx))
+        except Exception as exc:
+            logger.warning(
+                "Skipping malformed campaign record at index %d: %s",
+                idx,
+                redact_secrets(str(exc)),
+            )
+    return normalized
+
+
 def discover_campaigns(
     campaigns_cfg: CampaignsConfig,
     feed_override: str | Path | None = None,
@@ -348,7 +374,7 @@ def discover_campaigns(
         dry_run=dry_run,
         session=session,
     )
-    normalized = [normalize_campaign_record(item, index=idx) for idx, item in enumerate(raw_items)]
+    normalized = _normalize_campaign_records(raw_items)
     return filter_campaigns(normalized, active_filters)
 
 
@@ -370,7 +396,7 @@ def discover_campaigns_report(
         dry_run=dry_run,
         session=session,
     )
-    normalized = [normalize_campaign_record(item, index=idx) for idx, item in enumerate(raw_items)]
+    normalized = _normalize_campaign_records(raw_items)
     ranked = filter_campaigns(normalized, active_filters)
     return {
         "dry_run": bool(dry_run),

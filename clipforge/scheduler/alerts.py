@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import ssl
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from email.message import EmailMessage
@@ -167,8 +168,14 @@ def send_gmail_alert(
     email_msg.set_content(message)
 
     connector = smtp_factory or smtplib.SMTP_SSL
+    tls_context = ssl.create_default_context()
     try:
-        with connector(gmail_cfg.smtp_host, gmail_cfg.smtp_port, timeout=timeout_seconds) as server:
+        with connector(
+            gmail_cfg.smtp_host,
+            gmail_cfg.smtp_port,
+            timeout=timeout_seconds,
+            context=tls_context,
+        ) as server:
             server.login(gmail_cfg.email, gmail_cfg.app_password)
             server.send_message(email_msg)
         return GmailAlertResult(

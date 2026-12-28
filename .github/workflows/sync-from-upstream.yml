@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   sync-from-upstream:
-    if: ${{ github.event.repository.private == true || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event.repository.private == true }}
     runs-on: ubuntu-latest
     steps:
       - name: Check upstream self-skip guard
@@ -47,7 +47,7 @@ jobs:
           if [[ "${GITHUB_REPOSITORY,,}" == "${UPSTREAM_REPO,,}" ]]; then
             echo "Running on upstream repository itself (${GITHUB_REPOSITORY}); skipping downstream sync."
             echo "skip=true" >> "$GITHUB_OUTPUT"
-          elif [ "${IS_PRIVATE_REPO:-false}" != "true" ] && [ "${EVENT_NAME:-}" != "workflow_dispatch" ]; then
+          elif [ "${IS_PRIVATE_REPO:-false}" != "true" ]; then
             echo "Public repository detected on scheduled sync; skipping."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -115,9 +115,21 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add -A -- \
-            clipforge web landing scripts tests \
+          CANDIDATE_PATHS=(
+            clipforge web landing scripts tests
             requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore config.json
+          )
+          ADD_PATHS=()
+          for p in "${CANDIDATE_PATHS[@]}"; do
+            if [ -e "$p" ] || git ls-files --error-unmatch -- "$p" >/dev/null 2>&1; then
+              ADD_PATHS+=("$p")
+            fi
+          done
+          if [ ${#ADD_PATHS[@]} -eq 0 ]; then
+            echo "No syncable paths present."
+            exit 0
+          fi
+          git add -A -- "${ADD_PATHS[@]}"
 
           if git diff --cached --quiet; then
             echo "No synced changes to commit."

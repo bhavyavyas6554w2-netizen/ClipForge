@@ -7,9 +7,11 @@ import io
 import json
 import logging
 import mimetypes
+import os
 import random
 import re
 import ssl
+import tempfile
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -525,13 +527,24 @@ class GoogleDriveClient:
         if parent_id:
             body["parents"] = [parent_id]
 
-        created = self._execute_with_retry(
-            lambda: self.service.files().create(
-                body=body,
-                fields="id, name",
-                supportsAllDrives=True,
+        attempts_seen = 0
+
+        def _create_or_find() -> Any:
+            nonlocal attempts_seen
+            if attempts_seen > 0:
+                existing_id = self.find_folder(folder_name, parent_id=parent_id)
+                if existing_id:
+                    return {"id": existing_id, "name": folder_name}
+            attempts_seen += 1
+            return self._execute_single_request(
+                self.service.files().create(
+                    body=body,
+                    fields="id, name",
+                    supportsAllDrives=True,
+                )
             )
-        )
+
+        created = self._execute_with_retry(_create_or_find)
         folder_id = str(created["id"])
         logger.info("Created Google Drive folder '%s' (%s).", folder_name, folder_id)
         return folder_id
@@ -768,22 +781,23 @@ class GoogleDriveClient:
         guessed_mime, _ = mimetypes.guess_type(str(local_path))
         resolved_mime = mimetype or guessed_mime or "application/octet-stream"
 
-        existing = self.find_file_in_folder(folder_id, target_name) if overwrite else None
-        metadata: dict[str, Any] = {"name": target_name}
-        if app_properties is not None:
-            metadata["appProperties"] = app_properties
-        if description is not None:
-            metadata["description"] = description
         fields = (
             "id, name, mimeType, size, md5Checksum, createdTime, modifiedTime, "
             "parents, appProperties, description"
         )
-        if existing is not None:
-            logger.info("Updating existing Drive file '%s' (%s)...", target_name, existing.id)
-        else:
-            metadata["parents"] = [folder_id]
 
         def _do_upload() -> Any:
+            existing = self.find_file_in_folder(folder_id, target_name) if overwrite else None
+            metadata: dict[str, Any] = {"name": target_name}
+            if app_properties is not None:
+                metadata["appProperties"] = app_properties
+            if description is not None:
+                metadata["description"] = description
+            if existing is not None:
+                logger.info("Updating existing Drive file '%s' (%s)...", target_name, existing.id)
+            else:
+                metadata["parents"] = [folder_id]
+
             media = MediaFileUpload(
                 str(local_path),
                 mimetype=resolved_mime,
@@ -847,11 +861,23 @@ class GoogleDriveClient:
 
         def _do_download() -> Path:
             request = self.service.files().get_media(fileId=file_id, supportsAllDrives=True)
-            with io.FileIO(str(destination_path), mode="wb") as fh:
-                downloader = MediaIoBaseDownload(fh, request, chunksize=DEFAULT_CHUNK_SIZE)
-                done = False
-                while not done:
-                    _, done = downloader.next_chunk()
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f".{destination_path.stem}_",
+                suffix=".tmp",
+                dir=str(destination_path.parent),
+            )
+            os.close(fd)
+            tmp_path = Path(tmp_name)
+            try:
+                with io.FileIO(str(tmp_path), mode="wb") as fh:
+                    downloader = MediaIoBaseDownload(fh, request, chunksize=DEFAULT_CHUNK_SIZE)
+                    done = False
+                    while not done:
+                        _, done = downloader.next_chunk()
+                os.replace(tmp_path, destination_path)
+            except Exception:
+                tmp_path.unlink(missing_ok=True)
+                raise
             return destination_path
 
         return self._execute_with_retry(_do_download)
@@ -943,18 +969,18 @@ class GoogleDriveClient:
         """Upload in-memory UTF-8 text payload directly to a Drive folder."""
         folder_id = self.resolve_folder_id(folder)
         raw_bytes = text.encode("utf-8")
-        existing = self.find_file_in_folder(folder_id, filename) if overwrite else None
-        metadata: dict[str, Any] = {"name": filename}
-        if app_properties is not None:
-            metadata["appProperties"] = app_properties
         fields = (
             "id, name, mimeType, size, md5Checksum, createdTime, modifiedTime, "
             "parents, appProperties, description"
         )
-        if existing is None:
-            metadata["parents"] = [folder_id]
 
         def _do_upload_text() -> Any:
+            existing = self.find_file_in_folder(folder_id, filename) if overwrite else None
+            metadata: dict[str, Any] = {"name": filename}
+            if app_properties is not None:
+                metadata["appProperties"] = app_properties
+            if existing is None:
+                metadata["parents"] = [folder_id]
             buf = io.BytesIO(raw_bytes)
             media = MediaIoBaseUpload(buf, mimetype=mimetype, resumable=False)
             if existing is not None:

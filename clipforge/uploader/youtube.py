@@ -163,17 +163,30 @@ def upload_to_youtube_shorts(
             },
         )
 
-    yt_service = service or build_youtube_service(
-        uploader_cfg=uploader_cfg,
-        allow_interactive_oauth=allow_interactive_oauth,
-    )
-    media = MediaFileUpload(
-        str(video_path),
-        mimetype="video/mp4",
-        chunksize=DEFAULT_UPLOAD_CHUNK_SIZE,
-        resumable=True,
-    )
+    media: MediaFileUpload | None = None
     try:
+        try:
+            yt_service = service or build_youtube_service(
+                uploader_cfg=uploader_cfg,
+                allow_interactive_oauth=allow_interactive_oauth,
+            )
+        except (FileNotFoundError, RuntimeError, ValueError) as exc:
+            safe_err = redact_secrets(str(exc))
+            logger.error("YouTube credentials/setup failed for %s: %s", metadata.clip_id, safe_err)
+            return PlatformUploadResult(
+                platform="youtube",
+                clip_id=metadata.clip_id,
+                success=False,
+                dry_run=False,
+                status="missing_credentials",
+                error=safe_err,
+            )
+        media = MediaFileUpload(
+            str(video_path),
+            mimetype="video/mp4",
+            chunksize=DEFAULT_UPLOAD_CHUNK_SIZE,
+            resumable=True,
+        )
         request = yt_service.videos().insert(
             part="snippet,status",
             body=body,

@@ -7,8 +7,10 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -307,6 +309,33 @@ def _record_attempt(
     return {"attempts": attempts[-200:]}
 
 
+_CREDENTIAL_EVACUATE_NAMES: tuple[str, ...] = (
+    "credentials.json",
+    "token.json",
+    "youtube_token.json",
+    "cookies.txt",
+    ".env",
+)
+
+
+def _evacuate_workspace_credentials(root: Path, backup_dir: Path) -> list[tuple[Path, Path]]:
+    """Temporarily move credential/token files out of ``root`` during verification."""
+    moved: list[tuple[Path, Path]] = []
+    candidates: list[Path] = [root / name for name in _CREDENTIAL_EVACUATE_NAMES]
+    for env_cand in root.glob(".env.*"):
+        if env_cand.name != ".env.example":
+            candidates.append(env_cand)
+    seen: set[Path] = set()
+    for src in candidates:
+        if src in seen or not src.is_file():
+            continue
+        seen.add(src)
+        dst = backup_dir / src.name
+        shutil.move(str(src), str(dst))
+        moved.append((src, dst))
+    return moved
+
+
 def run_verification_gate(
     repo_root: Path,
     modified_files: Sequence[str],
@@ -320,86 +349,106 @@ def run_verification_gate(
     clean_env = build_sanitized_subprocess_env()
     root = Path(repo_root).resolve()
 
-    # 1. py_compile on modified Python files
-    py_files = [f for f in modified_files if f.endswith(".py") and (root / f).is_file()]
-    if py_files:
-        proc_compile = runner(
-            [py_exe, "-m", "py_compile", *py_files],
-            cwd=root,
-            env=clean_env,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
-        if proc_compile.returncode != 0:
-            out = scrub_log_text(f"{proc_compile.stdout}\n{proc_compile.stderr}".strip())
+    with tempfile.TemporaryDirectory(prefix="clipforge_verify_creds_") as evac_dir:
+        moved_creds = _evacuate_workspace_credentials(root, Path(evac_dir))
+        try:
+            # 1. py_compile on modified Python files
+            py_files = [f for f in modified_files if f.endswith(".py") and (root / f).is_file()]
+            if py_files:
+                proc_compile = runner(
+                    [py_exe, "-m", "py_compile", *py_files],
+                    cwd=root,
+                    env=clean_env,
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+                if proc_compile.returncode != 0:
+                    out = scrub_log_text(f"{proc_compile.stdout}\n{proc_compile.stderr}".strip())
+                    return VerificationResult(
+                        passed=False,
+                        py_compile_ok=False,
+                        pytest_ok=False,
+                        secret_scan_ok=False,
+                        stage_failed="py_compile",
+                        output=out[-6000:],
+                    )
+
+            # 2. Full pytest suite
+            proc_pytest = runner(
+                [py_exe, "-m", "pytest", "-v"],
+                cwd=root,
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+            if proc_pytest.returncode != 0:
+                out = scrub_log_text(f"{proc_pytest.stdout}\n{proc_pytest.stderr}".strip())
+                return VerificationResult(
+                    passed=False,
+                    py_compile_ok=True,
+                    pytest_ok=False,
+                    secret_scan_ok=False,
+                    stage_failed="pytest",
+                    output=out[-6000:],
+                )
+
+            # 3. Secret scan
+            proc_scan = runner(
+                [py_exe, "scripts/secret_scan.py"],
+                cwd=root,
+                env=clean_env,
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            if proc_scan.returncode != 0:
+                out = scrub_log_text(f"{proc_scan.stdout}\n{proc_scan.stderr}".strip())
+                return VerificationResult(
+                    passed=False,
+                    py_compile_ok=True,
+                    pytest_ok=True,
+                    secret_scan_ok=False,
+                    stage_failed="secret_scan",
+                    output=out[-6000:],
+                )
+
+            return VerificationResult(
+                passed=True,
+                py_compile_ok=True,
+                pytest_ok=True,
+                secret_scan_ok=True,
+                stage_failed="",
+                output=scrub_log_text(proc_pytest.stdout[-2000:]),
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
             return VerificationResult(
                 passed=False,
                 py_compile_ok=False,
                 pytest_ok=False,
                 secret_scan_ok=False,
-                stage_failed="py_compile",
-                output=out[-6000:],
+                stage_failed="timeout_or_exec_error",
+                output=scrub_log_text(f"Verification gate failed: {type(exc).__name__}: {exc}"),
             )
-
-    # 2. Full pytest suite
-    proc_pytest = runner(
-        [py_exe, "-m", "pytest", "-v"],
-        cwd=root,
-        env=clean_env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-        check=False,
-    )
-    if proc_pytest.returncode != 0:
-        out = scrub_log_text(f"{proc_pytest.stdout}\n{proc_pytest.stderr}".strip())
-        return VerificationResult(
-            passed=False,
-            py_compile_ok=True,
-            pytest_ok=False,
-            secret_scan_ok=False,
-            stage_failed="pytest",
-            output=out[-6000:],
-        )
-
-    # 3. Secret scan
-    proc_scan = runner(
-        [py_exe, "scripts/secret_scan.py"],
-        cwd=root,
-        env=clean_env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if proc_scan.returncode != 0:
-        out = scrub_log_text(f"{proc_scan.stdout}\n{proc_scan.stderr}".strip())
-        return VerificationResult(
-            passed=False,
-            py_compile_ok=True,
-            pytest_ok=True,
-            secret_scan_ok=False,
-            stage_failed="secret_scan",
-            output=out[-6000:],
-        )
-
-    return VerificationResult(
-        passed=True,
-        py_compile_ok=True,
-        pytest_ok=True,
-        secret_scan_ok=True,
-        stage_failed="",
-        output=scrub_log_text(proc_pytest.stdout[-2000:]),
-    )
+        finally:
+            for orig_path, saved_path in moved_creds:
+                if saved_path.is_file() and not orig_path.exists():
+                    shutil.move(str(saved_path), str(orig_path))
 
 
 def _git_revert_tracked(repo_root: Path, modified_files: Sequence[str] = (), patch_result: PatchResult | None = None) -> None:
-    """Revert tracked edits cleanly without touching untracked or gitignored files."""
-    revert_patch(repo_root, patch_result)
-    if (Path(repo_root) / ".git").exists():
-        cmd = ["git", "checkout", "--", *modified_files] if modified_files else ["git", "checkout", "--", "."]
+    """Restore pre-patch file contents cleanly without clobbering unrelated unstaged edits."""
+    if patch_result is not None and patch_result.backups:
+        revert_patch(repo_root, patch_result)
+        remaining = [f for f in modified_files if f not in patch_result.backups]
+    else:
+        remaining = list(modified_files)
+    if remaining and (Path(repo_root) / ".git").exists():
+        cmd = ["git", "checkout", "--", *remaining]
         try:
             subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, timeout=30, check=False)
         except Exception:
@@ -709,7 +758,7 @@ def _commit_changes(
         f"Run-ID: {run_id}\n"
         f"Category: {category}"
     )
-    _run_git(repo_root, ["commit", "-m", commit_msg])
+    _run_git(repo_root, ["commit", "--only", "-m", commit_msg, "--", *modified_files])
     sha_proc = _run_git(repo_root, ["rev-parse", "HEAD"])
     return sha_proc.stdout.strip()
 
@@ -1227,7 +1276,18 @@ def heal_failed_run(
                     "edits": pb_edits,
                 }
                 pb_patch = apply_search_replace_patch(root, pb_payload, allow_workflow_edits=False)
-                pb_ver = verify_fn(root, pb_patch.modified_files)
+                try:
+                    pb_ver = verify_fn(root, pb_patch.modified_files)
+                except Exception as ver_exc:
+                    _git_revert_tracked(root, pb_patch.modified_files, pb_patch)
+                    pb_ver = VerificationResult(
+                        passed=False,
+                        py_compile_ok=False,
+                        pytest_ok=False,
+                        secret_scan_ok=False,
+                        stage_failed="verification_exception",
+                        output=scrub_log_text(f"{type(ver_exc).__name__}: {ver_exc}"),
+                    )
                 if pb_ver.passed:
                     last_patch = pb_patch
                     last_verification = pb_ver
@@ -1348,7 +1408,18 @@ def heal_failed_run(
                     matched_rule_id=active_rule_id,
                 )
 
-            last_verification = verify_fn(root, last_patch.modified_files)
+            try:
+                last_verification = verify_fn(root, last_patch.modified_files)
+            except Exception as ver_exc:
+                _git_revert_tracked(root, last_patch.modified_files, last_patch)
+                last_verification = VerificationResult(
+                    passed=False,
+                    py_compile_ok=False,
+                    pytest_ok=False,
+                    secret_scan_ok=False,
+                    stage_failed="verification_exception",
+                    output=scrub_log_text(f"{type(ver_exc).__name__}: {ver_exc}"),
+                )
             if last_verification.passed:
                 unified_diff = build_unified_diff_from_backups(root, last_patch.backups)
                 break

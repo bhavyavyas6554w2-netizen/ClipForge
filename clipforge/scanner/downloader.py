@@ -29,6 +29,7 @@ from clipforge.security import (
     chmod_owner_only,
     ensure_within_dir,
     redact_secrets,
+    redact_url_for_log,
     sanitize_filename_component,
     validate_http_url,
 )
@@ -449,8 +450,9 @@ def format_failure_diagnostic(
         f"cause={a.category}: {a.message}"
         for a in attempts
     ]
+    safe_url = redact_url_for_log(url)
     return (
-        f"YouTube download/extraction failed for {url}.\n"
+        f"YouTube download/extraction failed for {safe_url}.\n"
         f"Diagnosis: {root_cause}\n"
         f"PO Token mode: {'enabled' if use_po_token else 'disabled'} | "
         f"Cookie-less attempts: {len(cookieless_attempts)} | "
@@ -963,7 +965,7 @@ def download_video(
                 "Download attempt %d/%d failed for %s (client=%s, cookies=%s, cause=%s): %s",
                 idx + 1,
                 len(plan),
-                url,
+                redact_url_for_log(url),
                 client or "default",
                 use_cookies,
                 category,

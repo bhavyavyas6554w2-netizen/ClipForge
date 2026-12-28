@@ -33,19 +33,21 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: clipforge-fix-${{ github.ref }}
+  group: clipforge-fix
   cancel-in-progress: false
 
 jobs:
   clipforge-fix:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      github.event.repository.private == true &&
       (
-        github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'failure' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.repository.private == true
+        github.event_name == 'workflow_dispatch' ||
+        (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.conclusion == 'failure' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          github.event.workflow_run.head_branch == 'main'
+        )
       )
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -105,7 +107,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 50
-          token: ${{ secrets.HEALER_PAT || github.token }}
+          persist-credentials: false
 
       - name: Set up Python 3.12
         if: steps.preflight.outputs.has_ai == 'true'
@@ -123,7 +125,7 @@ jobs:
           pip install -r requirements.txt
           pip install -e .
 
-      - name: Restore optional Drive credentials for healer_state sync
+      - name: Restore optional Drive credentials outside workspace for healer_state sync
         if: steps.preflight.outputs.has_ai == 'true'
         env:
           GOOGLE_DRIVE_CREDENTIALS_JSON: ${{ secrets.GOOGLE_DRIVE_CREDENTIALS }}
@@ -131,13 +133,18 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          CREDS_DIR="${RUNNER_TEMP}/clipforge_healer_creds"
+          mkdir -p "$CREDS_DIR"
+          chmod 700 "$CREDS_DIR"
           if [ -n "$GOOGLE_DRIVE_CREDENTIALS_JSON" ]; then
-            printf '%s' "$GOOGLE_DRIVE_CREDENTIALS_JSON" > credentials.json
-            chmod 600 credentials.json
+            printf '%s' "$GOOGLE_DRIVE_CREDENTIALS_JSON" > "$CREDS_DIR/credentials.json"
+            chmod 600 "$CREDS_DIR/credentials.json"
+            echo "GOOGLE_DRIVE_CREDENTIALS_FILE=$CREDS_DIR/credentials.json" >> "$GITHUB_ENV"
           fi
           if [ -n "$GOOGLE_TOKEN_JSON" ]; then
-            printf '%s' "$GOOGLE_TOKEN_JSON" > token.json
-            chmod 600 token.json
+            printf '%s' "$GOOGLE_TOKEN_JSON" > "$CREDS_DIR/token.json"
+            chmod 600 "$CREDS_DIR/token.json"
+            echo "GOOGLE_TOKEN_FILE=$CREDS_DIR/token.json" >> "$GITHUB_ENV"
           fi
 
       - name: Run ClipForge Fix self-healing agent
@@ -190,4 +197,4 @@ jobs:
 
       - name: Clean up credential files
         if: always()
-        run: rm -f credentials.json token.json
+        run: rm -rf credentials.json token.json "${RUNNER_TEMP}/clipforge_healer_creds"

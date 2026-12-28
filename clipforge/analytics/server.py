@@ -123,9 +123,30 @@ def build_analytics_handler(config_path: Path = DEFAULT_CONFIG_PATH) -> type[Bas
 
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
+        def _validate_post_csrf(self, *, require_json_ct: bool = True) -> bool:
+            origin = self.headers.get("Origin")
+            if origin is not None and _allowed_cors_origin(origin) is None:
+                self._send_json({"error": "Forbidden cross-origin POST request"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            referer = self.headers.get("Referer")
+            if origin is None and referer is not None and _allowed_cors_origin(referer) is None:
+                self._send_json({"error": "Forbidden cross-origin Referer on POST request"}, status=HTTPStatus.FORBIDDEN)
+                return False
+            if require_json_ct:
+                ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+                if ctype != "application/json":
+                    self._send_json(
+                        {"error": "Content-Type must be application/json"},
+                        status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                    )
+                    return False
+            return True
+
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
             if parsed.path == "/api/analytics/sync":
+                if not self._validate_post_csrf(require_json_ct=False):
+                    return
                 qs = parse_qs(parsed.query)
                 date_range = (qs.get("range") or ["28d"])[0]
                 cfg = load_config(config_path)
@@ -134,6 +155,8 @@ def build_analytics_handler(config_path: Path = DEFAULT_CONFIG_PATH) -> type[Bas
                 return
 
             if parsed.path == "/api/campaigns/submissions/status":
+                if not self._validate_post_csrf(require_json_ct=True):
+                    return
                 try:
                     raw_len = self.headers.get("Content-Length") or "0"
                     length = int(raw_len)

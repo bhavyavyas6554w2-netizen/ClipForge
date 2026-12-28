@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ from typing import Any
 import requests
 
 from clipforge.config import CustomPlatformConfig, is_valid_env_var_name
-from clipforge.security import redact_secrets, validate_http_url
+from clipforge.security import redact_secrets, validate_credentialed_url, validate_http_url
 from clipforge.uploader.models import PlatformUploadResult, UploadMetadata
 
 logger = logging.getLogger(__name__)
@@ -22,10 +23,19 @@ def _send_http_request(
     url: str,
     **kwargs: Any,
 ) -> Any:
-    if hasattr(http_client, "request"):
-        return http_client.request(method, url, **kwargs)
-    fn = getattr(http_client, method.lower())
-    return fn(url, **kwargs)
+    fn = http_client.request if hasattr(http_client, "request") else getattr(http_client, method.lower())
+    call_kwargs = dict(kwargs)
+    try:
+        sig = inspect.signature(fn)
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD or p.name == "allow_redirects" for p in sig.parameters.values()):
+            call_kwargs["allow_redirects"] = False
+    except (TypeError, ValueError):
+        pass
+    resp = fn(method, url, **call_kwargs) if hasattr(http_client, "request") else fn(url, **call_kwargs)
+    status_code = getattr(resp, "status_code", None)
+    if isinstance(status_code, int) and 300 <= status_code < 400:
+        raise RuntimeError(f"HTTP redirect ({status_code}) rejected to protect custom upload credentials.")
+    return resp
 
 
 def upload_to_custom_platform(
@@ -68,7 +78,7 @@ def upload_to_custom_platform(
                 dry_run=dry_run,
                 status="invalid_env_var",
                 error=(
-                    f"Invalid api_key_env_var '{env_var}': provide an environment variable "
+                    "Invalid api_key_env_var configuration: provide an environment variable "
                     "NAME only, never a raw secret token."
                 ),
             )
@@ -115,8 +125,16 @@ def upload_to_custom_platform(
     http = session or requests
     payload_mode = (up.payload_mode or "multipart_file").strip().lower()
 
+    has_credentials = bool(token) or any(
+        k.strip().lower() in {"authorization", "x-api-key", "api-key", "x-auth-token", "cookie"}
+        for k in headers
+    )
     try:
-        endpoint_url = validate_http_url(up.endpoint_url)
+        endpoint_url = validate_credentialed_url(
+            up.endpoint_url,
+            has_credentials=has_credentials,
+            allow_loopback_http=False,
+        )
         if payload_mode == "json_video_url":
             if not metadata.video_url:
                 return PlatformUploadResult(

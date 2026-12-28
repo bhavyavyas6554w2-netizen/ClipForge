@@ -296,6 +296,7 @@ def select_top_clips_from_local(
     dedup_overlap_ratio: float = 0.5,
     clip_history_file: Path | None = None,
     stage_dirs: Sequence[Path] | None = None,
+    commit_history: bool = True,
 ) -> SelectionResult:
     """Scan local Aclips directory metadata sidecars and select Top-K cross-channel clips."""
     clips_dir = Path(clips_dir)
@@ -357,7 +358,7 @@ def select_top_clips_from_local(
         target_clip_seconds=target_clip_seconds,
         max_per_channel=max_per_channel,
     )
-    if deduplicate_clips:
+    if deduplicate_clips and commit_history:
         _record_selected_in_history(resolved_history, result.selected)
 
     if manifest_output is not None:
@@ -384,6 +385,7 @@ def select_top_clips_from_drive(
     dedup_overlap_ratio: float = 0.5,
     clip_history_file: Path | None = None,
     local_stage_dirs: Sequence[Path] | None = None,
+    commit_history: bool = True,
 ) -> SelectionResult:
     """List clips in Google Drive Aclips/, rank cross-channel, and return Top-K."""
     files = drive_client.list_files(folder=folder, order_by="createdTime asc")
@@ -441,7 +443,7 @@ def select_top_clips_from_drive(
         target_clip_seconds=target_clip_seconds,
         max_per_channel=max_per_channel,
     )
-    if deduplicate_clips and clip_history_file is not None:
+    if deduplicate_clips and commit_history and clip_history_file is not None:
         _record_selected_in_history(clip_history_file, result.selected)
 
     if tag_selected_on_drive:

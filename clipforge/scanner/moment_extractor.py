@@ -2125,18 +2125,21 @@ def extract_best_moments(
                 )
         meta_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
         extracted.append(record)
-        new_history_entries.append(
-            ClipHistoryEntry(
-                video_id=resolved_video_id,
-                start_sec=abs_start,
-                end_sec=abs_end,
-                clip_name=clip_id,
-                created_at=now_iso,
-                stage="aclips",
-            )
-        )
+        accepted = True
         if on_clip_extracted is not None:
-            on_clip_extracted(record)
+            if on_clip_extracted(record) is False:
+                accepted = False
+        if accepted:
+            new_history_entries.append(
+                ClipHistoryEntry(
+                    video_id=resolved_video_id,
+                    start_sec=abs_start,
+                    end_sec=abs_end,
+                    clip_name=clip_id,
+                    created_at=now_iso,
+                    stage="aclips",
+                )
+            )
 
     if new_history_entries:
         record_clips_in_history(history_file, new_history_entries)

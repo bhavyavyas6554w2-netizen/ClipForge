@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import re
 import tempfile
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Iterator, Mapping, Sequence
 
 from clipforge.scanner.chunker import get_video_duration
 
@@ -194,6 +196,7 @@ def load_clip_history_file(history_file: Path | None) -> list[ClipHistoryEntry]:
 
 _HISTORY_LOCK_GUARD = threading.Lock()
 _HISTORY_LOCKS: dict[Path, threading.RLock] = {}
+_HISTORY_LOCK_DEPTH: dict[Path, int] = {}
 
 
 def _get_history_lock(path: Path) -> threading.RLock:
@@ -204,6 +207,53 @@ def _get_history_lock(path: Path) -> threading.RLock:
             lock = threading.RLock()
             _HISTORY_LOCKS[resolved] = lock
         return lock
+
+
+@contextlib.contextmanager
+def _interprocess_history_lock(path: Path, timeout_seconds: float = 10.0) -> Iterator[None]:
+    """Serialize read-modify-write across threads and local processes (re-entrant per thread)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    resolved = path.resolve()
+    lock_path = path.with_name(f".{path.name}.lock")
+    with _get_history_lock(path):
+        depth = _HISTORY_LOCK_DEPTH.get(resolved, 0)
+        if depth > 0:
+            _HISTORY_LOCK_DEPTH[resolved] = depth + 1
+            try:
+                yield
+            finally:
+                _HISTORY_LOCK_DEPTH[resolved] = depth
+            return
+
+        deadline = time.monotonic() + max(0.5, float(timeout_seconds))
+        acquired = False
+        while True:
+            try:
+                fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(fd)
+                acquired = True
+                break
+            except FileExistsError:
+                try:
+                    age = time.time() - lock_path.stat().st_mtime
+                    if age > 60.0:
+                        lock_path.unlink(missing_ok=True)
+                        continue
+                except OSError:
+                    pass
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.02)
+        _HISTORY_LOCK_DEPTH[resolved] = 1
+        try:
+            yield
+        finally:
+            _HISTORY_LOCK_DEPTH[resolved] = 0
+            if acquired:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def save_clip_history_file(
@@ -235,7 +285,7 @@ def save_clip_history_file(
             )
 
     payload_text = json.dumps({"clips": [entry.to_dict() for entry in deduped.values()]}, indent=2, ensure_ascii=False)
-    with _get_history_lock(path):
+    with _interprocess_history_lock(path):
         fd, tmp_name = tempfile.mkstemp(
             prefix=f".{path.stem}_",
             suffix=".tmp",
@@ -258,6 +308,14 @@ def record_clips_in_history(
     new_entries: Sequence[ClipHistoryEntry],
 ) -> list[ClipHistoryEntry]:
     """Append or update entries in clip_history.json and return the updated list."""
+    if history_file is None:
+        return []
+    path = Path(history_file)
+    with _interprocess_history_lock(path):
+        existing = load_clip_history_file(path)
+        combined = list(existing) + list(new_entries)
+        save_clip_history_file(path, combined)
+        return load_clip_history_file(path)
     if history_file is None:
         return list(new_entries)
     path = Path(history_file)
