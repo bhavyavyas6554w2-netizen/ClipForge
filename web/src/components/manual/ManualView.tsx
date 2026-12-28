@@ -116,7 +116,8 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
 
   const mountedRef = useRef(true);
   const dispatchLockRef = useRef(false);
-  const runsLockRef = useRef(false);
+  const connGenRef = useRef(0);
+  const manualPendingRef = useRef(false);
   const runsSeqRef = useRef(0);
   const runsAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
@@ -207,29 +208,43 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   }, [onPreviewLabelChange, previewLabel]);
 
   const refreshRuns = useCallback(
-    async (connToUse: GitHubConnectionConfig, silent = false) => {
-      if (validateGitHubConnection(connToUse) !== null) return;
-      if (!silent && runsLockRef.current) return;
-      if (!silent) runsLockRef.current = true;
+    async (connToUse: GitHubConnectionConfig, silent = false): Promise<ManualWorkflowRun[] | null> => {
+      if (validateGitHubConnection(connToUse) !== null) return null;
+      if (silent && manualPendingRef.current) return null;
+      const myConnGen = connGenRef.current;
       const seq = ++runsSeqRef.current;
       runsAbortRef.current?.abort();
       const controller = new AbortController();
       runsAbortRef.current = controller;
-      if (!silent) setRunsLoading(true);
+      if (!silent) {
+        manualPendingRef.current = true;
+        setRunsLoading(true);
+      }
       try {
         const list = await fetchManualWorkflowRuns(connToUse, 5, controller.signal);
-        if (!mountedRef.current || seq !== runsSeqRef.current) return;
+        if (!mountedRef.current || myConnGen !== connGenRef.current || seq !== runsSeqRef.current) {
+          return null;
+        }
         setRuns(list);
         setRunsError(null);
+        return list;
       } catch (err) {
-        if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current || seq !== runsSeqRef.current) {
-          return;
+        if (
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          !mountedRef.current ||
+          myConnGen !== connGenRef.current ||
+          seq !== runsSeqRef.current
+        ) {
+          return null;
         }
         const msg = err instanceof Error ? err.message : 'Unable to fetch workflow runs.';
         setRunsError(msg);
+        return null;
       } finally {
-        if (!silent) runsLockRef.current = false;
-        if (!silent && mountedRef.current && seq === runsSeqRef.current) setRunsLoading(false);
+        if (!silent && seq === runsSeqRef.current) {
+          manualPendingRef.current = false;
+          if (mountedRef.current) setRunsLoading(false);
+        }
       }
     },
     [],
@@ -237,27 +252,16 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
 
   useEffect(() => {
     if (!isGitHubConnected) return;
-    const controller = new AbortController();
-    let cancelled = false;
-    void fetchManualWorkflowRuns(ghConn, 5, controller.signal)
-      .then((list) => {
-        if (!cancelled && mountedRef.current) {
-          setRuns(list);
-          setRunsError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (!cancelled && mountedRef.current) {
-          const msg = err instanceof Error ? err.message : 'Unable to fetch workflow runs.';
-          setRunsError(msg);
-        }
-      });
+    const timer = window.setTimeout(() => {
+      if (mountedRef.current) {
+        void refreshRuns(ghConn, true);
+      }
+    }, 0);
     return () => {
-      cancelled = true;
-      controller.abort();
+      window.clearTimeout(timer);
+      runsAbortRef.current?.abort();
     };
-  }, [ghConn, isGitHubConnected]);
+  }, [ghConn, isGitHubConnected, refreshRuns]);
 
   useEffect(() => {
     if (!isGitHubConnected || !hasActiveRun) return;
@@ -287,7 +291,21 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
       setGhModalError(err);
       return;
     }
-    saveGitHubConnection(next);
+    if (!saveGitHubConnection(next)) {
+      setGhModalError('Unable to save GitHub connection in browser storage (check privacy mode or quota).');
+      return;
+    }
+    connGenRef.current += 1;
+    runsSeqRef.current += 1;
+    runsAbortRef.current?.abort();
+    if (followUpTimerRef.current !== null) {
+      window.clearTimeout(followUpTimerRef.current);
+      followUpTimerRef.current = null;
+    }
+    manualPendingRef.current = false;
+    setRunsLoading(false);
+    setRuns([]);
+    setRunsError(null);
     setGhConn(next);
     setGhModalError(null);
     setGhModalOpen(false);
@@ -295,7 +313,24 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   };
 
   const handleDisconnectToken = () => {
-    const cleared = clearGitHubToken(draftRepo || ghConn.repo, draftBranch || ghConn.branch);
+    const { connection: cleared, persisted } = clearGitHubToken(
+      draftRepo || ghConn.repo,
+      draftBranch || ghConn.branch,
+    );
+    if (!persisted) {
+      setGhModalError('Failed clearing stored PAT from browser localStorage.');
+      onNotify?.('error', 'Failed clearing GitHub PAT from browser localStorage.');
+      return;
+    }
+    connGenRef.current += 1;
+    runsSeqRef.current += 1;
+    runsAbortRef.current?.abort();
+    if (followUpTimerRef.current !== null) {
+      window.clearTimeout(followUpTimerRef.current);
+      followUpTimerRef.current = null;
+    }
+    manualPendingRef.current = false;
+    setRunsLoading(false);
     setGhConn(cleared);
     setDraftToken('');
     setRuns([]);
@@ -352,6 +387,8 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     }
     dispatchLockRef.current = true;
     setDispatching(true);
+    const dispatchConnGen = connGenRef.current;
+    const priorTopRunId = runs[0]?.id ?? null;
     try {
       await dispatchManualClipWorkflow({
         conn: ghConn,
@@ -363,18 +400,28 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
         uploadToDrive,
         autoUploadYouTube,
       });
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || dispatchConnGen !== connGenRef.current) return;
       onNotify?.(
         'success',
         `Dispatched manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Polling run status...`,
       );
       setTrackerOpen(true);
       if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current);
-      followUpTimerRef.current = window.setTimeout(() => {
-        if (mountedRef.current) {
-          void refreshRuns(ghConn);
-        }
-      }, 1600);
+
+      const pollForNewRun = (attempt: number) => {
+        if (!mountedRef.current || dispatchConnGen !== connGenRef.current) return;
+        void refreshRuns(ghConn, attempt > 0).then((list) => {
+          if (!mountedRef.current || dispatchConnGen !== connGenRef.current) return;
+          const foundNew =
+            Array.isArray(list) &&
+            list.length > 0 &&
+            (list[0].id !== priorTopRunId || list.some((r) => ACTIVE_RUN_STATUSES.has(r.status)));
+          if (!foundNew && attempt < 7) {
+            followUpTimerRef.current = window.setTimeout(() => pollForNewRun(attempt + 1), 2200);
+          }
+        });
+      };
+      followUpTimerRef.current = window.setTimeout(() => pollForNewRun(0), 1600);
     } catch (err) {
       if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Failed to dispatch workflow.';

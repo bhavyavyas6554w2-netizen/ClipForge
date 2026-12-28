@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -51,13 +52,13 @@ class ClipHistoryEntry:
 
 
 def _to_float(value: Any) -> float | None:
-    if value is None or value == "":
+    if value is None or value == "" or isinstance(value, bool):
         return None
     try:
         parsed = float(value)
     except (TypeError, ValueError):
         return None
-    return parsed
+    return parsed if math.isfinite(parsed) else None
 
 
 def parse_history_entry(
@@ -135,8 +136,10 @@ def is_duplicate_clip(
     if not vid or not history:
         return False
 
-    cand_start = float(start_sec)
-    cand_end = float(end_sec)
+    cand_start = _to_float(start_sec)
+    cand_end = _to_float(end_sec)
+    if cand_start is None or cand_end is None or cand_end <= cand_start:
+        return False
     cand_dur = cand_end - cand_start
     threshold = max(0.0, min(1.0, float(overlap_ratio)))
 

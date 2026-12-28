@@ -45,7 +45,13 @@ import { InstagramAnalyticsView } from './InstagramAnalyticsView';
 import { TotalAnalyticsView } from './TotalAnalyticsView';
 import { YouTubeAnalyticsView } from './YouTubeAnalyticsView';
 
-const ANALYTICS_STORAGE_KEY = 'clipforge_analytics_snapshot_v1';
+const ANALYTICS_STORAGE_PREFIX = 'clipforge_analytics_snapshot_v1';
+const BUILTIN_ANALYTICS_TABS = new Set(['total', 'youtube', 'instagram', 'facebook']);
+
+function getAnalyticsStorageKey(repo: string): string {
+  const norm = repo.trim().toLowerCase().replace(/[^a-z0-9._/-]/g, '_');
+  return `${ANALYTICS_STORAGE_PREFIX}:${norm || 'local'}`;
+}
 
 interface AnalyticsDashboardProps {
   config: ClipForgeConfig;
@@ -53,23 +59,31 @@ interface AnalyticsDashboardProps {
 }
 
 export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps) {
-  const [platformTab, setPlatformTab] = useState<AnalyticsPlatformTab>('total');
-  const [dateRange, setDateRange] = useState<AnalyticsDateRange>('28d');
-  const [importedSnapshot, setImportedSnapshot] = useState<AnalyticsSnapshot | null>(() => {
+  const [ghConn, setGhConn] = useState(() => loadGitHubConnection());
+  const connRepoKey = ghConn.repo.trim().toLowerCase();
+  const storageKey = useMemo(() => getAnalyticsStorageKey(connRepoKey), [connRepoKey]);
+
+  const initialSnapshot = useMemo(() => {
     try {
-      const saved = window.localStorage.getItem(ANALYTICS_STORAGE_KEY);
+      const saved = window.localStorage.getItem(getAnalyticsStorageKey(loadGitHubConnection().repo));
       if (saved) {
         return validateAndParseAnalyticsSnapshot(JSON.parse(saved));
       }
     } catch {
       try {
-        window.localStorage.removeItem(ANALYTICS_STORAGE_KEY);
+        window.localStorage.removeItem(getAnalyticsStorageKey(loadGitHubConnection().repo));
       } catch {
         // Ignore storage errors
       }
     }
     return null;
-  });
+  }, []);
+
+  const [platformTab, setPlatformTab] = useState<AnalyticsPlatformTab>('total');
+  const [dateRange, setDateRange] = useState<AnalyticsDateRange>(
+    () => initialSnapshot?.date_range ?? '28d',
+  );
+  const [importedSnapshot, setImportedSnapshot] = useState<AnalyticsSnapshot | null>(initialSnapshot);
   const [apiUrl, setApiUrl] = useState('http://127.0.0.1:8765');
   const [syncing, setSyncing] = useState(false);
   const [dispatchingCloud, setDispatchingCloud] = useState(false);
@@ -92,20 +106,38 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     };
   }, []);
 
-  const ghConn = useMemo(() => loadGitHubConnection(), []);
   const isGitHubConnected = useMemo(() => validateGitHubConnection(ghConn) === null, [ghConn]);
+
+  useEffect(() => {
+    const syncRepoIdentity = () => {
+      const latestConn = loadGitHubConnection();
+      const currentRepo = latestConn.repo.trim().toLowerCase();
+      if (currentRepo !== connRepoKey) {
+        syncSeqRef.current += 1;
+        activeAbortRef.current?.abort();
+        setGhConn(latestConn);
+        setImportedSnapshot(null);
+      }
+    };
+    window.addEventListener('storage', syncRepoIdentity);
+    window.addEventListener('focus', syncRepoIdentity);
+    return () => {
+      window.removeEventListener('storage', syncRepoIdentity);
+      window.removeEventListener('focus', syncRepoIdentity);
+    };
+  }, [connRepoKey]);
 
   useEffect(() => {
     try {
       if (importedSnapshot) {
-        window.localStorage.setItem(ANALYTICS_STORAGE_KEY, JSON.stringify(importedSnapshot));
+        window.localStorage.setItem(storageKey, JSON.stringify(importedSnapshot));
       } else {
-        window.localStorage.removeItem(ANALYTICS_STORAGE_KEY);
+        window.localStorage.removeItem(storageKey);
       }
     } catch {
       // Ignore storage quota errors
     }
-  }, [importedSnapshot]);
+  }, [importedSnapshot, storageKey]);
 
   const activeSnapshot = useMemo(() => {
     if (importedSnapshot && importedSnapshot.date_range === dateRange) {
@@ -113,6 +145,12 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     }
     return createEmptyAnalyticsSnapshot(config, dateRange);
   }, [config, dateRange, importedSnapshot]);
+
+  const effectivePlatformTab: AnalyticsPlatformTab = useMemo(() => {
+    if (BUILTIN_ANALYTICS_TABS.has(platformTab)) return platformTab;
+    const exists = (activeSnapshot.custom_platforms ?? []).some((cp) => cp.id === platformTab);
+    return exists ? platformTab : 'total';
+  }, [activeSnapshot.custom_platforms, platformTab]);
 
   const isCustomSnapshot = Boolean(importedSnapshot && importedSnapshot.date_range === dateRange);
   const hasLiveData = activeSnapshot.data_mode === 'live' || activeSnapshot.data_mode === 'partial';
@@ -124,9 +162,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       return;
     }
     importLockRef.current = true;
+    const seq = ++syncSeqRef.current;
+    activeAbortRef.current?.abort();
     try {
       const text = await file.text();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== syncSeqRef.current) return;
       const parsed = validateAndParseAnalyticsSnapshot(JSON.parse(text));
       setImportedSnapshot(parsed);
       setDateRange(parsed.date_range || '28d');
@@ -137,7 +177,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
         )} total views).`,
       );
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || seq !== syncSeqRef.current) return;
       const msg = err instanceof Error ? err.message : 'Invalid analytics JSON.';
       onNotify?.('error', `Analytics import failed: ${msg}`);
     } finally {
@@ -346,7 +386,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               kind="tabs"
               size="md"
               aria-label="Analytics Platform Sections"
-              value={platformTab}
+              value={effectivePlatformTab}
               onChange={setPlatformTab}
               options={[
                 {
@@ -480,6 +520,8 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                 type="button"
                 whileTap={TACTILE_TAP}
                 onClick={() => {
+                  syncSeqRef.current += 1;
+                  activeAbortRef.current?.abort();
                   setImportedSnapshot(null);
                   onNotify?.('success', 'Cleared loaded analytics snapshot.');
                 }}
@@ -686,31 +728,31 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       {/* Render Selected Platform Analytics Dashboard */}
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
-          key={platformTab}
+          key={effectivePlatformTab}
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -6 }}
           transition={PANEL_SWITCH_TRANSITION}
         >
-          {platformTab === 'total' && (
+          {effectivePlatformTab === 'total' && (
             <TotalAnalyticsView
               snapshot={activeSnapshot}
               onNavigatePlatform={setPlatformTab}
               onSelectClip={setSelectedClip}
             />
           )}
-          {platformTab === 'youtube' && (
+          {effectivePlatformTab === 'youtube' && (
             <YouTubeAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
           )}
-          {platformTab === 'instagram' && (
+          {effectivePlatformTab === 'instagram' && (
             <InstagramAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
           )}
-          {platformTab === 'facebook' && (
+          {effectivePlatformTab === 'facebook' && (
             <FacebookAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
           )}
           {(() => {
             const activeCustom = (activeSnapshot.custom_platforms ?? []).find(
-              (cp) => cp.id === platformTab,
+              (cp) => cp.id === effectivePlatformTab,
             );
             return activeCustom ? <CustomPlatformAnalyticsView platform={activeCustom} /> : null;
           })()}

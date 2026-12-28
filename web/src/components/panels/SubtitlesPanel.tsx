@@ -1050,7 +1050,9 @@ function ColorPickerModalContent({
 
   const applyRgbDirect = (raw: string) => {
     setRgbDraft(raw);
-    const parts = raw
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parts = trimmed
       .split(/[,\s]+/)
       .map((p) => Number(p.trim()))
       .filter((n) => Number.isFinite(n));

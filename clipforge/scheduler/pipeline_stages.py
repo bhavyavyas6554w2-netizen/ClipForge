@@ -1190,13 +1190,41 @@ def stage2_worker(
 
     delta_file_id: str | None = None
     if not dry_run and (clip_entries or music_events or edited_clip_ids or deleted_aclips_ids):
+        merged_clips: list[Any] = []
+        merged_music: list[dict[str, Any]] = []
+        merged_edited: list[str] = []
+        merged_deleted: list[str] = []
+        existing_delta = state_store.pull_json(f"delta_{safe_run}_w{int(worker_index):03d}.json")
+        if isinstance(existing_delta, dict):
+            for prev_clip in existing_delta.get("clip_entries") or []:
+                if isinstance(prev_clip, dict):
+                    merged_clips.append(dict(prev_clip))
+            for prev_m in existing_delta.get("music_events") or []:
+                if isinstance(prev_m, dict):
+                    merged_music.append(dict(prev_m))
+            for prev_cid in existing_delta.get("edited_clip_ids") or []:
+                cid_str = str(prev_cid)
+                if cid_str and cid_str not in merged_edited:
+                    merged_edited.append(cid_str)
+            for prev_did in existing_delta.get("deleted_aclips_ids") or []:
+                did_str = str(prev_did)
+                if did_str and did_str not in merged_deleted:
+                    merged_deleted.append(did_str)
+        merged_clips.extend(clip_entries)
+        merged_music.extend(music_events)
+        for cid in edited_clip_ids:
+            if cid and cid not in merged_edited:
+                merged_edited.append(cid)
+        for did in deleted_aclips_ids:
+            if did and did not in merged_deleted:
+                merged_deleted.append(did)
         uploaded_delta = state_store.write_worker_delta(
             run_id=safe_run,
             worker_index=worker_index,
-            clip_entries=clip_entries,
-            music_events=music_events,
-            edited_clip_ids=edited_clip_ids,
-            deleted_aclips_ids=deleted_aclips_ids,
+            clip_entries=merged_clips,
+            music_events=merged_music,
+            edited_clip_ids=merged_edited,
+            deleted_aclips_ids=merged_deleted,
         )
         delta_file_id = uploaded_delta.id
 
@@ -1236,6 +1264,7 @@ def stage2_finalize(
         clip_history_path=clip_history_path,
         music_history_path=music_history_path,
         delete_merged_deltas=not dry_run,
+        commit_changes=not dry_run,
     )
 
     plan_deleted = False

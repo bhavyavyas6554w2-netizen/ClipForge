@@ -91,7 +91,11 @@ class IngestionStateStore:
                 continue
             item_copy = dict(item)
             item_copy.setdefault("video_id", vid)
-            parsed = IngestionVideoState.from_dict(item_copy)
+            try:
+                parsed = IngestionVideoState.from_dict(item_copy)
+            except Exception as exc:
+                logger.warning("Skipping malformed ingestion state entry '%s': %s", vid, exc)
+                continue
             if parsed.video_id:
                 self.videos[parsed.video_id] = parsed
 

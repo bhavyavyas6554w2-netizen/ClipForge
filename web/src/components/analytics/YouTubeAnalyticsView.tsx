@@ -181,16 +181,10 @@ export function YouTubeAnalyticsView({
     }
     if (reachMetric === 'unique_viewers') {
       return {
-        labels,
-        series: [
-          {
-            id: 'yt-uniq',
-            label: 'Unique viewers',
-            color: 'var(--cf-text-secondary)',
-            values: youtube.daily_series.map((d) => d.views),
-            area: true,
-          },
-        ],
+        labels: [] as string[],
+        series: [],
+        unavailableNote:
+          'Daily unique viewer history is not reported by YouTube Data API summary (period total shown above).',
       };
     }
     return {
@@ -211,47 +205,29 @@ export function YouTubeAnalyticsView({
     const labels = youtube.daily_series.map((d) => d.label);
     if (engageMetric === 'avg_duration') {
       return {
-        labels,
+        labels: [] as string[],
         formatter: (v: number) => formatDurationSec(v),
-        series: [
-          {
-            id: 'yt-avd',
-            label: 'Average view duration (s)',
-            color: 'var(--cf-primary)',
-            values: youtube.daily_series.map(() => youtube.shorts_metrics.avg_view_duration_sec),
-            area: true,
-          },
-        ],
+        series: [],
+        unavailableNote:
+          'Daily average view duration series is unavailable in YouTube summary snapshots (period average shown above).',
       };
     }
     if (engageMetric === 'likes') {
       return {
-        labels,
+        labels: [] as string[],
         formatter: formatCompactNumber,
-        series: [
-          {
-            id: 'yt-likes',
-            label: 'Views',
-            color: 'var(--cf-primary)',
-            values: youtube.daily_series.map((d) => d.views),
-            area: true,
-          },
-        ],
+        series: [],
+        unavailableNote:
+          'Daily likes series is unavailable in YouTube summary snapshots (period total shown above).',
       };
     }
     if (engageMetric === 'shares') {
       return {
-        labels,
+        labels: [] as string[],
         formatter: formatCompactNumber,
-        series: [
-          {
-            id: 'yt-shares',
-            label: 'Engaged views',
-            color: 'var(--cf-text-secondary)',
-            values: youtube.daily_series.map((d) => d.engaged_views),
-            area: true,
-          },
-        ],
+        series: [],
+        unavailableNote:
+          'Daily shares series is unavailable in YouTube summary snapshots (period total shown above).',
       };
     }
     return {
@@ -267,7 +243,7 @@ export function YouTubeAnalyticsView({
         },
       ],
     };
-  }, [engageMetric, youtube.daily_series, youtube.shorts_metrics.avg_view_duration_sec]);
+  }, [engageMetric, youtube.daily_series]);
 
   const filteredContentClips = useMemo(() => {
     const q = contentSearch.trim().toLowerCase();
@@ -407,7 +383,7 @@ export function YouTubeAnalyticsView({
                 />
                 <KpiStatCard
                   title="Subscribers"
-                  valueText={`+${formatCompactNumber(youtube.kpis.subscribers_gained.value)}`}
+                  valueText={`${youtube.kpis.subscribers_gained.value > 0 ? '+' : ''}${formatCompactNumber(youtube.kpis.subscribers_gained.value)}`}
                   deltaPct={youtube.kpis.subscribers_gained.delta_pct}
                   subtitle={`+${youtube.kpis.subscribers_gained.gained} / -${youtube.kpis.subscribers_gained.lost}`}
                   active={overviewMetric === 'subscribers'}
@@ -821,7 +797,7 @@ export function YouTubeAnalyticsView({
                                 <div className="cf-recessed-surface relative flex h-14 w-9 shrink-0 items-center justify-center rounded-xl font-mono text-[9px] font-bold text-foreground">
                                   SHORTS
                                   <span className="absolute right-0.5 bottom-0.5 rounded bg-primary px-1 text-[8px] text-primary-foreground">
-                                    0:{clip.duration_seconds}
+                                    {formatDurationSec(clip.duration_seconds)}
                                   </span>
                                 </div>
                                 <div className="min-w-0">
@@ -920,11 +896,17 @@ export function YouTubeAnalyticsView({
             title="Reach Key Metrics Over Time"
             description="Views, Unique viewers, and Impressions trajectory."
           >
-            <TimeSeriesAreaChart
-              labels={reachChart.labels}
-              series={reachChart.series}
-              height={235}
-            />
+            {reachChart.unavailableNote ? (
+              <div className="cf-recessed-surface flex h-44 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+                {reachChart.unavailableNote}
+              </div>
+            ) : (
+              <TimeSeriesAreaChart
+                labels={reachChart.labels}
+                series={reachChart.series}
+                height={235}
+              />
+            )}
           </StudioCard>
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -1102,12 +1084,18 @@ export function YouTubeAnalyticsView({
             title="Engagement Metric Trend"
             description="Engaged views, Average view duration, Likes, and Shares over time."
           >
-            <TimeSeriesAreaChart
-              labels={engageChart.labels}
-              series={engageChart.series}
-              valueFormatter={engageChart.formatter}
-              height={225}
-            />
+            {engageChart.unavailableNote ? (
+              <div className="cf-recessed-surface flex h-44 items-center justify-center rounded-2xl px-4 text-center text-xs text-muted-foreground">
+                {engageChart.unavailableNote}
+              </div>
+            ) : (
+              <TimeSeriesAreaChart
+                labels={engageChart.labels}
+                series={engageChart.series}
+                valueFormatter={engageChart.formatter}
+                height={225}
+              />
+            )}
           </StudioCard>
 
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
@@ -1223,7 +1211,7 @@ export function YouTubeAnalyticsView({
             />
             <KpiStatCard
               title="Subscribers"
-              valueText={`+${formatCompactNumber(youtube.kpis.subscribers_gained.value)}`}
+              valueText={`${youtube.kpis.subscribers_gained.value > 0 ? '+' : ''}${formatCompactNumber(youtube.kpis.subscribers_gained.value)}`}
               deltaPct={youtube.kpis.subscribers_gained.delta_pct}
               subtitle="net subscribers"
               active={audienceMetric === 'subscribers'}

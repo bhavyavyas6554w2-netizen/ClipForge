@@ -45,8 +45,12 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
   const [expandedCustomIdx, setExpandedCustomIdx] = useState<number | null>(null);
 
   const addCustomPlatform = () => {
-    const nextIdx = customPlatforms.length + 1;
-    const created = createDefaultCustomPlatform(nextIdx);
+    const usedIds = new Set(customPlatforms.map((cp) => cp.id));
+    let nextNum = 1;
+    while (usedIds.has(`custom_${nextNum}`)) {
+      nextNum += 1;
+    }
+    const created = createDefaultCustomPlatform(nextNum);
     onChange((prev) => ({
       ...prev,
       custom_platforms: [...(prev.custom_platforms ?? []), created],

@@ -52,12 +52,19 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
     onChange((prev) => {
       const nextFacecam = { ...prev.editor.facecam };
       if (enabled) {
-        nextFacecam.x_offset = clamp(
-          nextFacecam.x_offset ?? Math.max(0, maxX - facecam.margin_x),
-          0,
-          maxX,
-        );
-        nextFacecam.y_offset = clamp(nextFacecam.y_offset ?? facecam.margin_y, 0, maxY);
+        const pos = nextFacecam.position;
+        const defaultX = pos.includes('left')
+          ? nextFacecam.margin_x
+          : pos.includes('center')
+            ? Math.round(maxX / 2)
+            : Math.max(0, maxX - nextFacecam.margin_x);
+        const defaultY = pos.startsWith('bottom')
+          ? Math.max(0, maxY - nextFacecam.margin_y)
+          : pos.startsWith('mid')
+            ? Math.round(maxY / 2)
+            : nextFacecam.margin_y;
+        nextFacecam.x_offset = clamp(nextFacecam.x_offset ?? defaultX, 0, maxX);
+        nextFacecam.y_offset = clamp(nextFacecam.y_offset ?? defaultY, 0, maxY);
       } else {
         delete nextFacecam.x_offset;
         delete nextFacecam.y_offset;

@@ -7,7 +7,7 @@ import { PanelHeader, StudioCard } from '../ui/StudioControls';
 interface JsonInspectorPanelProps {
   config: ClipForgeConfig;
   onExportJson: () => void;
-  onImportText: (rawText: string) => void;
+  onImportText: (rawText: string) => boolean;
 }
 
 const JSON_TOKEN_REGEX =
@@ -193,8 +193,9 @@ export function JsonInspectorPanel({
                 <button
                   type="button"
                   onClick={() => {
-                    onImportText(draftJson);
-                    setPasteMode(false);
+                    if (onImportText(draftJson)) {
+                      setPasteMode(false);
+                    }
                   }}
                   className="cursor-pointer rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground"
                 >

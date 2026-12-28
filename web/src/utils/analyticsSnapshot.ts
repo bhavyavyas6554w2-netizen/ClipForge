@@ -508,8 +508,21 @@ function sanitizeArrayNumbers(value: unknown): unknown {
   return value;
 }
 
-function mergeSnapshotWithTemplate(template: unknown, incoming: unknown): unknown {
+const NULLABLE_STRING_KEYS = new Set([
+  'account_name',
+  'last_upload_date',
+  'error',
+  'published_url',
+  'remote_id',
+  'top_moment_label',
+  'peak_window_label',
+]);
+
+function mergeSnapshotWithTemplate(template: unknown, incoming: unknown, keyName = ''): unknown {
   if (template === null) {
+    if (NULLABLE_STRING_KEYS.has(keyName)) {
+      return typeof incoming === 'string' ? incoming : null;
+    }
     return finiteOrNull(incoming);
   }
   if (typeof template === 'number') {
@@ -533,12 +546,16 @@ function mergeSnapshotWithTemplate(template: unknown, incoming: unknown): unknow
         : {};
     const out: Record<string, unknown> = {};
     for (const [k, tplChild] of Object.entries(tplObj)) {
-      out[k] = mergeSnapshotWithTemplate(tplChild, inObj[k]);
+      out[k] = mergeSnapshotWithTemplate(tplChild, inObj[k], k);
     }
     // Preserve additional dynamic keys safely (e.g. extra connected_sources or active_hours_by_day keys)
     for (const [k, inChild] of Object.entries(inObj)) {
-      if (!(k in out)) {
-        out[k] = sanitizeArrayNumbers(inChild);
+      if (!Object.hasOwn(out, k)) {
+        if (NULLABLE_STRING_KEYS.has(k) && (inChild === null || typeof inChild === 'string')) {
+          out[k] = inChild;
+        } else {
+          out[k] = sanitizeArrayNumbers(inChild);
+        }
       }
     }
     return out;
@@ -597,6 +614,42 @@ export function validateAndParseAnalyticsSnapshot(raw: unknown): AnalyticsSnapsh
   const cleanTotalViews = Math.max(0, finiteNumber(merged.total.kpis.views.value, 0));
   const cleanTotalPrev = Math.max(0, finiteNumber(merged.total.kpis.views.previous, 0));
 
+  // Sanitize & validate nested collections and dynamic records so views never crash on malformed elements
+  const filterRecordArray = <T>(arr: unknown): T[] =>
+    Array.isArray(arr)
+      ? (arr.filter((item) => Boolean(item && typeof item === 'object' && !Array.isArray(item))) as T[])
+      : [];
+
+  const cleanDailyTotal = filterRecordArray<AnalyticsSnapshot['total']['daily_series'][number]>(
+    merged.total.daily_series,
+  ).map((d) => ({
+    ...d,
+    date: String(d.date ?? ''),
+    label: String(d.label ?? d.date ?? ''),
+    total_views: Math.max(0, finiteNumber(d.total_views, 0)),
+    youtube_views: Math.max(0, finiteNumber(d.youtube_views, 0)),
+    instagram_views: Math.max(0, finiteNumber(d.instagram_views, 0)),
+    facebook_views: Math.max(0, finiteNumber(d.facebook_views, 0)),
+    total_reach: Math.max(0, finiteNumber(d.total_reach, 0)),
+    total_watch_hours: Math.max(0, finiteNumber(d.total_watch_hours, 0)),
+    total_interactions: Math.max(0, finiteNumber(d.total_interactions, 0)),
+    total_followers_gained: finiteNumber(d.total_followers_gained, 0),
+  }));
+
+  const cleanRetention = filterRecordArray<AnalyticsSnapshot['youtube']['retention_curve'][number]>(
+    merged.youtube?.retention_curve,
+  );
+
+  const rawIgHours = merged.instagram?.audience?.active_hours_by_day;
+  const cleanIgHours: Record<string, number[]> = {};
+  if (rawIgHours && typeof rawIgHours === 'object' && !Array.isArray(rawIgHours)) {
+    for (const [dayKey, dayVals] of Object.entries(rawIgHours as Record<string, unknown>)) {
+      if (Array.isArray(dayVals)) {
+        cleanIgHours[dayKey] = dayVals.map((v) => Math.max(0, finiteNumber(v, 0)));
+      }
+    }
+  }
+
   return {
     ...merged,
     mode: dataMode,
@@ -607,10 +660,45 @@ export function validateAndParseAnalyticsSnapshot(raw: unknown): AnalyticsSnapsh
     generated_at: String(obj.generated_at ?? obj.updated_at ?? ''),
     notes: Array.isArray(obj.notes) ? obj.notes.map(String) : [],
     custom_platforms: Array.isArray(obj.custom_platforms)
-      ? (sanitizeArrayNumbers(obj.custom_platforms) as CustomPlatformAnalyticsData[])
+      ? (sanitizeArrayNumbers(
+          obj.custom_platforms.filter((cp) => Boolean(cp && typeof cp === 'object' && !Array.isArray(cp))),
+        ) as CustomPlatformAnalyticsData[])
       : [],
+    youtube: {
+      ...merged.youtube,
+      daily_series: filterRecordArray<AnalyticsSnapshot['youtube']['daily_series'][number]>(
+        merged.youtube?.daily_series,
+      ),
+      retention_curve: cleanRetention,
+    },
+    instagram: {
+      ...merged.instagram,
+      daily_series: filterRecordArray<AnalyticsSnapshot['instagram']['daily_series'][number]>(
+        merged.instagram?.daily_series,
+      ),
+      audience: {
+        ...merged.instagram.audience,
+        active_hours_by_day: cleanIgHours,
+      },
+    },
+    facebook: {
+      ...merged.facebook,
+      daily_series: filterRecordArray<AnalyticsSnapshot['facebook']['daily_series'][number]>(
+        merged.facebook?.daily_series,
+      ),
+    },
     total: {
       ...merged.total,
+      daily_series: cleanDailyTotal,
+      source_channels: filterRecordArray<AnalyticsSnapshot['total']['source_channels'][number]>(
+        merged.total.source_channels,
+      ),
+      slot_performance: filterRecordArray<AnalyticsSnapshot['total']['slot_performance'][number]>(
+        merged.total.slot_performance,
+      ),
+      top_clips: filterRecordArray<AnalyticsSnapshot['total']['top_clips'][number]>(
+        merged.total.top_clips,
+      ),
       kpis: {
         ...merged.total.kpis,
         views: {

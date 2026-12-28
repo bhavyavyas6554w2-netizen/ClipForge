@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { AI_PROVIDER_PRESETS } from '../../data/presets';
 import type { AIProviderId, ClipForgeConfig, PoTokenMode } from '../../types/config';
 import {
@@ -15,6 +16,8 @@ interface PipelinePanelProps {
 
 export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
   const { download, moments, ai, drive } = config;
+  const [chunkDraft, setChunkDraft] = useState<string | null>(null);
+  const [clientsDraft, setClientsDraft] = useState<string | null>(null);
 
   const updateDownload = (patch: Partial<typeof download>) => {
     onChange((prev) => ({ ...prev, download: { ...prev.download, ...patch } }));
@@ -459,8 +462,25 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
                 min={60}
                 max={14400}
                 step={60}
-                value={download.chunk_duration_seconds}
-                onChange={(e) => updateDownload({ chunk_duration_seconds: Number(e.target.value) })}
+                value={chunkDraft ?? String(download.chunk_duration_seconds)}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setChunkDraft(raw);
+                  const parsed = Number(raw);
+                  if (Number.isFinite(parsed) && parsed >= 60 && parsed <= 14400) {
+                    updateDownload({ chunk_duration_seconds: Math.round(parsed) });
+                  }
+                }}
+                onBlur={() => {
+                  if (chunkDraft !== null) {
+                    const parsed = Number(chunkDraft);
+                    const clamped = Number.isFinite(parsed)
+                      ? Math.min(14400, Math.max(60, Math.round(parsed)))
+                      : 3600;
+                    updateDownload({ chunk_duration_seconds: clamped });
+                    setChunkDraft(null);
+                  }
+                }}
                 className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>
@@ -498,15 +518,21 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               <input
                 id="dl-player-clients"
                 type="text"
-                value={download.player_clients.join(', ')}
-                onChange={(e) =>
-                  updateDownload({
-                    player_clients: e.target.value
-                      .split(',')
-                      .map((s) => s.trim())
-                      .filter(Boolean),
-                  })
-                }
+                value={clientsDraft ?? download.player_clients.join(', ')}
+                onChange={(e) => {
+                  setClientsDraft(e.target.value);
+                }}
+                onBlur={() => {
+                  if (clientsDraft !== null) {
+                    updateDownload({
+                      player_clients: clientsDraft
+                        .split(',')
+                        .map((s) => s.trim())
+                        .filter(Boolean),
+                    });
+                    setClientsDraft(null);
+                  }
+                }}
                 className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
             </div>

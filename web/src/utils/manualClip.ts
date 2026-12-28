@@ -303,7 +303,7 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
       enabled: Boolean(branding.enabled),
       brand_text: branding.brand_text.trim() || config.brand_name.trim() || 'ClipForge',
       ...(normalizeLogoDataUrl(branding.logo_data_url).value &&
-      branding.logo_data_url.length <= 45_000
+      branding.logo_data_url.length <= 153_600
         ? { logo_data_url: normalizeLogoDataUrl(branding.logo_data_url).value }
         : {}),
       ...(branding.logo_path.trim() ? { logo_path: branding.logo_path.trim() } : {}),
@@ -334,10 +334,35 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
       end_card_subtitle: branding.end_card_subtitle.trim() || 'Subscribe & Follow',
     },
     editor: {
-      target_width: Math.max(64, Math.round(config.editor.target_width)),
-      target_height: Math.max(64, Math.round(config.editor.target_height)),
-      fps: Math.max(15, Math.round(config.editor.fps)),
-      video_crf: Math.min(51, Math.max(0, Math.round(config.editor.video_crf))),
+      target_width: Math.min(
+        2160,
+        Math.max(
+          64,
+          Math.round(
+            Number.isFinite(config.editor.target_width) ? config.editor.target_width : 1080,
+          ),
+        ),
+      ),
+      target_height: Math.min(
+        3840,
+        Math.max(
+          64,
+          Math.round(
+            Number.isFinite(config.editor.target_height) ? config.editor.target_height : 1920,
+          ),
+        ),
+      ),
+      fps: Math.min(
+        60,
+        Math.max(15, Math.round(Number.isFinite(config.editor.fps) ? config.editor.fps : 30)),
+      ),
+      video_crf: Math.min(
+        35,
+        Math.max(
+          14,
+          Math.round(Number.isFinite(config.editor.video_crf) ? config.editor.video_crf : 22),
+        ),
+      ),
       video_preset: config.editor.video_preset.trim() || 'fast',
       audio_bitrate: config.editor.audio_bitrate.trim() || '192k',
     },
@@ -413,7 +438,7 @@ export function loadGitHubConnection(): GitHubConnectionConfig {
   }
 }
 
-export function saveGitHubConnection(conn: GitHubConnectionConfig): void {
+export function saveGitHubConnection(conn: GitHubConnectionConfig): boolean {
   try {
     window.localStorage.setItem(
       GITHUB_CONN_STORAGE_KEY,
@@ -423,12 +448,16 @@ export function saveGitHubConnection(conn: GitHubConnectionConfig): void {
         token: conn.token.trim(),
       }),
     );
+    return true;
   } catch {
-    // Ignore storage quota issues
+    return false;
   }
 }
 
-export function clearGitHubToken(repo: string, branch: string): GitHubConnectionConfig {
+export function clearGitHubToken(repo: string, branch: string): {
+  connection: GitHubConnectionConfig;
+  persisted: boolean;
+} {
   const cleared: GitHubConnectionConfig = {
     repo: repo.trim(),
     branch: branch.trim() || 'main',
@@ -440,10 +469,15 @@ export function clearGitHubToken(repo: string, branch: string): GitHubConnection
     } else {
       window.localStorage.removeItem(GITHUB_CONN_STORAGE_KEY);
     }
+    return { connection: cleared, persisted: true };
   } catch {
-    // Ignore storage issues
+    try {
+      window.localStorage.removeItem(GITHUB_CONN_STORAGE_KEY);
+      return { connection: cleared, persisted: true };
+    } catch {
+      return { connection: cleared, persisted: false };
+    }
   }
-  return cleared;
 }
 
 function mapGitHubApiError(status: number, bodyText: string, repo: string): string {

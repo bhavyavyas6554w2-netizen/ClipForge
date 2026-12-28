@@ -107,7 +107,9 @@ class StorageQuotaGuard:
         )
 
         pause_reason: str | None = None
-        if not quota.is_unlimited and quota.free_bytes is not None:
+        if not quota.is_unlimited and quota.free_bytes is None:
+            pause_reason = "drive_quota_unavailable"
+        elif not quota.is_unlimited and quota.free_bytes is not None:
             if (quota.free_bytes - max(0, int(needed_bytes))) < buffer_bytes:
                 pause_reason = "drive_safety_buffer"
 
@@ -152,11 +154,13 @@ class StorageQuotaGuard:
                 usage_in_drive_bytes=0,
                 usage_in_trash_bytes=0,
                 free_bytes=None,
-                is_unlimited=True,
+                is_unlimited=False,
             )
         aclips_files: list[DriveFile] | None = None
         if include_aclips:
-            folder_id = drive_client.find_folder(drive_client.config.aclips_folder_name)
+            folder_id = getattr(drive_client.config, "aclips_folder_id", None) or drive_client.find_folder(
+                drive_client.config.aclips_folder_name
+            )
             aclips_files = drive_client.list_files(folder_id) if folder_id else []
         return self.evaluate(
             quota,

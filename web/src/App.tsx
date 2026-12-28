@@ -140,6 +140,7 @@ export function App() {
   const mobileDockRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const mountedRef = useRef(true);
   const importLockRef = useRef(false);
+  const importGenRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -278,7 +279,8 @@ export function App() {
   const showPreviewStage = workspaceMode === 'studio' && PREVIEW_TABS.has(activeSection);
   const showMobilePreviewBtn = workspaceMode === 'studio' || workspaceMode === 'manual';
 
-  const handleImportText = (rawText: string) => {
+  const handleImportText = (rawText: string): boolean => {
+    importGenRef.current += 1;
     try {
       const parsed: unknown = JSON.parse(rawText);
       const { config: imported, warnings } = normalizeImportedConfig(parsed);
@@ -291,9 +293,11 @@ export function App() {
           `Imported config.json (${imported.channels.length} channels, font "${imported.editor.subtitles.font}").`,
         );
       }
+      return true;
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Invalid JSON file.';
       showToast('error', `Import failed: ${msg}`);
+      return false;
     }
   };
 
@@ -304,10 +308,15 @@ export function App() {
       return;
     }
     importLockRef.current = true;
+    const myGen = ++importGenRef.current;
     try {
       const text = await file.text();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || myGen !== importGenRef.current) return;
       handleImportText(text);
+    } catch (err) {
+      if (!mountedRef.current || myGen !== importGenRef.current) return;
+      const msg = err instanceof Error ? err.message : 'Could not read selected file.';
+      showToast('error', `Import failed: ${msg}`);
     } finally {
       importLockRef.current = false;
       e.target.value = '';
@@ -330,6 +339,7 @@ export function App() {
   };
 
   const handleResetAll = () => {
+    importGenRef.current += 1;
     setConfig(createDefaultConfig());
     showToast('success', 'Reset all settings to ClipForge defaults.');
   };

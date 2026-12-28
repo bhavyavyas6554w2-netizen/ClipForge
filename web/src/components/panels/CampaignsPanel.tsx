@@ -34,6 +34,7 @@ import {
   normalizeCampaignHashtags,
   normalizeCampaignMarketplace,
   normalizeStringList,
+  parseSubmissionsPayload,
 } from '../../utils/configSchema';
 import {
   FieldLabel,
@@ -140,40 +141,6 @@ function SourceUrlsTextarea({
   );
 }
 
-function parseSubmissionsPayload(raw: unknown): CampaignSubmissionRecord[] {
-  let items: unknown[] = [];
-  if (Array.isArray(raw)) {
-    items = raw;
-  } else if (raw && typeof raw === 'object' && Array.isArray((raw as Record<string, unknown>).submissions)) {
-    items = (raw as Record<string, unknown>).submissions as unknown[];
-  } else {
-    throw new Error('Expected a JSON array or {"submissions": [...]} object.');
-  }
-
-  return items
-    .filter((entry): entry is Record<string, unknown> => Boolean(entry && typeof entry === 'object'))
-    .map((entry, idx) => {
-      const subUrl = String(entry.submission_page_url ?? '').trim();
-      const pubUrl = String(entry.published_url ?? '').trim();
-      const rawStatus = String(entry.status ?? 'ready_to_submit').trim().toLowerCase();
-      return {
-        submission_id: String(entry.submission_id ?? `sub_${idx + 1}`),
-        clip_id: String(entry.clip_id ?? `clip_${idx + 1}`),
-        campaign_id: String(entry.campaign_id ?? ''),
-        campaign_name: String(entry.campaign_name ?? 'Campaign'),
-        marketplace: normalizeCampaignMarketplace(entry.marketplace, subUrl),
-        platform: String(entry.platform ?? 'youtube').toLowerCase(),
-        published_url: pubUrl,
-        remote_id: entry.remote_id ? String(entry.remote_id) : null,
-        submission_page_url: subUrl,
-        status: rawStatus === 'submitted' ? 'submitted' : 'ready_to_submit',
-        compliance_score:
-          typeof entry.compliance_score === 'number' ? Math.round(entry.compliance_score) : null,
-        created_at: String(entry.created_at ?? ''),
-      };
-    });
-}
-
 export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelProps) {
   const { campaigns } = config;
   const [expandedIdx, setExpandedIdx] = useState<number | null>(
@@ -203,8 +170,10 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   const discoverLockRef = useRef(false);
   const syncLockRef = useRef(false);
   const importLockRef = useRef(false);
+  const trackerGenRef = useRef(0);
   const togglingIdsRef = useRef<Set<string>>(new Set());
   const abortRef = useRef<AbortController | null>(null);
+  const syncAbortRef = useRef<AbortController | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -212,6 +181,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
     return () => {
       mountedRef.current = false;
       abortRef.current?.abort();
+      syncAbortRef.current?.abort();
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
     };
   }, []);
@@ -406,14 +376,16 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       return;
     }
     importLockRef.current = true;
+    const myGen = ++trackerGenRef.current;
+    syncAbortRef.current?.abort();
     try {
       const text = await file.text();
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || myGen !== trackerGenRef.current) return;
       const parsed = parseSubmissionsPayload(JSON.parse(text));
       setSubmissions(parsed);
       onNotify?.('success', `Imported ${parsed.length} submission record(s).`);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || myGen !== trackerGenRef.current) return;
       const msg = err instanceof Error ? err.message : 'Invalid submissions JSON.';
       onNotify?.('error', `Submission import failed: ${msg}`);
     } finally {
@@ -425,7 +397,10 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   const handleSyncSubmissionsApi = async () => {
     if (syncLockRef.current) return;
     syncLockRef.current = true;
+    const myGen = ++trackerGenRef.current;
+    syncAbortRef.current?.abort();
     const controller = new AbortController();
+    syncAbortRef.current = controller;
     setSyncingTracker(true);
     try {
       const resp = await fetch('http://127.0.0.1:8765/api/campaigns/submissions', {
@@ -433,7 +408,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const payload = (await resp.json()) as unknown;
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || myGen !== trackerGenRef.current) return;
       const parsed = parseSubmissionsPayload(payload);
       setSubmissions(parsed);
       onNotify?.(
@@ -722,7 +697,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
               const isExpanded = expandedIdx === idx;
               return (
                 <div
-                  key={`${camp.id}-${idx}`}
+                  key={`campaign-row-${idx}`}
                   data-testid={`campaign-card-${idx}`}
                   className={`rounded-2xl border p-4 transition-all ${
                     camp.enabled
@@ -1109,7 +1084,11 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
             {submissions.length > 0 && (
               <button
                 type="button"
-                onClick={() => setSubmissions([])}
+                onClick={() => {
+                  trackerGenRef.current += 1;
+                  syncAbortRef.current?.abort();
+                  setSubmissions([]);
+                }}
                 className="cursor-pointer text-[11px] text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
               >
                 Clear List

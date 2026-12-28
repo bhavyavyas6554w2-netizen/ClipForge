@@ -202,3 +202,82 @@ test('manualClip URL and GitHub connection validators block hostile inputs clean
   assert.notEqual(manualClip.validateGitHubConnection({ repo: 'a/b', branch: 'main', token: 'x'.repeat(350) }), null);
   assert.equal(manualClip.validateGitHubConnection({ repo: 'owner/repo', branch: 'main', token: 'github_pat_123456' }), null);
 });
+
+test('Pass 1B hardening: prototype guard, secret stripping on export, URL host check, logo magic bytes, and submission validation', () => {
+  // 1. Prototype keys like "constructor" and "toString" must not pollute alias lookups
+  assert.equal(configSchema.normalizeFacecamLayout('constructor'), 'round');
+  assert.equal(configSchema.normalizeSubtitleAnimation('toString'), 'karaoke_color_fill');
+  assert.equal(configSchema.normalizeSubtitleFilter('valueOf'), 'thick_outer_stroke');
+
+  // 2. Incomplete URL substring check replaced by strict hostname parsing
+  assert.equal(
+    configSchema.normalizeCampaignMarketplace(
+      'custom',
+      'https://evil.example/https://whop.com/offer',
+    ),
+    'other',
+  );
+  assert.equal(
+    configSchema.normalizeCampaignMarketplace('', 'https://dash.whop.com/campaigns'),
+    'whop',
+  );
+
+  // 3. Invalid PNG/JPEG/WebP base64 magic bytes rejected; valid PNG magic header accepted
+  const badLogoRes = configSchema.normalizeLogoDataUrl('data:image/png;base64,AAAA');
+  assert.equal(badLogoRes.value, '');
+  assert.ok(badLogoRes.warning);
+
+  // 1x1 valid PNG magic bytes base64 prefix (89 50 4E 47 0D 0A 1A 0A)
+  const validPng =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  assert.equal(configSchema.normalizeLogoDataUrl(validPng).value, validPng);
+
+  // 4. serializeConfigForExport strips recognized raw tokens instead of exporting them
+  const rawSecret = 'sk-' + 'live-leaked-secret-value-999';
+  const imported = configSchema.normalizeImportedConfig({
+    custom_platforms: [
+      {
+        id: 'plat1',
+        name: 'Plat 1',
+        enabled: true,
+        upload: { enabled: true, endpoint_url: 'https://api.example.com/u', api_key_env_var: rawSecret },
+        analytics: { enabled: true, endpoint_url: 'https://api.example.com/a', api_key_env_var: rawSecret },
+      },
+    ],
+    campaigns: {
+      enabled: true,
+      discovery_api_key_env_var: rawSecret,
+    },
+  });
+  const exported = configSchema.serializeConfigForExport(imported.config);
+  assert.equal(exported.custom_platforms[0].upload.api_key_env_var, '');
+  assert.equal(exported.custom_platforms[0].analytics.api_key_env_var, '');
+  assert.equal(exported.campaigns.discovery_api_key_env_var, 'CAMPAIGN_DISCOVERY_API_KEY');
+
+  // 5. Malformed submission imports ([null], [{}], duplicate IDs) are rejected
+  assert.throws(() => configSchema.parseSubmissionsPayload([null]));
+  assert.throws(() => configSchema.parseSubmissionsPayload([{}]));
+  assert.throws(() =>
+    configSchema.parseSubmissionsPayload([
+      { submission_id: 's1', clip_id: 'c1', published_url: 'https://youtu.be/a' },
+      { submission_id: 's1', clip_id: 'c2', published_url: 'https://youtu.be/b' },
+    ]),
+  );
+
+  // 6. analyticsSnapshot preserves nullable string fields & rejects non-array active_hours_by_day values
+  const snap = analyticsSnapshot.validateAndParseAnalyticsSnapshot({
+    mode: 'live',
+    date_range: '7d',
+    scheduler_state: { found: true, total_logged_uploads: 2, last_upload_date: '2026-12-28', platforms_active: ['youtube'] },
+    connected_sources: { youtube: { connected: true, status: 'live', account_name: 'CreatorYT' } },
+    total: { kpis: {}, daily_series: [null, { date: '2026-12-28', total_views: 120 }] },
+    youtube: {},
+    instagram: { audience: { active_hours_by_day: { Fri: 1, Sat: [10, 20] } } },
+    facebook: {},
+  });
+  assert.equal(snap.scheduler_state.last_upload_date, '2026-12-28');
+  assert.equal(snap.connected_sources.youtube.account_name, 'CreatorYT');
+  assert.equal(snap.total.daily_series.length, 1);
+  assert.equal('Fri' in snap.instagram.audience.active_hours_by_day, false);
+  assert.deepEqual(snap.instagram.audience.active_hours_by_day.Sat, [10, 20]);
+});

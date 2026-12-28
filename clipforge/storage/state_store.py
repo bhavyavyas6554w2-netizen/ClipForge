@@ -279,6 +279,7 @@ class DriveStateStore:
         clip_history_path: Path,
         music_history_path: Path | None = None,
         delete_merged_deltas: bool = True,
+        commit_changes: bool = True,
     ) -> dict[str, Any]:
         """Merge all worker delta files for ``run_id`` into clip_history.json & music_history.json."""
         folder_id = self.ensure_state_folder()
@@ -332,54 +333,55 @@ class DriveStateStore:
                 f"Incomplete worker delta merge for run {safe_run}; failed reading: {', '.join(failed_deltas)}"
             )
 
-        if new_clips:
-            # Re-pull canonical clip_history right before merge/push to minimize lost updates across writers.
-            self.sync_down_to_paths({"clip_history": clip_history_path})
-            record_clips_in_history(clip_history_path, new_clips)
-            self.push_from_path("clip_history", clip_history_path)
-        elif existing_clips:
-            save_clip_history_file(clip_history_path, existing_clips)
-            self.push_from_path("clip_history", clip_history_path)
+        if commit_changes:
+            if new_clips:
+                # Re-pull canonical clip_history right before merge/push to minimize lost updates across writers.
+                self.sync_down_to_paths({"clip_history": clip_history_path})
+                record_clips_in_history(clip_history_path, new_clips)
+                self.push_from_path("clip_history", clip_history_path)
+            elif existing_clips:
+                save_clip_history_file(clip_history_path, existing_clips)
+                self.push_from_path("clip_history", clip_history_path)
 
-        if music_history_path is not None and new_music_events:
-            music_state: dict[str, Any] = {
-                "last_track_id": "",
-                "round_robin_index": -1,
-                "recent_track_ids": [],
-                "cycle_track_ids": [],
-                "history": [],
-            }
-            if music_history_path.is_file():
-                try:
-                    loaded_m = json.loads(music_history_path.read_text(encoding="utf-8"))
-                    if isinstance(loaded_m, dict):
-                        music_state.update(loaded_m)
-                except Exception:
-                    pass
-            history_list = list(music_state.get("history") or [])
-            recent_ids = list(music_state.get("recent_track_ids") or [])
-            cycle_ids = list(music_state.get("cycle_track_ids") or [])
-            for ev in new_music_events:
-                tid = str(ev.get("track_id") or "")
-                if tid:
-                    music_state["last_track_id"] = tid
-                    recent_ids.append(tid)
-                    if tid not in cycle_ids:
-                        cycle_ids.append(tid)
-                if "round_robin_index" in ev and ev["round_robin_index"] is not None:
-                    music_state["round_robin_index"] = int(ev["round_robin_index"])
-                history_list.append(ev)
-            music_state["recent_track_ids"] = recent_ids[-24:]
-            music_state["cycle_track_ids"] = cycle_ids[-24:]
-            music_state["history"] = history_list[-200:]
-            _atomic_write_text(
-                music_history_path,
-                json.dumps(music_state, indent=2, ensure_ascii=False),
-            )
-            self.push_from_path("music_history", music_history_path)
+            if music_history_path is not None and new_music_events:
+                music_state: dict[str, Any] = {
+                    "last_track_id": "",
+                    "round_robin_index": -1,
+                    "recent_track_ids": [],
+                    "cycle_track_ids": [],
+                    "history": [],
+                }
+                if music_history_path.is_file():
+                    try:
+                        loaded_m = json.loads(music_history_path.read_text(encoding="utf-8"))
+                        if isinstance(loaded_m, dict):
+                            music_state.update(loaded_m)
+                    except Exception:
+                        pass
+                history_list = list(music_state.get("history") or [])
+                recent_ids = list(music_state.get("recent_track_ids") or [])
+                cycle_ids = list(music_state.get("cycle_track_ids") or [])
+                for ev in new_music_events:
+                    tid = str(ev.get("track_id") or "")
+                    if tid:
+                        music_state["last_track_id"] = tid
+                        recent_ids.append(tid)
+                        if tid not in cycle_ids:
+                            cycle_ids.append(tid)
+                    if "round_robin_index" in ev and ev["round_robin_index"] is not None:
+                        music_state["round_robin_index"] = int(ev["round_robin_index"])
+                    history_list.append(ev)
+                music_state["recent_track_ids"] = recent_ids[-24:]
+                music_state["cycle_track_ids"] = cycle_ids[-24:]
+                music_state["history"] = history_list[-200:]
+                _atomic_write_text(
+                    music_history_path,
+                    json.dumps(music_state, indent=2, ensure_ascii=False),
+                )
+                self.push_from_path("music_history", music_history_path)
 
         deleted_count = 0
-        if delete_merged_deltas:
+        if commit_changes and delete_merged_deltas:
             for df in delta_files:
                 if df.name in merged_delta_names:
                     self.drive_client.delete_file(df.id, trash_fallback=True)

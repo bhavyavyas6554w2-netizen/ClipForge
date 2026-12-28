@@ -130,11 +130,15 @@ def _extract_meta_field(clip_metadata: Any, key: str, default: Any = None) -> An
 
 
 def _extract_duration_seconds(clip_metadata: Any) -> float | None:
+    import math
+
     for key in ("duration_seconds", "duration"):
         val = _extract_meta_field(clip_metadata, key)
-        if val not in (None, ""):
+        if val not in (None, "") and not isinstance(val, bool):
             try:
-                return float(val)
+                parsed = float(val)
+                if math.isfinite(parsed):
+                    return parsed
             except (TypeError, ValueError):
                 pass
     start_val = _extract_meta_field(clip_metadata, "start_seconds")
@@ -143,10 +147,15 @@ def _extract_duration_seconds(clip_metadata: Any) -> float | None:
     end_val = _extract_meta_field(clip_metadata, "end_seconds")
     if end_val in (None, ""):
         end_val = _extract_meta_field(clip_metadata, "end_sec")
-    if start_val not in (None, "") and end_val not in (None, ""):
+    if (
+        start_val not in (None, "")
+        and end_val not in (None, "")
+        and not isinstance(start_val, bool)
+        and not isinstance(end_val, bool)
+    ):
         try:
             diff = float(end_val) - float(start_val)
-            if diff > 0:
+            if math.isfinite(diff) and diff > 0:
                 return diff
         except (TypeError, ValueError):
             pass
@@ -385,7 +394,10 @@ def evaluate_clip_compliance(
         llm_score = max(0, min(100, int(round(raw_score))))
         llm_violations = [str(v).strip() for v in (parsed.get("violations") or []) if str(v).strip()]
         llm_reason = str(parsed.get("reason") or "").strip()
-        llm_passed = bool(parsed.get("passed", llm_score >= threshold))
+        if "passed" in parsed and parsed.get("passed") is not None:
+            llm_passed = parsed.get("passed") is True
+        else:
+            llm_passed = llm_score >= threshold
 
         combined_violations: list[str] = list(det["violations"])
         for v in llm_violations:

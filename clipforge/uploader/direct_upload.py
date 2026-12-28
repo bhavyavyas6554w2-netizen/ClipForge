@@ -388,12 +388,18 @@ def resolve_direct_upload_metadata(
     else:
         full_description = desc_body or hashtag_line
 
+    safe_human = sanitize_text(
+        human_name,
+        enabled=prof_enabled,
+        mode=prof_mode,
+        custom_blocked_words=custom_words,
+    )
     title = sanitize_text(
         title,
         enabled=prof_enabled,
         mode=prof_mode,
         custom_blocked_words=custom_words,
-    ) or human_name
+    ) or safe_human or "Clip"
     if len(title) > 100:
         title = title[:97].rstrip() + "..."
 
@@ -468,7 +474,27 @@ def run_direct_upload(
     history_filename = (du_cfg.history_filename or "direct_upload_history.json").strip() or "direct_upload_history.json"
 
     client = drive_client or GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
-    folder_id = client.ensure_folder(folder_name)
+    if dry_run:
+        folder_id = client.find_folder(folder_name)
+        if not folder_id:
+            return DirectUploadReport(
+                executed=True,
+                dry_run=True,
+                drive_folder=folder_name,
+                drive_folder_id="",
+                history_filename=history_filename,
+                total_videos_found=0,
+                skipped_count=0,
+                processed_count=0,
+                uploaded_count=0,
+                partial_count=0,
+                failed_count=0,
+                deleted_count=0,
+                reason=f"Drive folder '{folder_name}' not found (dry-run).",
+                items=[],
+            )
+    else:
+        folder_id = client.ensure_folder(folder_name)
     state_store = DriveStateStore(client, cfg.drive.state_folder_name)
 
     target_platforms, platforms_explicit = resolve_target_platforms(
@@ -572,6 +598,33 @@ def run_direct_upload(
             remaining_platforms = [p for p in target_platforms if p not in already_done]
 
             if already_completed_for_targets or not remaining_platforms:
+                deleted_retry = bool(existing_rec and existing_rec.get("deleted_from_drive"))
+                if (
+                    existing_rec is not None
+                    and existing_rec.get("status") == "completed"
+                    and existing_rec.get("delete_pending") is True
+                    and delete_after_upload
+                    and not dry_run
+                    and not deleted_retry
+                ):
+                    try:
+                        sidecar_match = sidecars_by_stem.get(Path(vf.name).stem.strip().lower())
+                        client.delete_clip_pair(
+                            vf.id,
+                            sidecar_match.id if sidecar_match is not None else None,
+                            permanent=True,
+                        )
+                        existing_rec["deleted_from_drive"] = True
+                        existing_rec["delete_pending"] = False
+                        deleted_retry = True
+                        deleted_count += 1
+                        _save_history()
+                    except Exception as exc:
+                        logger.warning(
+                            "Retry delete failed for completed Drive file '%s': %s",
+                            vf.name,
+                            redact_secrets(str(exc)),
+                        )
                 skipped_count += 1
                 items.append(
                     DirectUploadItemResult(
@@ -584,6 +637,7 @@ def run_direct_upload(
                         target_platforms=list(target_platforms),
                         attempted_platforms=[],
                         uploaded_platforms=sorted(already_done),
+                        deleted_from_drive=deleted_retry,
                     )
                 )
                 continue
@@ -744,12 +798,15 @@ def run_direct_upload(
             all_succeeded = record.get("status") == "completed"
             deleted_flag = False
             if all_succeeded and delete_after_upload:
+                record["delete_pending"] = True
+                _save_history()
                 client.delete_clip_pair(
                     vf.id,
                     sidecar_file.id if sidecar_file is not None else None,
                     permanent=True,
                 )
                 record["deleted_from_drive"] = True
+                record["delete_pending"] = False
                 deleted_flag = True
                 deleted_count += 1
                 _save_history()

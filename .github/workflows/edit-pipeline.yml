@@ -65,8 +65,8 @@ jobs:
           fi
 
           TARGET_DIR="${VPS_WORK_DIR:-ClipForge}"
-          if [ "${TARGET_DIR#~/}" != "$TARGET_DIR" ]; then
-            TARGET_DIR="${TARGET_DIR#~/}"
+          if [ "${TARGET_DIR#\~/}" != "$TARGET_DIR" ]; then
+            TARGET_DIR="${TARGET_DIR#\~/}"
           elif [ "$TARGET_DIR" = "~" ]; then
             TARGET_DIR="."
           fi

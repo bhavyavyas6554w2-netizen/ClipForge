@@ -104,7 +104,7 @@ export function ShortsPreviewCanvas({
     config.channels[0]?.name ||
     'IShowSpeed';
 
-  const maxWords = Math.max(1, Math.min(8, subtitles.max_words_per_line));
+  const maxWords = Math.max(1, Math.min(10, subtitles.max_words_per_line));
   const lines = useMemo(() => {
     const grouped: string[][] = [];
     for (let i = 0; i < SAMPLE_WORDS.length; i += maxWords) {
@@ -300,7 +300,7 @@ export function ShortsPreviewCanvas({
     return { subXPct: 50, subYPct: 82 };
   }, [subtitles.position, subtitles.x_percent, subtitles.y_percent]);
 
-  const fontSizePx = Math.max(11, Math.round(subtitles.size * scale));
+  const fontSizePx = Math.max(6, Math.round(subtitles.size * scale));
   const numericWeight =
     subtitles.weight === 'bold' ? 700 : subtitles.weight === 'medium' ? 500 : 400;
 
@@ -325,6 +325,10 @@ export function ShortsPreviewCanvas({
         return 'anim-tracking-expand';
       case 'glitch_rgb_split':
         return 'anim-glitch-jitter';
+      case 'drop_shadow':
+        return 'anim-drop-shadow';
+      case 'thick_outer_stroke':
+        return 'anim-thick-stroke';
       default:
         return '';
     }
@@ -587,8 +591,11 @@ export function ShortsPreviewCanvas({
       >
         <div
           data-testid="preview-phone-frame"
-          style={{ width: 'min(316px, 100cqw, calc(100cqh * 9 / 16))' }}
-          className="cf-glass-panel relative aspect-[9/16] max-h-full max-w-full rounded-[26px] border-[var(--cf-outline-strong)]/40 p-1.5 shadow-[0_32px_80px_rgba(0,0,0,0.22)] dark:shadow-[0_36px_90px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.2)]"
+          style={{
+            width: `min(316px, 100cqw, calc(100cqh * ${targetW} / ${targetH}))`,
+            aspectRatio: `${targetW} / ${targetH}`,
+          }}
+          className="cf-glass-panel relative max-h-full max-w-full rounded-[26px] border-[var(--cf-outline-strong)]/40 p-1.5 shadow-[0_32px_80px_rgba(0,0,0,0.22)] dark:shadow-[0_36px_90px_rgba(0,0,0,0.85),inset_0_1px_0_rgba(255,255,255,0.2)]"
         >
           <div
             ref={canvasRef}

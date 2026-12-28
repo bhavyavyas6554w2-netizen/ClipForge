@@ -193,6 +193,13 @@ input[type="range"].studio-slider {
   cursor: pointer;
 }
 
+input[type="range"].cf-slider:focus-visible,
+input[type="range"].studio-slider:focus-visible,
+input[type="range"].cf-hue-slider:focus-visible {
+  outline: 2px solid var(--cf-outline-strong);
+  outline-offset: 4px;
+}
+
 input[type="range"].cf-slider::-webkit-slider-thumb,
 input[type="range"].studio-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -496,6 +503,40 @@ input[type="range"].cf-hue-slider::-webkit-slider-thumb {
 
 .anim-glitch-jitter {
   animation: cf-glitch-jitter 0.35s steps(2, end) forwards;
+}
+
+@keyframes cf-drop-shadow-in {
+  0% {
+    opacity: 0;
+    filter: drop-shadow(0 0 0 rgba(0, 0, 0, 0));
+    transform: translateY(4px);
+  }
+  100% {
+    opacity: 1;
+    filter: drop-shadow(0 4px 8px rgba(0, 0, 0, 0.85));
+    transform: translateY(0);
+  }
+}
+
+@keyframes cf-thick-stroke-in {
+  0% {
+    opacity: 0.4;
+    transform: scale(0.92);
+    text-shadow: 0 0 0 #000000;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+    text-shadow: -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000;
+  }
+}
+
+.anim-drop-shadow {
+  animation: cf-drop-shadow-in 0.32s ease-out forwards;
+}
+
+.anim-thick-stroke {
+  animation: cf-thick-stroke-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 /* Monochrome JSON syntax highlighting */

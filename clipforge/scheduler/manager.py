@@ -1429,6 +1429,8 @@ def run_daily_upload_batch(
                     clip_history_file=clip_history_file,
                     completed_platforms=completed_platforms,
                 )
+            if any_success or all_configured_succeeded:
+                _sync_stage3_state_up(cfg, state_store, dry_run=dry_run)
         if all_configured_succeeded or dry_run:
             completed_in_batch += 1
         total_now = total_today + completed_in_batch
@@ -1609,41 +1611,58 @@ def run_edit_window(
             if adjusted_max >= linked_campaign.min_seconds:
                 eff_campaign = replace(linked_campaign, max_seconds=adjusted_max)
 
-        local_video = download_video(
-            url=video.url,
-            download_config=cfg.download,
-            channel_id=video.channel_id,
-            scanner_config=cfg.scanner,
-        )
-        chunk_res = split_into_chunks(
-            video_path=local_video,
-            chunks_dir=cfg.download.chunks_dir,
-            chunk_duration_seconds=cfg.download.chunk_duration_seconds,
-        )
-        running_offset = 0.0
-        for chunk in chunk_res.chunks:
-            clips = extract_best_moments(
-                chunk_path=chunk,
-                moments_cfg=cfg.moments,
-                freellm_cfg=cfg.freellm,
-                ai_cfg=cfg.ai,
-                channel_name=video.channel_name,
+        local_video: Path | None = None
+        chunk_res = None
+        try:
+            local_video = download_video(
+                url=video.url,
+                download_config=cfg.download,
                 channel_id=video.channel_id,
-                video_id=video.video_id,
-                video_title=video.title,
-                source_url=video.url,
-                chunk_offset_seconds=running_offset,
-                drive_client=client,
-                campaign=eff_campaign,
+                scanner_config=cfg.scanner,
             )
-            extracted_clips.extend(clips)
-            if upload_drive and client is not None:
-                for c in clips:
-                    client.upload_clip_with_metadata(c, folder="Aclips")
-            try:
-                running_offset += get_video_duration(chunk)
-            except Exception:
-                running_offset += float(cfg.download.chunk_duration_seconds)
+            chunk_res = split_into_chunks(
+                video_path=local_video,
+                chunks_dir=cfg.download.chunks_dir,
+                chunk_duration_seconds=cfg.download.chunk_duration_seconds,
+            )
+            running_offset = 0.0
+            for chunk in chunk_res.chunks:
+                clips = extract_best_moments(
+                    chunk_path=chunk,
+                    moments_cfg=cfg.moments,
+                    freellm_cfg=cfg.freellm,
+                    ai_cfg=cfg.ai,
+                    channel_name=video.channel_name,
+                    channel_id=video.channel_id,
+                    video_id=video.video_id,
+                    video_title=video.title,
+                    source_url=video.url,
+                    chunk_offset_seconds=running_offset,
+                    drive_client=client,
+                    campaign=eff_campaign,
+                )
+                extracted_clips.extend(clips)
+                if upload_drive and client is not None:
+                    for c in clips:
+                        client.upload_clip_with_metadata(c, folder="Aclips")
+                try:
+                    running_offset += get_video_duration(chunk)
+                except Exception:
+                    running_offset += float(cfg.download.chunk_duration_seconds)
+        finally:
+            if chunk_res is not None:
+                for chunk in getattr(chunk_res, "chunks", ()):
+                    chunk_p = Path(chunk)
+                    if local_video is None or chunk_p != Path(local_video):
+                        try:
+                            chunk_p.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+            if local_video is not None:
+                try:
+                    Path(local_video).unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     if upload_drive and client is not None:
         selection = select_top_clips_from_drive(

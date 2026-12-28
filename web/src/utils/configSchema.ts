@@ -8,6 +8,7 @@ import type {
   BrandLogoShape,
   CampaignBrief,
   CampaignMarketplace,
+  CampaignSubmissionRecord,
   ChannelConfig,
   ClipForgeConfig,
   CustomPlatformConfig,
@@ -127,8 +128,48 @@ const WATERMARK_POSITIONS = new Set<WatermarkPosition>([
 ]);
 
 const LOGO_SHAPE_SET = new Set<BrandLogoShape>(['original', 'rounded', 'circle']);
-const LOGO_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const LOGO_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i;
 const MAX_LOGO_DATA_URL_CHARS = 300_000;
+
+function hasValidImageMagicBytes(mimeSubtype: string, b64Body: string): boolean {
+  const cleanB64 = b64Body.replace(/\s+/g, '');
+  if (!cleanB64 || cleanB64.length % 4 === 1) return false;
+  try {
+    const bin = atob(cleanB64.slice(0, 32));
+    if (bin.length < 4) return false;
+    const b0 = bin.charCodeAt(0);
+    const b1 = bin.charCodeAt(1);
+    const b2 = bin.charCodeAt(2);
+    const b3 = bin.charCodeAt(3);
+    const sub = mimeSubtype.toLowerCase();
+    if (sub === 'png') {
+      return (
+        bin.length >= 8 &&
+        b0 === 0x89 &&
+        b1 === 0x50 &&
+        b2 === 0x4e &&
+        b3 === 0x47 &&
+        bin.charCodeAt(4) === 0x0d &&
+        bin.charCodeAt(5) === 0x0a &&
+        bin.charCodeAt(6) === 0x1a &&
+        bin.charCodeAt(7) === 0x0a
+      );
+    }
+    if (sub === 'jpeg' || sub === 'jpg') {
+      return b0 === 0xff && b1 === 0xd8 && b2 === 0xff;
+    }
+    if (sub === 'webp') {
+      return (
+        bin.length >= 12 &&
+        bin.slice(0, 4) === 'RIFF' &&
+        bin.slice(8, 12) === 'WEBP'
+      );
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
 
 export function normalizeLogoShape(raw: unknown): BrandLogoShape {
   if (typeof raw === 'string') {
@@ -148,10 +189,17 @@ export function normalizeLogoDataUrl(raw: unknown): { value: string; warning?: s
       warning: 'Ignored branding.logo_data_url exceeding 300 KB limit.',
     };
   }
-  if (!LOGO_DATA_URL_RE.test(trimmed)) {
+  const match = LOGO_DATA_URL_RE.exec(trimmed);
+  if (!match) {
     return {
       value: '',
       warning: 'Ignored invalid branding.logo_data_url (must be base64 PNG/JPEG/WebP data URL).',
+    };
+  }
+  if (!hasValidImageMagicBytes(match[1], match[2])) {
+    return {
+      value: '',
+      warning: 'Ignored invalid branding.logo_data_url (corrupted or mismatched image header).',
     };
   }
   return { value: trimmed.replace(/\s+/g, '') };
@@ -351,7 +399,7 @@ export function normalizeProfanityFilterMode(raw: unknown): ProfanityFilterMode 
 export function normalizeFacecamLayout(raw: unknown): FacecamLayout {
   if (typeof raw === 'string') {
     const key = normalizeSlug(raw);
-    if (key in LAYOUT_ALIASES) return LAYOUT_ALIASES[key];
+    if (Object.hasOwn(LAYOUT_ALIASES, key)) return LAYOUT_ALIASES[key];
   }
   return 'round';
 }
@@ -397,7 +445,7 @@ export function normalizeSubtitlePosition(raw: unknown): SubtitlePosition {
 export function normalizeSubtitleAnimation(raw: unknown): SubtitleAnimation {
   if (typeof raw === 'string') {
     const k = normalizeSlug(raw);
-    if (k in ANIMATION_ALIASES) return ANIMATION_ALIASES[k];
+    if (Object.hasOwn(ANIMATION_ALIASES, k)) return ANIMATION_ALIASES[k];
   }
   return 'karaoke_color_fill';
 }
@@ -405,7 +453,7 @@ export function normalizeSubtitleAnimation(raw: unknown): SubtitleAnimation {
 export function normalizeSubtitleFilter(raw: unknown): SubtitleFilter {
   if (typeof raw === 'string') {
     const k = normalizeSlug(raw);
-    if (k in FILTER_ALIASES) return FILTER_ALIASES[k];
+    if (Object.hasOwn(FILTER_ALIASES, k)) return FILTER_ALIASES[k];
   }
   return 'thick_outer_stroke';
 }
@@ -506,19 +554,38 @@ const CAMPAIGN_PLATFORM_ALIASES: Record<string, string> = {
   tiktok: 'tiktok',
 };
 
+function hostnameMatchesAllowedDomain(hostname: string, domain: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.+$/, '');
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
 export function normalizeCampaignMarketplace(
   raw: unknown,
   urlFallback = '',
 ): CampaignMarketplace {
   if (typeof raw === 'string') {
     const lower = raw.trim().toLowerCase();
-    if (lower.includes('whop')) return 'whop';
-    if (lower.includes('vyro')) return 'vyro';
+    if (lower === 'whop' || /^whop\b/.test(lower)) return 'whop';
+    if (lower === 'vyro' || /^vyro\b/.test(lower)) return 'vyro';
     if (lower === 'other') return 'other';
   }
-  const u = urlFallback.trim().toLowerCase();
-  if (u.includes('whop.com')) return 'whop';
-  if (u.includes('vyro')) return 'vyro';
+  const trimmedUrl = urlFallback.trim();
+  if (trimmedUrl) {
+    try {
+      const parsed = new URL(trimmedUrl);
+      const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+      if (hostnameMatchesAllowedDomain(host, 'whop.com')) return 'whop';
+      if (
+        hostnameMatchesAllowedDomain(host, 'vyro.ai') ||
+        hostnameMatchesAllowedDomain(host, 'vyro.com') ||
+        hostnameMatchesAllowedDomain(host, 'vyro.app')
+      ) {
+        return 'vyro';
+      }
+    } catch {
+      // Ignore malformed URLs when inferring marketplace
+    }
+  }
   return raw ? 'other' : 'whop';
 }
 
@@ -540,7 +607,9 @@ export function normalizeCampaignPlatforms(
   const out: string[] = [];
   for (const item of items) {
     const slug = normalizeSlug(item);
-    const canonical = CAMPAIGN_PLATFORM_ALIASES[slug] ?? slug;
+    const canonical = Object.hasOwn(CAMPAIGN_PLATFORM_ALIASES, slug)
+      ? CAMPAIGN_PLATFORM_ALIASES[slug]
+      : slug;
     if (canonical && !out.includes(canonical)) {
       out.push(canonical);
     }
@@ -1012,8 +1081,8 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         position: normalizeFacecamPosition(
           facecamRaw.position ?? defaults.editor.facecam.position,
         ),
-        margin_x: clampInt(facecamRaw.margin_x, 0, 400, defaults.editor.facecam.margin_x),
-        margin_y: clampInt(facecamRaw.margin_y, 0, 600, defaults.editor.facecam.margin_y),
+        margin_x: clampInt(facecamRaw.margin_x, 0, 2000, defaults.editor.facecam.margin_x),
+        margin_y: clampInt(facecamRaw.margin_y, 0, 2000, defaults.editor.facecam.margin_y),
         ...(hasCustomX ? { x_offset: clampInt(facecamRaw.x_offset, 0, 3840, 0) } : {}),
         ...(hasCustomY ? { y_offset: clampInt(facecamRaw.y_offset, 0, 3840, 0) } : {}),
         sample_frames: clampInt(
@@ -1041,10 +1110,10 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
           subtitlesRaw.position ?? defaults.editor.subtitles.position,
         ),
         ...(subtitlesRaw.x_percent != null
-          ? { x_percent: clampInt(subtitlesRaw.x_percent, 0, 100, 50) }
+          ? { x_percent: Number(clampFloat(subtitlesRaw.x_percent, 0, 100, 50).toFixed(1)) }
           : {}),
         ...(subtitlesRaw.y_percent != null
-          ? { y_percent: clampInt(subtitlesRaw.y_percent, 5, 95, 82) }
+          ? { y_percent: Number(clampFloat(subtitlesRaw.y_percent, 5, 95, 82).toFixed(1)) }
           : {}),
         weight: normalizeSubtitleWeight(subtitlesRaw.weight ?? defaults.editor.subtitles.weight),
         animation: normalizeSubtitleAnimation(
@@ -1108,17 +1177,15 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         ),
         ...(brandingRaw.watermark_x_percent != null
           ? {
-              watermark_x_percent: Math.min(
-                100,
-                Math.max(0, Math.round(asFloat(brandingRaw.watermark_x_percent, 14))),
+              watermark_x_percent: Number(
+                clampFloat(brandingRaw.watermark_x_percent, 0, 100, 14).toFixed(1),
               ),
             }
           : {}),
         ...(brandingRaw.watermark_y_percent != null
           ? {
-              watermark_y_percent: Math.min(
-                100,
-                Math.max(0, Math.round(asFloat(brandingRaw.watermark_y_percent, 8))),
+              watermark_y_percent: Number(
+                clampFloat(brandingRaw.watermark_y_percent, 0, 100, 8).toFixed(1),
               ),
             }
           : {}),
@@ -1444,8 +1511,8 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     size_ratio: Number(clampFloat(cfg.editor.facecam.size_ratio, 0.14, 0.55, 0.28).toFixed(2)),
     split_ratio: Number(clampFloat(cfg.editor.facecam.split_ratio, 0.25, 0.75, 0.5).toFixed(2)),
     position: normalizeFacecamPosition(cfg.editor.facecam.position),
-    margin_x: clampInt(cfg.editor.facecam.margin_x, 0, 400, 36),
-    margin_y: clampInt(cfg.editor.facecam.margin_y, 0, 600, 72),
+    margin_x: clampInt(cfg.editor.facecam.margin_x, 0, 2000, 36),
+    margin_y: clampInt(cfg.editor.facecam.margin_y, 0, 2000, 72),
     sample_frames: clampInt(cfg.editor.facecam.sample_frames, 3, 60, 12),
     min_detection_confidence: Number(
       clampFloat(cfg.editor.facecam.min_detection_confidence, 0.1, 0.99, 0.5).toFixed(2),
@@ -1471,8 +1538,8 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     cfg.editor.subtitles.x_percent != null ||
     cfg.editor.subtitles.y_percent != null
       ? {
-          x_percent: clampInt(cfg.editor.subtitles.x_percent, 0, 100, 50),
-          y_percent: clampInt(cfg.editor.subtitles.y_percent, 5, 95, 82),
+          x_percent: Number(clampFloat(cfg.editor.subtitles.x_percent, 0, 100, 50).toFixed(1)),
+          y_percent: Number(clampFloat(cfg.editor.subtitles.y_percent, 5, 95, 82).toFixed(1)),
         }
       : {}),
     weight: normalizeSubtitleWeight(cfg.editor.subtitles.weight),
@@ -1667,8 +1734,12 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
         cfg.editor.branding.watermark_x_percent != null ||
         cfg.editor.branding.watermark_y_percent != null
           ? {
-              watermark_x_percent: clampInt(cfg.editor.branding.watermark_x_percent, 0, 100, 14),
-              watermark_y_percent: clampInt(cfg.editor.branding.watermark_y_percent, 0, 100, 8),
+              watermark_x_percent: Number(
+                clampFloat(cfg.editor.branding.watermark_x_percent, 0, 100, 14).toFixed(1),
+              ),
+              watermark_y_percent: Number(
+                clampFloat(cfg.editor.branding.watermark_y_percent, 0, 100, 8).toFixed(1),
+              ),
             }
           : {}),
         watermark_opacity: Number(
@@ -1729,46 +1800,51 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
       youtube_privacy_status: normalizePrivacyStatus(cfg.uploader.youtube_privacy_status),
       youtube_category_id: cfg.uploader.youtube_category_id.trim() || '20',
       graph_api_version: cfg.uploader.graph_api_version.trim() || 'v21.0',
-      request_timeout_seconds: Math.max(10, Math.round(cfg.uploader.request_timeout_seconds)),
+      request_timeout_seconds: clampInt(cfg.uploader.request_timeout_seconds, 5, 600, 30),
     },
-    custom_platforms: (cfg.custom_platforms ?? []).map((cp) => ({
-      id: normalizeSlug(cp.id) || 'custom',
-      name: cp.name.trim() || cp.id,
-      enabled: Boolean(cp.enabled),
-      accent_color: normalizeHexColor(cp.accent_color, '#38BDF8'),
-      upload: {
-        enabled: Boolean(cp.upload.enabled),
-        endpoint_url: cp.upload.endpoint_url.trim(),
-        method: cp.upload.method === 'PUT' ? 'PUT' : 'POST',
-        auth_type: cp.upload.auth_type,
-        auth_header_name: cp.upload.auth_header_name.trim() || 'Authorization',
-        api_key_env_var: cp.upload.api_key_env_var.trim(),
-        payload_mode: cp.upload.payload_mode,
-        file_field_name: cp.upload.file_field_name.trim() || 'video',
-        extra_headers: { ...cp.upload.extra_headers },
-        extra_fields: { ...cp.upload.extra_fields },
-      },
-      analytics: {
-        enabled: Boolean(cp.analytics.enabled),
-        endpoint_url: cp.analytics.endpoint_url.trim(),
-        method: cp.analytics.method === 'POST' ? 'POST' : 'GET',
-        auth_type: cp.analytics.auth_type,
-        auth_header_name: cp.analytics.auth_header_name.trim() || 'Authorization',
-        api_key_env_var: cp.analytics.api_key_env_var.trim(),
-        metrics_map: {
-          views_path: cp.analytics.metrics_map.views_path.trim() || 'views',
-          likes_path: cp.analytics.metrics_map.likes_path.trim() || 'likes',
-          comments_path: cp.analytics.metrics_map.comments_path.trim() || 'comments',
-          shares_path: cp.analytics.metrics_map.shares_path.trim() || 'shares',
-          followers_path: cp.analytics.metrics_map.followers_path.trim() || 'followers',
+    custom_platforms: (cfg.custom_platforms ?? []).map((cp) => {
+      const upEnvRaw = cp.upload.api_key_env_var.trim();
+      const anEnvRaw = cp.analytics.api_key_env_var.trim();
+      return {
+        id: normalizeSlug(cp.id) || 'custom',
+        name: cp.name.trim() || cp.id,
+        enabled: Boolean(cp.enabled),
+        accent_color: normalizeHexColor(cp.accent_color, '#38BDF8'),
+        upload: {
+          enabled: Boolean(cp.upload.enabled),
+          endpoint_url: cp.upload.endpoint_url.trim(),
+          method: cp.upload.method === 'PUT' ? 'PUT' : 'POST',
+          auth_type: cp.upload.auth_type,
+          auth_header_name: cp.upload.auth_header_name.trim() || 'Authorization',
+          api_key_env_var: looksLikeRawSecret(upEnvRaw) ? '' : upEnvRaw,
+          payload_mode: cp.upload.payload_mode,
+          file_field_name: cp.upload.file_field_name.trim() || 'video',
+          extra_headers: { ...cp.upload.extra_headers },
+          extra_fields: { ...cp.upload.extra_fields },
         },
-      },
-    })),
+        analytics: {
+          enabled: Boolean(cp.analytics.enabled),
+          endpoint_url: cp.analytics.endpoint_url.trim(),
+          method: cp.analytics.method === 'POST' ? 'POST' : 'GET',
+          auth_type: cp.analytics.auth_type,
+          auth_header_name: cp.analytics.auth_header_name.trim() || 'Authorization',
+          api_key_env_var: looksLikeRawSecret(anEnvRaw) ? '' : anEnvRaw,
+          metrics_map: {
+            views_path: cp.analytics.metrics_map.views_path.trim() || 'views',
+            likes_path: cp.analytics.metrics_map.likes_path.trim() || 'likes',
+            comments_path: cp.analytics.metrics_map.comments_path.trim() || 'comments',
+            shares_path: cp.analytics.metrics_map.shares_path.trim() || 'shares',
+            followers_path: cp.analytics.metrics_map.followers_path.trim() || 'followers',
+          },
+        },
+      };
+    }),
     campaigns: {
       enabled: Boolean(cfg.campaigns.enabled),
       discovery_feed_url: cfg.campaigns.discovery_feed_url.trim(),
-      discovery_api_key_env_var:
-        cfg.campaigns.discovery_api_key_env_var.trim() || 'CAMPAIGN_DISCOVERY_API_KEY',
+      discovery_api_key_env_var: looksLikeRawSecret(cfg.campaigns.discovery_api_key_env_var)
+        ? 'CAMPAIGN_DISCOVERY_API_KEY'
+        : cfg.campaigns.discovery_api_key_env_var.trim() || 'CAMPAIGN_DISCOVERY_API_KEY',
       filters: {
         min_cpm_usd: Number(Math.max(0, cfg.campaigns.filters.min_cpm_usd).toFixed(2)),
         min_remaining_budget_usd: Number(
@@ -2101,7 +2177,7 @@ export function computeDailyUploadSlotsPreview(
   const baseH = m ? Number(m[1]) : 7;
   const baseM = m ? Number(startHHMM.trim().split(':')[1]) : 0;
   const startTotal = baseH * 60 + baseM;
-  const count = Math.min(24, Math.max(1, Math.round(cap)));
+  const count = Math.min(50, Math.max(1, Math.round(cap)));
   const step = Math.max(1, Math.round(intervalMinutes));
   const slots: string[] = [];
   for (let i = 0; i < count; i++) {
@@ -2111,4 +2187,56 @@ export function computeDailyUploadSlotsPreview(
     slots.push(`${hh}:${mm}`);
   }
   return slots;
+}
+
+export function parseSubmissionsPayload(raw: unknown): CampaignSubmissionRecord[] {
+  let items: unknown[] = [];
+  if (Array.isArray(raw)) {
+    items = raw;
+  } else if (
+    raw &&
+    typeof raw === 'object' &&
+    Array.isArray((raw as Record<string, unknown>).submissions)
+  ) {
+    items = (raw as Record<string, unknown>).submissions as unknown[];
+  } else {
+    throw new Error('Expected a JSON array or {"submissions": [...]} object.');
+  }
+
+  const seenIds = new Set<string>();
+  return items.map((entry, idx) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Submission record at index ${idx} must be a JSON object.`);
+    }
+    const obj = entry as Record<string, unknown>;
+    const subId = typeof obj.submission_id === 'string' ? obj.submission_id.trim() : '';
+    const clipId = typeof obj.clip_id === 'string' ? obj.clip_id.trim() : '';
+    const subUrl = String(obj.submission_page_url ?? '').trim();
+    const pubUrl = String(obj.published_url ?? '').trim();
+    if (!subId || !clipId || (!pubUrl && !subUrl)) {
+      throw new Error(
+        `Submission record at index ${idx} is missing required fields (submission_id, clip_id, and URL).`,
+      );
+    }
+    if (seenIds.has(subId)) {
+      throw new Error(`Duplicate submission_id "${subId}" in submissions payload.`);
+    }
+    seenIds.add(subId);
+    const rawStatus = String(obj.status ?? 'ready_to_submit').trim().toLowerCase();
+    return {
+      submission_id: subId,
+      clip_id: clipId,
+      campaign_id: String(obj.campaign_id ?? ''),
+      campaign_name: String(obj.campaign_name ?? 'Campaign'),
+      marketplace: normalizeCampaignMarketplace(obj.marketplace, subUrl),
+      platform: String(obj.platform ?? 'youtube').toLowerCase(),
+      published_url: pubUrl,
+      remote_id: obj.remote_id ? String(obj.remote_id) : null,
+      submission_page_url: subUrl,
+      status: rawStatus === 'submitted' ? 'submitted' : 'ready_to_submit',
+      compliance_score:
+        typeof obj.compliance_score === 'number' ? Math.round(obj.compliance_score) : null,
+      created_at: String(obj.created_at ?? ''),
+    };
+  });
 }

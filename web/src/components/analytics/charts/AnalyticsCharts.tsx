@@ -250,27 +250,30 @@ export function TimeSeriesAreaChart({
   const plotH = height - padTop - padBottom;
 
   const allVals = [
-    ...series.flatMap((s) => s.values.map((v) => Math.max(0, safeFinite(v, 0)))),
+    ...series.flatMap((s) => s.values.map((v) => safeFinite(v, 0))),
     ...(typicalBand
       ? [
-          ...typicalBand.low.map((v) => Math.max(0, safeFinite(v, 0))),
-          ...typicalBand.high.map((v) => Math.max(0, safeFinite(v, 0))),
+          ...typicalBand.low.map((v) => safeFinite(v, 0)),
+          ...typicalBand.high.map((v) => safeFinite(v, 0)),
         ]
       : []),
   ];
+  const rawMin = Math.min(0, ...allVals);
   const rawMax = Math.max(1, ...allVals);
-  const yMax = rawMax * 1.1;
+  const padMin = rawMin < 0 ? rawMin * 1.1 : 0;
+  const yMax = rawMax > 0 ? rawMax * 1.1 : Math.abs(padMin) * 0.1 || 1;
+  const ySpan = Math.max(1e-6, yMax - padMin);
 
   const xAt = (i: number) =>
     count === 1 ? padLeft + plotW / 2 : padLeft + (i / (count - 1)) * plotW;
-  const yAt = (v: number) => padTop + plotH - (Math.max(0, safeFinite(v, 0)) / yMax) * plotH;
+  const yAt = (v: number) => padTop + plotH - ((safeFinite(v, 0) - padMin) / ySpan) * plotH;
 
   const buildPolyline = (vals: number[]) =>
     vals.map((v, i) => `${i === 0 ? 'M' : 'L'}${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(' ');
 
   const buildArea = (vals: number[]) => {
     const line = buildPolyline(vals);
-    const baseY = (padTop + plotH).toFixed(1);
+    const baseY = yAt(0).toFixed(1);
     return `${line} L${xAt(vals.length - 1).toFixed(1)},${baseY} L${xAt(0).toFixed(1)},${baseY} Z`;
   };
 
@@ -291,7 +294,7 @@ export function TimeSeriesAreaChart({
     return `${topPart} ${bottomPart} Z`;
   })();
 
-  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => yMax * t);
+  const yTicks = [0, 0.25, 0.5, 0.75, 1].map((t) => padMin + ySpan * t);
   const xStep = count <= 8 ? 1 : count <= 30 ? 5 : count <= 95 ? 14 : 50;
   const activeIdx = hoverIdx !== null && hoverIdx >= 0 && hoverIdx < count ? hoverIdx : null;
 
@@ -573,7 +576,7 @@ export function RetentionCurveChart({
   points,
   accentColor = 'var(--cf-primary)',
 }: {
-  points: Array<{ pct_progress: number; retention_pct: number; typical_low: number; typical_high: number }>;
+  points: Array<{ pct_progress: number; retention_pct: number; typical_low?: number; typical_high?: number }>;
   accentColor?: string;
 }) {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -601,22 +604,33 @@ export function RetentionCurveChart({
     .map((p, i) => `${i === 0 ? 'M' : 'L'}${xAt(p.pct_progress).toFixed(1)},${yAt(p.retention_pct).toFixed(1)}`)
     .join(' ');
 
-  const bandPath = [
-    ...points.map(
-      (p, i) => `${i === 0 ? 'M' : 'L'}${xAt(p.pct_progress).toFixed(1)},${yAt(p.typical_high).toFixed(1)}`,
-    ),
-    ...[...points]
-      .reverse()
-      .map((p) => `L${xAt(p.pct_progress).toFixed(1)},${yAt(p.typical_low).toFixed(1)}`),
-    'Z',
-  ].join(' ');
+  const hasTypicalBand = points.every(
+    (p) => typeof p.typical_low === 'number' && typeof p.typical_high === 'number',
+  );
+  const bandPath = hasTypicalBand
+    ? [
+        ...points.map(
+          (p, i) =>
+            `${i === 0 ? 'M' : 'L'}${xAt(p.pct_progress).toFixed(1)},${yAt(p.typical_high ?? 0).toFixed(1)}`,
+        ),
+        ...[...points]
+          .reverse()
+          .map(
+            (p) =>
+              `L${xAt(p.pct_progress).toFixed(1)},${yAt(p.typical_low ?? 0).toFixed(1)}`,
+          ),
+        'Z',
+      ].join(' ')
+    : null;
 
   const active = hoverIdx !== null ? points[hoverIdx] : null;
 
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between text-[11px]">
-        <span className="text-muted-foreground">Audience retention vs. typical Shorts range</span>
+        <span className="text-muted-foreground">
+          {hasTypicalBand ? 'Audience retention vs. typical Shorts range' : 'Audience retention curve'}
+        </span>
         {active ? (
           <span className="font-mono font-semibold text-foreground">
             {active.pct_progress}% timeline → {active.retention_pct}% retained
@@ -632,8 +646,17 @@ export function RetentionCurveChart({
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           const relX = ((e.clientX - rect.left) / Math.max(1, rect.width)) * width;
-          const ratio = Math.min(1, Math.max(0, (relX - padL) / Math.max(1, plotW)));
-          setHoverIdx(Math.round(ratio * (points.length - 1)));
+          const hoverPct = Math.min(100, Math.max(0, ((relX - padL) / Math.max(1, plotW)) * 100));
+          let bestIdx = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < points.length; i++) {
+            const d = Math.abs(safeFinite(points[i].pct_progress, 0) - hoverPct);
+            if (d < bestDist) {
+              bestDist = d;
+              bestIdx = i;
+            }
+          }
+          setHoverIdx(bestIdx);
         }}
       >
         {[0, 25, 50, 75, 100].map((v) => (
@@ -653,7 +676,7 @@ export function RetentionCurveChart({
           </g>
         ))}
 
-        <path d={bandPath} fill="var(--cf-text-secondary)" fillOpacity="0.13" />
+        {bandPath && <path d={bandPath} fill="var(--cf-text-secondary)" fillOpacity="0.13" />}
         <path
           d={linePath}
           fill="none"

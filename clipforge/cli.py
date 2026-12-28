@@ -7,6 +7,7 @@ import json
 import logging
 import sys
 from dataclasses import asdict, replace
+from datetime import datetime
 from pathlib import Path
 
 from clipforge.analytics import collect_analytics_snapshot, serve_analytics_api
@@ -31,7 +32,9 @@ from clipforge.scanner import (
     split_into_chunks,
 )
 from clipforge.scheduler import (
+    SchedulerState,
     check_backlog_and_alert,
+    get_timezone,
     list_queued_clips_from_drive,
     list_queued_clips_from_local,
     plan_daily_uploads,
@@ -43,7 +46,7 @@ from clipforge.scheduler import (
     stage2_plan,
     stage2_worker,
 )
-from clipforge.storage import GoogleDriveClient, StorageQuotaGuard
+from clipforge.storage import DriveStateStore, GoogleDriveClient, StorageQuotaGuard
 from clipforge.uploader import build_upload_metadata, run_direct_upload, upload_to_platforms
 
 logger = logging.getLogger(__name__)
@@ -1072,9 +1075,17 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "schedule-plan":
         assert cfg.schedule is not None
+        drive_client = None
         if args.source == "drive":
             assert cfg.drive is not None
             drive_client = GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
+            if cfg.drive.state_folder_name:
+                try:
+                    DriveStateStore(drive_client, cfg.drive.state_folder_name).sync_down_to_paths(
+                        {"scheduler_state": cfg.schedule.state_file}
+                    )
+                except Exception as exc:
+                    logger.warning("Could not sync scheduler_state from Drive for schedule-plan: %s", exc)
             cclips = list_queued_clips_from_drive(drive_client, "Cclips")
             pclips = list_queued_clips_from_drive(drive_client, "Pclips")
         else:
@@ -1083,7 +1094,18 @@ def main(argv: list[str] | None = None) -> int:
             cclips = list_queued_clips_from_local(c_dir, "Cclips")
             pclips = list_queued_clips_from_local(p_dir, "Pclips")
 
-        plan = plan_daily_uploads(cclips=cclips, pclips=pclips, schedule_cfg=cfg.schedule)
+        tz = get_timezone(cfg.schedule.timezone)
+        now_local = datetime.now(tz)
+        sched_state = SchedulerState(cfg.schedule.state_file)
+        _, fresh_today, backlog_today = sched_state.counts_for_date(now_local.date().isoformat())
+        plan = plan_daily_uploads(
+            cclips=cclips,
+            pclips=pclips,
+            schedule_cfg=cfg.schedule,
+            fresh_uploaded_today=fresh_today,
+            backlog_uploaded_today=backlog_today,
+            now=now_local,
+        )
         print(json.dumps(plan.to_dict(), indent=2, ensure_ascii=False))
         return 0
 

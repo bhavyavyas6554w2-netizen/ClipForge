@@ -123,6 +123,8 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
   const [logoDragActive, setLogoDragActive] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [logoOptimizing, setLogoOptimizing] = useState(false);
+  const [widthDraft, setWidthDraft] = useState<string | null>(null);
+  const [heightDraft, setHeightDraft] = useState<string | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -320,6 +322,9 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
                     type="button"
                     data-testid="brand-logo-remove-btn"
                     onClick={() => {
+                      logoSeqRef.current += 1;
+                      logoBusyRef.current = false;
+                      setLogoOptimizing(false);
                       updateBranding({ logo_data_url: '', logo_path: '' });
                       setLogoError(null);
                     }}
@@ -603,11 +608,26 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
             <input
               id="editor-width"
               type="number"
-              min={360}
+              min={64}
               max={2160}
               step={2}
-              value={editor.target_width}
-              onChange={(e) => updateEditor({ target_width: Number(e.target.value) })}
+              value={widthDraft ?? String(editor.target_width)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setWidthDraft(raw);
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed) && parsed >= 64 && parsed <= 2160) {
+                  updateEditor({ target_width: Math.round(parsed) });
+                }
+              }}
+              onBlur={() => {
+                if (widthDraft !== null) {
+                  const parsed = Number(widthDraft);
+                  const next = Number.isFinite(parsed) ? clamp(Math.round(parsed), 64, 2160) : 1080;
+                  updateEditor({ target_width: next });
+                  setWidthDraft(null);
+                }
+              }}
               className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>
@@ -617,11 +637,26 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
             <input
               id="editor-height"
               type="number"
-              min={640}
+              min={64}
               max={3840}
               step={2}
-              value={editor.target_height}
-              onChange={(e) => updateEditor({ target_height: Number(e.target.value) })}
+              value={heightDraft ?? String(editor.target_height)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setHeightDraft(raw);
+                const parsed = Number(raw);
+                if (Number.isFinite(parsed) && parsed >= 64 && parsed <= 3840) {
+                  updateEditor({ target_height: Math.round(parsed) });
+                }
+              }}
+              onBlur={() => {
+                if (heightDraft !== null) {
+                  const parsed = Number(heightDraft);
+                  const next = Number.isFinite(parsed) ? clamp(Math.round(parsed), 64, 3840) : 1920;
+                  updateEditor({ target_height: next });
+                  setHeightDraft(null);
+                }
+              }}
               className="w-full rounded-full border border-border bg-accent px-4 py-2 font-mono text-xs tabular-nums text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
             />
           </div>

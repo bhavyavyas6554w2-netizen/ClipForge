@@ -161,8 +161,10 @@ def scan_repository(root: Path | None = None) -> list[str]:
                 continue
             for rule_name, pattern in SECRET_RULES:
                 for match in pattern.finditer(line):
-                    snippet = _mask_secret(match.group(0))
-                    violations.append(f"{rel}:{line_no} [{rule_name}] {snippet}")
+                    match_len = len(match.group(0))
+                    violations.append(
+                        f"{rel}:{line_no} [{rule_name}] <redacted len={match_len}>"
+                    )
 
     return violations
 

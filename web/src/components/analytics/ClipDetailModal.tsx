@@ -47,11 +47,14 @@ export function ClipDetailModal({
   if (typeof document === 'undefined') return null;
 
   const ytRetentionPoints = clip
-    ? clip.youtube.retention_curve.map((val, idx) => ({
-        pct_progress: idx * 10,
+    ? clip.youtube.retention_curve.map((val, idx, arr) => ({
+        pct_progress:
+          arr.length <= 1
+            ? 0
+            : arr.length <= 11
+              ? Math.min(100, idx * 10)
+              : Math.round((idx / (arr.length - 1)) * 100),
         retention_pct: val,
-        typical_low: Math.max(30, val - 12),
-        typical_high: Math.min(100, val + 6),
       }))
     : [];
 
@@ -364,7 +367,7 @@ export function ClipDetailModal({
                   <div className="cf-glass-panel mt-1 flex items-center justify-between rounded-2xl p-3">
                     <span className="inline-flex items-center gap-1.5 font-medium text-foreground capitalize">
                       <Globe className="h-3.5 w-3.5" />
-                      {clip.visibility ?? 'public'}
+                      {clip.visibility || 'Unknown'}
                     </span>
                     <span className="font-mono text-[var(--cf-text-secondary)]">
                       {clip.source_pool} • {clip.upload_slot}
@@ -375,19 +378,26 @@ export function ClipDetailModal({
               <div>
                 <div className="text-[11px] font-medium text-muted-foreground">Description</div>
                 <div className="cf-glass-panel mt-1 rounded-2xl p-3.5 leading-relaxed text-[var(--cf-text-secondary)]">
-                  {clip.description ||
-                    `${clip.title} — edited by ClipForge (${clip.facecam_layout} facecam + ${clip.subtitle_font} captions).`}
+                  {clip.description !== undefined
+                    ? clip.description || 'Empty description.'
+                    : 'Not available.'}
                 </div>
               </div>
               <div className="flex flex-wrap gap-2">
-                {(clip.playlists ?? ['Daily Viral Shorts']).map((pl) => (
-                  <span
-                    key={pl}
-                    className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] text-foreground"
-                  >
-                    Playlist: {pl}
+                {clip.playlists && clip.playlists.length > 0 ? (
+                  clip.playlists.map((pl) => (
+                    <span
+                      key={pl}
+                      className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] text-foreground"
+                    >
+                      Playlist: {pl}
+                    </span>
+                  ))
+                ) : (
+                  <span className="text-[11px] text-muted-foreground">
+                    {clip.playlists ? 'No playlists assigned.' : 'Playlists unavailable.'}
                   </span>
-                ))}
+                )}
               </div>
             </div>
           )}

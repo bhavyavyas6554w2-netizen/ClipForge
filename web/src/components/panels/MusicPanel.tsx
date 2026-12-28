@@ -58,6 +58,16 @@ function dbToLinearGain(db: number): number {
   return Math.min(1, Math.max(0.02, Math.pow(10, db / 20)));
 }
 
+function toSafeBlobAudioSrc(url: string | null): string | undefined {
+  if (!url) return undefined;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'blob:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function MusicPanel({ config, onChange }: MusicPanelProps) {
   const { music } = config.editor;
   const activeTracks = useMemo(() => music.tracks.filter((t) => t.enabled), [music.tracks]);
@@ -92,11 +102,16 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
         }
       }
       const nextTracks = tracks.map((t, i) => (i === index ? { ...t, ...patch } : t));
+      const curFixed = prev.editor.music.fixed_track_id;
+      const fixedStillEnabled = nextTracks.some((t) => t.id === curFixed && t.enabled);
+      const nextFixed = fixedStillEnabled
+        ? curFixed
+        : (nextTracks.find((t) => t.enabled)?.id ?? '');
       return {
         ...prev,
         editor: {
           ...prev.editor,
-          music: { ...prev.editor.music, tracks: nextTracks },
+          music: { ...prev.editor.music, tracks: nextTracks, fixed_track_id: nextFixed },
         },
       };
     });
@@ -157,9 +172,12 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
   };
 
   const restoreDefaultTracks = () => {
+    const restored = DEFAULT_MUSIC_TRACKS.map((t) => ({ ...t }));
+    const curFixed = music.fixed_track_id;
+    const fixedEnabled = restored.some((t) => t.id === curFixed && t.enabled);
     updateMusic({
-      tracks: DEFAULT_MUSIC_TRACKS.map((t) => ({ ...t })),
-      fixed_track_id: music.fixed_track_id || 'track_01',
+      tracks: restored,
+      fixed_track_id: fixedEnabled ? curFixed : (restored.find((t) => t.enabled)?.id ?? 'track_01'),
     });
   };
 
@@ -184,6 +202,13 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
   }, [effectivePreviewGain]);
 
   useEffect(() => {
+    if (!music.enabled && audioElRef.current) {
+      audioElRef.current.pause();
+      setIsAuditionPlaying(false);
+    }
+  }, [music.enabled]);
+
+  useEffect(() => {
     return () => {
       if (auditionUrl) {
         URL.revokeObjectURL(auditionUrl);
@@ -195,6 +220,9 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (file.type && !file.type.startsWith('audio/')) {
+      return;
+    }
     if (auditionUrl) {
       URL.revokeObjectURL(auditionUrl);
     }
@@ -841,7 +869,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
             />
             <audio
               ref={audioElRef}
-              src={auditionUrl ?? undefined}
+              src={toSafeBlobAudioSrc(auditionUrl)}
               loop
               onEnded={() => setIsAuditionPlaying(false)}
             />

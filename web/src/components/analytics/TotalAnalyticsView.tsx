@@ -279,13 +279,19 @@ export function TotalAnalyticsView({
   };
 
   const getPlatformVisual = (platformId: string) => {
-    const builtIn = platformVisuals[platformId];
-    if (builtIn) return builtIn;
+    if (Object.hasOwn(platformVisuals, platformId)) {
+      return platformVisuals[platformId];
+    }
     return {
       icon: Plug,
       color: 'var(--cf-outline-strong)',
       badgeBg: 'border border-border bg-accent text-foreground',
     };
+  };
+
+  const formatSignedCompact = (value: number): string => {
+    const formatted = formatCompactNumber(value);
+    return value > 0 ? `+${formatted}` : formatted;
   };
 
   return (
@@ -339,7 +345,7 @@ export function TotalAnalyticsView({
         />
         <KpiStatCard
           title="Net Followers + Subs"
-          valueText={`+${formatCompactNumber(total.kpis.followers_gained.value)}`}
+          valueText={formatSignedCompact(total.kpis.followers_gained.value)}
           deltaPct={total.kpis.followers_gained.delta_pct}
           subtitle="new audience"
           active={chartMetric === 'followers'}
@@ -411,7 +417,7 @@ export function TotalAnalyticsView({
                   <span className="font-mono font-semibold text-foreground tabular-nums">
                     {formatCompactNumber(p.followers_total)}{' '}
                     <span className="text-[var(--cf-text-secondary)]">
-                      (+{formatCompactNumber(p.followers_gained)})
+                      ({formatSignedCompact(p.followers_gained)})
                     </span>
                   </span>
                 </div>
@@ -533,10 +539,10 @@ export function TotalAnalyticsView({
               </thead>
               <tbody className="divide-y divide-border/40">
                 {total.source_channels.map((ch) => {
-                  const tot = Math.max(1, ch.total_views);
-                  const ytW = (ch.youtube_views / tot) * 100;
-                  const igW = (ch.instagram_views / tot) * 100;
-                  const fbW = Math.max(0, 100 - ytW - igW);
+                  const tot = ch.total_views;
+                  const ytW = tot > 0 ? (ch.youtube_views / tot) * 100 : 0;
+                  const igW = tot > 0 ? (ch.instagram_views / tot) * 100 : 0;
+                  const fbW = tot > 0 ? (ch.facebook_views / tot) * 100 : 0;
                   return (
                     <tr key={ch.channel_id} className="transition-colors hover:bg-accent/40">
                       <td className="py-2.5 pr-3">
