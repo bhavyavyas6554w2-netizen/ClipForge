@@ -1,0 +1,204 @@
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const WEB_ROOT = path.resolve(__dirname, '..');
+
+let viteServer;
+let configSchema;
+let analyticsSnapshot;
+let manualClip;
+
+test.before(async () => {
+  viteServer = await createServer({
+    root: WEB_ROOT,
+    logLevel: 'silent',
+    server: { middlewareMode: true },
+    appType: 'custom',
+    optimizeDeps: { noDiscovery: true },
+  });
+  configSchema = await viteServer.ssrLoadModule('/src/utils/configSchema.ts');
+  analyticsSnapshot = await viteServer.ssrLoadModule('/src/utils/analyticsSnapshot.ts');
+  manualClip = await viteServer.ssrLoadModule('/src/utils/manualClip.ts');
+});
+
+test.after(async () => {
+  if (viteServer) {
+    await viteServer.close();
+  }
+});
+
+test('configSchema clamps extreme, negative, NaN, Infinity, and null fields on import and export', () => {
+  const hostileConfig = {
+    brand_name: 'Chaos Studio',
+    channels: null,
+    scanner: { lookback_hours: -9999, max_rss_entries: 999999, request_timeout_seconds: NaN },
+    moments: {
+      min_clip_seconds: 500,
+      max_clip_seconds: 10, // inverted!
+      target_clip_seconds: -100,
+      min_gap_seconds: -9999,
+      energy_threshold_z: Infinity,
+      min_score_threshold: -50,
+      whisper_cpu_threads: 9999,
+    },
+    drive: { top_k: 999999 },
+    storage: { soft_timeout_minutes: -999, lite_matrix_workers: 500 },
+    editor: {
+      target_width: -9999,
+      target_height: 999999,
+      fps: 999,
+      video_crf: -50,
+      facecam: {
+        radius: 9999,
+        size_ratio: 99,
+        split_ratio: -2,
+        x_offset: 999999,
+        y_offset: -9999,
+        sample_frames: 9999,
+        min_detection_confidence: Infinity,
+      },
+      subtitles: {
+        size: 999999,
+        x_percent: 9999,
+        y_percent: -500,
+        max_words_per_line: 9999,
+        custom_blocked_words: ['ok', '  [(*?\\  ', 'ok', ''],
+      },
+      branding: {
+        logo_size: 9999,
+        logo_data_url: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+        end_card_seconds: 9999,
+      },
+    },
+    schedule: {
+      upload_interval_minutes: 99999,
+      daily_upload_cap: 99999,
+      backlog_alert_days: -50,
+      platforms: null,
+    },
+    direct_upload: {
+      max_uploads_per_run: 9999,
+    },
+  };
+
+  const { config, warnings } = configSchema.normalizeImportedConfig(hostileConfig);
+  assert.ok(warnings.length >= 1); // blocked SVG data URL warning
+  assert.equal(config.editor.branding.logo_data_url, '');
+
+  // Check clamping invariants
+  assert.ok(config.moments.min_clip_seconds >= 1 && config.moments.min_clip_seconds <= 600);
+  assert.ok(config.moments.max_clip_seconds >= config.moments.min_clip_seconds);
+  assert.ok(config.moments.min_gap_seconds >= 0 && config.moments.min_gap_seconds <= 600);
+  assert.equal(config.editor.target_width, 64);
+  assert.equal(config.editor.target_height, 3840);
+  assert.equal(config.editor.fps, 60);
+  assert.equal(config.editor.video_crf, 14);
+  assert.equal(config.editor.facecam.x_offset, 3840);
+  assert.equal(config.editor.facecam.y_offset, 0);
+  assert.equal(config.editor.subtitles.size, 140);
+  assert.equal(config.editor.subtitles.max_words_per_line, 10);
+  assert.equal(config.editor.branding.logo_size, 96);
+  assert.equal(config.editor.branding.end_card_seconds, 10);
+  assert.equal(config.schedule.daily_upload_cap, 50);
+
+  // Poison live React state with NaN/Infinity directly and verify serializeConfigForExport clamps
+  config.editor.subtitles.size = NaN;
+  config.editor.facecam.radius = Infinity;
+  config.moments.min_clip_seconds = 100;
+  config.moments.max_clip_seconds = 15;
+  const exported = configSchema.serializeConfigForExport(config);
+  assert.equal(Number.isFinite(exported.editor.subtitles.size), true);
+  assert.equal(Number.isFinite(exported.editor.facecam.radius), true);
+  assert.ok(exported.moments.max_clip_seconds >= exported.moments.min_clip_seconds);
+});
+
+test('analyticsSnapshot rejects demo/garbage and deeply sanitizes missing nested keys, null arrays, NaN, and Infinity', () => {
+  for (const garbage of [null, [], 'str', 123, {}]) {
+    assert.throws(() => analyticsSnapshot.validateAndParseAnalyticsSnapshot(garbage));
+  }
+  assert.throws(() =>
+    analyticsSnapshot.validateAndParseAnalyticsSnapshot({
+      mode: 'demo_preview',
+      total: { kpis: {}, daily_series: [] },
+      youtube: {},
+      instagram: {},
+      facebook: {},
+    }),
+  );
+
+  // Hostile snapshot with missing nested objects, null arrays, NaN, -9999, and Infinity
+  const parsed = analyticsSnapshot.validateAndParseAnalyticsSnapshot({
+    mode: 'partial',
+    date_range: '28d',
+    days: Infinity,
+    notes: null,
+    custom_platforms: null,
+    total: {
+      kpis: {
+        views: { value: -9999, previous: NaN, delta_pct: Infinity },
+        watch_time_hours: { value: NaN },
+      },
+      daily_series: [{ date: '2026-12-01', total_views: NaN, total_watch_hours: Infinity }],
+      top_clips: null,
+      source_channels: null,
+      platform_share: null,
+    },
+    youtube: {
+      kpis: null,
+      daily_series: null,
+      realtime: null,
+      audience: { active_hours_heatmap: null },
+    },
+    instagram: { kpis: {}, audience: { active_hours_by_day: null } },
+    facebook: { monetization: null },
+  });
+
+  assert.equal(parsed.data_mode, 'partial');
+  assert.equal(parsed.total.kpis.views.value, 0);
+  assert.equal(parsed.total.kpis.views.previous, 0);
+  assert.equal(parsed.total.kpis.views.delta_pct, 0);
+  assert.equal(parsed.total.kpis.interactions.value, 0);
+  assert.equal(parsed.total.daily_series[0].total_views, 0);
+  assert.deepEqual(parsed.total.top_clips, []);
+  assert.deepEqual(parsed.youtube.realtime.hourly_48h, []);
+  assert.deepEqual(parsed.youtube.audience.active_hours_heatmap, []);
+  assert.equal(parsed.facebook.monetization.eligibility.followers_target, 10000);
+});
+
+test('manualClip URL and GitHub connection validators block hostile inputs cleanly', () => {
+  // Invalid URLs, playlists, internal whitespace, injection, private IPs
+  for (const badUrl of [
+    'not a url',
+    '   ',
+    'https://www.youtube.com/playlist?list=PLxyz123',
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ; rm -rf /',
+    'https://www.youtube.com/watch?v=dQw4\nw9WgXcQ',
+    'https://example.com/video file.mp4',
+    'http://127.0.0.1:8080/video.mp4',
+    '-flag-injection',
+    `https://example.com/${'a'.repeat(2100)}`,
+  ]) {
+    const res = manualClip.validateManualVideoUrl(badUrl);
+    assert.equal(res.valid, false, `Expected invalid URL: ${badUrl}`);
+  }
+
+  // Valid youtu.be and Shorts URLs work
+  const shortRes = manualClip.validateManualVideoUrl('https://youtube.com/shorts/dQw4w9WgXcQ?feature=share');
+  assert.equal(shortRes.valid, true);
+  assert.equal(shortRes.videoId, 'dQw4w9WgXcQ');
+
+  const youtuBeRes = manualClip.validateManualVideoUrl('  https://youtu.be/dQw4w9WgXcQ?t=12  ');
+  assert.equal(youtuBeRes.valid, true);
+  assert.equal(youtuBeRes.videoId, 'dQw4w9WgXcQ');
+
+  // GitHub PAT/repo validation
+  assert.notEqual(manualClip.validateGitHubConnection({ repo: 'bad repo', branch: 'main', token: 'pat' }), null);
+  assert.notEqual(manualClip.validateGitHubConnection({ repo: 'a/b', branch: '../etc', token: 'pat' }), null);
+  assert.notEqual(manualClip.validateGitHubConnection({ repo: 'a/b', branch: 'main', token: 'pat with space' }), null);
+  assert.notEqual(manualClip.validateGitHubConnection({ repo: 'a/b', branch: 'main', token: 'x'.repeat(350) }), null);
+  assert.equal(manualClip.validateGitHubConnection({ repo: 'owner/repo', branch: 'main', token: 'github_pat_123456' }), null);
+});
