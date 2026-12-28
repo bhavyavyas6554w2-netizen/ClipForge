@@ -1,0 +1,113 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+inheritance: true
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: true
+  high_level_summary: true
+  review_status: true
+  changed_files_summary: true
+  sequence_diagrams: false
+  estimate_code_review_effort: true
+  enable_prompt_for_ai_agents: true
+
+  auto_review:
+    enabled: true
+    auto_incremental_review: true
+    drafts: false
+    base_branches:
+      - "^main$"
+      - "^master$"
+
+  path_filters:
+    - "!web/dist/**"
+    - "!landing/dist/**"
+    - "!web/package-lock.json"
+    - "!landing/package-lock.json"
+    - "!temp/**"
+    - "!reeeee/**"
+    - "!**/__pycache__/**"
+    - "!**/node_modules/**"
+
+  path_instructions:
+    - path: "clipforge/storage/**"
+      instructions: |
+        - Verify `gdrive.py` strips HTTP `308` from `httplib2.Http.redirect_codes` in `_build_httplib2_http()`, excludes `httplib2.RedirectMissingLocation` from `_is_transient_drive_error()` and retry loops so protocol errors re-raise immediately, and retries only `TRANSIENT_DRIVE_HTTP_STATUS_CODES` without masking OS/auth failures.
+        - Check cross-run `_clipforge_state/` race safety and verify `DriveStateStore` parallel matrix delta merges are idempotent, preserve existing keys, and handle missing or corrupt JSON safely.
+        - Verify `StorageQuotaGuard` capacity/buffer math (`lite_15gb` vs `high_capacity`) and ensure all credential/token writes use `write_private_text` and errors pass through `redact_secrets`.
+
+    - path: "clipforge/uploader/**"
+      instructions: |
+        - Verify YouTube, Instagram, Facebook, and custom REST uploaders enforce `dry_run` without mutating network calls or triggering interactive OAuth when `allow_interactive_oauth=False`.
+        - In `custom_api.py` and HTTP uploaders, verify `validate_http_url` SSRF protections, `is_valid_env_var_name` checks (never accept raw secret tokens in config), and bounded timeouts.
+        - Verify `direct_upload.py` anti-repeat deduplication (`drive_file_id` + `md5_checksum`) and partial-platform retry safety, plus `clipforge.utils.profanity` sanitization and `redact_secrets` on all error messages.
+
+    - path: "clipforge/healer/**"
+      instructions: |
+        - Strictly enforce the `HUMAN_ACTION_REQUIRED` / `AUTH_OR_CONFIG_ERROR` boundary in `classifier.py`: OAuth expiry, missing secrets, cookies, CAPTCHA/bot blocks, and quota/policy failures must never set `should_patch=True` or edit code, while `RedirectMissingLocation` / HTTP protocol bugs must classify as `code_bug` rather than `transient_infra`.
+        - Verify `patcher.py` preserves `PROTECTED_EXACT_PATHS`, `PROTECTED_DIR_PREFIXES`, `PROTECTED_BASENAME_PATTERNS`, and `ALLOWED_DIR_PREFIXES`, rejecting symlink escapes or ambiguous search-and-replace patches.
+        - Verify `agent.py` uses `build_sanitized_subprocess_env`, `scrub_log_text`/`redact_secrets`, enforces the 24h loop lock, and never bypasses the 3-stage verification gate (`py_compile`, `pytest`, `secret_scan`).
+
+    - path: "clipforge/scheduler/**"
+      instructions: |
+        - Explicitly review `id(c)` object-identity overflow filtering in `manager.py` to prevent collisions, dropped items, or duplicates when partitioning fresh `Cclips/` vs `Pclips/` backlog items, and guard against cross-run concurrent state writes.
+        - Check 5 AM edit / 7 AM upload window logic, 10-minute slot cadence, 6/day upload cap, 50/50 `Pclips/` split, and `alerts.py` 7-day backlog alert secret redaction.
+        - Ensure OpenCV/MediaPipe remain lazily imported, paths use `ensure_within_dir` and `sanitize_filename_component`, and Zero-Runner-Storage cleanup runs in `finally` blocks.
+
+    - path: "clipforge/scanner/**"
+      instructions: |
+        - Verify YouTube scanning uses Atom RSS feeds + `yt-dlp` metadata only (never YouTube Data API `search.list`, to preserve upload quota).
+        - Check English audio/language filtering, PO token (`pot_provider`) handling, `dedup.py` consistency, `validate_http_url`, and `chmod_owner_only` on cookie files.
+        - Audit `downloader.py` and `chunker.py` edge cases (`download_ranges` / `ignored_sections`, zero or sub-second durations, bounded disk usage via `ensure_within_dir`, and reliable temp cleanup).
+
+    - path: "clipforge/editor/**"
+      instructions: |
+        - Audit `branding.py` for decompression-bomb guards (`MAX_IMAGE_PIXELS`, `MAX_LOGO_SOURCE_DIMENSION`, `MAX_LOGO_DECODED_BYTES`, `MAX_LOGO_FILE_BYTES`) and safe handling of `0x0`, corrupt, or malformed logo inputs.
+        - Check `music.py` edge cases (missing/empty music pool, short or silent tracks, audio filter normalization) alongside `pipeline.py`, `subtitles.py`, and `facecam.py` edge cases.
+        - Verify list-form `subprocess` calls (never `shell=True`), `escape_ffmpeg_filter_path` escaping, `faster-whisper` word-level timing + profanity filtering, safe no-facecam fallback, and `ensure_within_dir` temp cleanup.
+
+    - path: "clipforge/analytics/**"
+      instructions: |
+        - Verify `custom_api.py`, `server.py`, `aggregator.py`, `instagram.py`, `facebook.py`, and `youtube.py` survive partial-platform failures cleanly (`sync_error` / `not_connected` status without crashing the aggregate snapshot or fabricating demo metrics).
+        - Check SSRF (`validate_http_url`) and auth (`is_valid_env_var_name`, `redact_secrets`) safety, and strict handling of malformed/non-numeric/missing API payloads in `resolve_dot_path` and metric normalizers.
+        - In `server.py`, verify loopback-only CORS (`_allowed_cors_origin`), `MAX_POST_BODY_BYTES` enforcement, `Cache-Control: no-store`, and `X-Content-Type-Options: nosniff`.
+
+    - path: "clipforge/{manual,config,scheduler/alerts}.py"
+      instructions: |
+        - In `scheduler/alerts.py`, verify Gmail SMTP SSL errors and alert bodies pass through `redact_secrets` with safe payload formatting and no credential leakage.
+        - In `manual.py`, verify `validate_http_url` checks, bounded `min_duration`/`max_duration`/`max_clips` validation, `--cleanup-source` handling, and `ensure_within_dir` path safety.
+        - In `config.py`, verify backwards-compatible `.get()` / dataclass defaults for legacy `config.json` schemas and clamping of non-finite (`NaN`/`Inf`) numeric values.
+
+    - path: "clipforge/utils/profanity.py"
+      instructions: |
+        - Preserve single-source-of-truth sanitization across subtitles, titles, descriptions, hashtags, and direct uploads.
+        - Verify strict whole-word (`\b`) matching, Scunthorpe-safe `_SAFE_ALLOWLIST` preservation, valid filter modes (`mask`, `remove`, `off`), and freedom from catastrophic regex backtracking (ReDoS).
+
+    - path: ".github/workflows/**"
+      instructions: |
+        - Verify every stateful, sync, edit, upload, alert, and Pages workflow defines an explicit `concurrency:` lock (`group:` + `cancel-in-progress: false`) to prevent overlapping runs from racing on Drive state or Git branches.
+        - Verify strict public-vs-private isolation guards (`github.event.repository.private == true` on private-only/sync/healer/push jobs, and `private == false` on public Pages/notify jobs), and ensure the `analytics-data` branch push in `analytics-sync.yml` stays strictly private-only and never commits to `main`.
+        - Verify zero `FREELLM_API_KEY` references exist anywhere in workflows, and check least-privilege `permissions:`, pinned commit-SHA `uses:` actions, `umask 077` + `chmod 600` + `if: always()` credential/SSH cleanup, and strict input validation without `${{ }}` inside `run:` blocks.
+
+    - path: "web/src/**"
+      instructions: |
+        - Explicitly review `useRef`/`AbortController` async button-mashing locks and stale tab-switch/unmount guards on async fetches and actions.
+        - Check non-finite (`NaN`/`Infinity`) numeric clamping, magic-byte validation and dimension/size caps on uploaded brand logos, and schema parity with `web/src/types/config.ts`, `web/src/utils/configSchema.ts`, and `web/tests/chaos_schema.test.mjs`.
+        - Verify CORS-free `analytics-data` branch fetch (`contents/analytics_snapshot.json?ref=analytics-data`) with UTF-8 base64 decoding, `oxlint`/`tsc -b` cleanliness, no hardcoded tokens, and no unsafe HTML/DOM injection.
+
+  tools:
+    ruff:
+      enabled: true
+    oxc:
+      enabled: true
+    actionlint:
+      enabled: true
+    zizmor:
+      enabled: true
+    gitleaks:
+      enabled: true
+    yamllint:
+      enabled: true
+    shellcheck:
+      enabled: true
