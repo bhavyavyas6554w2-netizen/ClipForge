@@ -415,3 +415,55 @@ def test_analytics_sync_workflow_analytics_data_branch_strictly_private_only() -
     assert any("actions/upload-artifact" in str(s.get("uses") or "") for s in steps)
     assert "--save-drive" in raw
 
+
+def test_meta_analytics_4xx_json_error_never_leaks_access_token(caplog: pytest.LogCaptureFixture) -> None:
+    import logging
+
+    secret_ig = "EAA" + "SuperSecretIG4xxLeakTest999"
+    secret_fb = "EAA" + "SuperSecretFB4xxLeakTest888"
+
+    def _err_resp(url: str, message: str, code: int) -> requests.Response:
+        resp = requests.Response()
+        resp.status_code = 400
+        resp.reason = "Bad Request"
+        resp.url = url
+        resp._content = json.dumps(
+            {"error": {"message": message, "type": "OAuthException", "code": code}}
+        ).encode("utf-8")
+        return resp
+
+    ig_sess = MagicMock()
+    ig_sess.get.return_value = _err_resp(
+        f"https://graph.facebook.com/v21.0/1?access_token={secret_ig}",
+        f"Token rejected: {secret_ig}",
+        190,
+    )
+    fb_sess = MagicMock()
+    fb_sess.get.return_value = _err_resp(
+        f"https://graph.facebook.com/v21.0/2?access_token={secret_fb}",
+        f"Invalid token: {secret_fb}",
+        190,
+    )
+
+    with caplog.at_level(logging.DEBUG):
+        st_ig, _ = fetch_instagram_analytics(
+            UploaderConfig(instagram_access_token=secret_ig, instagram_ig_user_id="1"),
+            http_session=ig_sess,
+        )
+        st_fb, _ = fetch_facebook_analytics(
+            UploaderConfig(facebook_access_token=secret_fb, facebook_page_id="2"),
+            http_session=fb_sess,
+        )
+
+    assert "code=190" in (st_ig.error or "")
+    assert "Token rejected:" in (st_ig.error or "")
+    assert secret_ig not in (st_ig.error or "")
+
+    assert "code=190" in (st_fb.error or "")
+    assert "Invalid token:" in (st_fb.error or "")
+    assert secret_fb not in (st_fb.error or "")
+
+    assert secret_ig not in caplog.text
+    assert secret_fb not in caplog.text
+
+

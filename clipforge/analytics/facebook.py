@@ -8,10 +8,13 @@ from typing import Any
 
 import requests
 
-from clipforge.analytics.instagram import _graph_get_kwargs
+from clipforge.analytics.instagram import (
+    _format_graph_error,
+    _graph_get_kwargs,
+    _safe_graph_get as _shared_safe_graph_get,
+)
 from clipforge.analytics.models import ConnectedSourceStatus
 from clipforge.config import UploaderConfig
-from clipforge.security import redact_secrets
 
 logger = logging.getLogger(__name__)
 
@@ -25,15 +28,14 @@ def _safe_graph_get(
     timeout: int,
     token: str = "",
 ) -> dict[str, Any]:
-    try:
-        kwargs = _graph_get_kwargs(http, token, params, timeout) if token else {"params": params, "timeout": timeout}
-        resp = http.get(url, **kwargs)
-        resp.raise_for_status()
-        data = resp.json()
-        return data if isinstance(data, dict) else {}
-    except Exception as exc:
-        logger.debug("Facebook Graph API GET %s skipped: %s", redact_secrets(url, [token]), redact_secrets(str(exc), [token]))
-        return {}
+    return _shared_safe_graph_get(
+        http,
+        url,
+        params,
+        timeout,
+        token=token,
+        platform_label="Facebook",
+    )
 
 
 def _extract_video_insights(payload: dict[str, Any]) -> dict[str, Any]:
@@ -70,6 +72,7 @@ def fetch_facebook_analytics(
     timeout = uploader_cfg.request_timeout_seconds
     base = f"{GRAPH_BASE_URL}/{api_ver}/{page_id}"
 
+    page_resp: Any = None
     try:
         req_kwargs = _graph_get_kwargs(
             http,
@@ -82,14 +85,18 @@ def fetch_facebook_analytics(
         raw_page = page_resp.json()
         if not isinstance(raw_page, dict):
             raise ValueError("Facebook Graph API page payload is not a JSON object")
+        if isinstance(raw_page.get("error"), dict):
+            raise ValueError("Facebook Graph API returned an error response")
         page_info = raw_page
     except Exception as exc:
+        safe_err = _format_graph_error(exc, response=page_resp, token=token)
+        logger.warning("Facebook Analytics fetch failed for %s: %s", page_id, safe_err)
         return (
             ConnectedSourceStatus(
                 connected=False,
                 status="sync_error",
                 account_id=page_id,
-                error=redact_secrets(str(exc), [token]),
+                error=safe_err,
             ),
             None,
         )

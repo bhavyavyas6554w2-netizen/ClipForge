@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -35,14 +36,73 @@ def _graph_get_kwargs(http: Any, token: str, params: dict[str, Any], timeout: in
     return {"params": {**clean_params, "access_token": token}, "timeout": timeout}
 
 
+def _extract_meta_error_details(payload: Any) -> str:
+    """Extract formatted Meta Graph API error details (code, subcode, type, message) from JSON."""
+    if not isinstance(payload, dict):
+        return ""
+    err_obj = payload.get("error")
+    if not isinstance(err_obj, dict):
+        return ""
+
+    meta_parts: list[str] = []
+    err_code = err_obj.get("code")
+    if isinstance(err_code, (int, str)) and not isinstance(err_code, bool) and str(err_code).strip():
+        meta_parts.append(f"code={str(err_code).strip()}")
+    err_subcode = err_obj.get("error_subcode")
+    if isinstance(err_subcode, (int, str)) and not isinstance(err_subcode, bool) and str(err_subcode).strip():
+        meta_parts.append(f"subcode={str(err_subcode).strip()}")
+    err_type = err_obj.get("type")
+    if isinstance(err_type, str) and err_type.strip():
+        meta_parts.append(f"type={err_type.strip()}")
+
+    err_msg = err_obj.get("message")
+    msg_str = err_msg.strip() if isinstance(err_msg, str) and err_msg.strip() else ""
+    if not meta_parts and not msg_str:
+        return ""
+
+    header = f"Meta Graph API ({', '.join(meta_parts)})" if meta_parts else "Meta Graph API"
+    return f"{header}: {msg_str}" if msg_str else header
+
+
+def _format_graph_error(
+    exc: Exception,
+    response: Any = None,
+    token: str = "",
+) -> str:
+    """Format a Meta Graph API exception with redacted JSON error.message and error.code."""
+    base_msg = str(exc).strip() or type(exc).__name__
+    resp = getattr(exc, "response", None)
+    if resp is None:
+        resp = response
+
+    detail = ""
+    if resp is not None:
+        payload: Any = None
+        try:
+            payload = resp.json()
+        except Exception:
+            raw_text = getattr(resp, "text", None)
+            if isinstance(raw_text, str) and raw_text.strip():
+                try:
+                    payload = json.loads(raw_text)
+                except Exception:
+                    payload = None
+        detail = _extract_meta_error_details(payload)
+
+    combined = f"{base_msg} | {detail}" if detail else base_msg
+    return redact_secrets(combined, [token])
+
+
 def _safe_graph_get(
     http: Any,
     url: str,
     params: dict[str, Any],
     timeout: int,
     token: str = "",
+    platform_label: str = "Instagram",
 ) -> dict[str, Any]:
     """Perform a Meta Graph API GET request, returning {} on non-fatal insight metric failures."""
+    resp: Any = None
     try:
         kwargs = _graph_get_kwargs(http, token, params, timeout) if token else {"params": params, "timeout": timeout}
         resp = http.get(url, **kwargs)
@@ -50,7 +110,8 @@ def _safe_graph_get(
         data = resp.json()
         return data if isinstance(data, dict) else {}
     except Exception as exc:
-        logger.debug("Instagram Graph API GET %s skipped: %s", redact_secrets(url, [token]), redact_secrets(str(exc), [token]))
+        safe_err = _format_graph_error(exc, response=resp, token=token)
+        logger.debug("%s Graph API GET %s skipped: %s", platform_label, redact_secrets(url, [token]), safe_err)
         return {}
 
 
@@ -101,6 +162,7 @@ def fetch_instagram_analytics(
     timeout = uploader_cfg.request_timeout_seconds
     base = f"{GRAPH_BASE_URL}/{api_ver}/{ig_id}"
 
+    profile_resp: Any = None
     try:
         req_kwargs = _graph_get_kwargs(
             http,
@@ -113,14 +175,18 @@ def fetch_instagram_analytics(
         raw_profile = profile_resp.json()
         if not isinstance(raw_profile, dict):
             raise ValueError("Instagram Graph API profile payload is not a JSON object")
+        if isinstance(raw_profile.get("error"), dict):
+            raise ValueError("Instagram Graph API returned an error response")
         profile = raw_profile
     except Exception as exc:
+        safe_err = _format_graph_error(exc, response=profile_resp, token=token)
+        logger.warning("Instagram Analytics fetch failed for %s: %s", ig_id, safe_err)
         return (
             ConnectedSourceStatus(
                 connected=False,
                 status="sync_error",
                 account_id=ig_id,
-                error=redact_secrets(str(exc), [token]),
+                error=safe_err,
             ),
             None,
         )

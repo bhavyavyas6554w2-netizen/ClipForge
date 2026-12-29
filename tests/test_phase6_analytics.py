@@ -568,3 +568,76 @@ def test_custom_platform_analytics_dot_path_and_rollup(monkeypatch: Any) -> None
         + snap["facebook"]["kpis"]["views"]["value"]
         + 12500
     )
+
+
+def test_meta_4xx_error_includes_code_and_message_without_token_leak(caplog: Any) -> None:
+    import logging
+    import requests as req_lib
+
+    secret_ig = "EAA" + "SecretIGMetaToken1234567890"
+    secret_fb = "EAA" + "SecretFBMetaToken0987654321"
+
+    def _make_400_resp(url: str, payload: dict[str, Any]) -> req_lib.Response:
+        resp = req_lib.Response()
+        resp.status_code = 400
+        resp.reason = "Bad Request"
+        resp.url = url
+        resp._content = json.dumps(payload).encode("utf-8")
+        return resp
+
+    ig_http = MagicMock()
+    ig_http.get.return_value = _make_400_resp(
+        f"https://graph.facebook.com/v21.0/ig_123?access_token={secret_ig}",
+        {
+            "error": {
+                "message": f"Invalid OAuth access token {secret_ig} for account",
+                "type": "OAuthException",
+                "code": 190,
+                "error_subcode": 463,
+            }
+        },
+    )
+
+    fb_http = MagicMock()
+    fb_mock_resp = MagicMock()
+    fb_mock_resp.status_code = 400
+    fb_mock_resp.json.return_value = {
+        "error": {
+            "message": "(#100) Tried accessing nonexisting field (fan_count)",
+            "type": "OAuthException",
+            "code": 100,
+        }
+    }
+    fb_mock_resp.raise_for_status.side_effect = req_lib.HTTPError("400 Client Error: Bad Request")
+    fb_http.get.return_value = fb_mock_resp
+
+    with caplog.at_level(logging.DEBUG):
+        ig_st, ig_data = fetch_instagram_analytics(
+            UploaderConfig(instagram_access_token=secret_ig, instagram_ig_user_id="ig_123"),
+            http_session=ig_http,
+        )
+        fb_st, fb_data = fetch_facebook_analytics(
+            UploaderConfig(facebook_access_token=secret_fb, facebook_page_id="fb_456"),
+            http_session=fb_http,
+        )
+
+    assert ig_data is None
+    assert ig_st.connected is False
+    assert ig_st.status == "sync_error"
+    assert ig_st.error is not None
+    assert "code=190" in ig_st.error
+    assert "subcode=463" in ig_st.error
+    assert "Invalid OAuth access token" in ig_st.error
+    assert secret_ig not in ig_st.error
+
+    assert fb_data is None
+    assert fb_st.connected is False
+    assert fb_st.status == "sync_error"
+    assert fb_st.error is not None
+    assert "code=100" in fb_st.error
+    assert "Tried accessing nonexisting field (fan_count)" in fb_st.error
+    assert secret_fb not in fb_st.error
+
+    assert secret_ig not in caplog.text
+    assert secret_fb not in caplog.text
+
