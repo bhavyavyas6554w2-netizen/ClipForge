@@ -1,18 +1,17 @@
 import {
-  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
-import { motion } from 'framer-motion';
-import { Check, Pipette } from 'lucide-react';
+import { motion, useReducedMotion } from 'framer-motion';
+import { Pipette } from 'lucide-react';
 import {
   FONT_PRESETS,
   SUBTITLE_ANIMATIONS,
   SUBTITLE_FILTERS,
   SUBTITLE_POSITIONS,
   SUBTITLE_WEIGHTS,
-  type FontPresetMeta,
 } from '../../data/presets';
 import type {
   ClipForgeConfig,
@@ -20,8 +19,15 @@ import type {
   SubtitlePosition,
   SubtitleWeight,
 } from '../../types/config';
-import { TACTILE_TAP } from '../../utils/motion';
+import {
+  TACTILE_PRESS_SPRING,
+  captureOriginRect,
+  type ModalOriginRect,
+} from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { RollingNumber, StaggerItem, StaggerReveal, TactileButton } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   FieldLabel,
   FrostedModal,
@@ -46,16 +52,6 @@ const QUICK_COLOR_SWATCHES = [
   '#A855F7',
   '#000000',
 ];
-
-const FONT_CATEGORIES = [
-  'All',
-  'Geometric',
-  'Display',
-  'Condensed',
-  'Comic',
-  'Editorial',
-  'Mono',
-] as const;
 
 function clamp(v: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, v));
@@ -134,34 +130,23 @@ function hsvToRgb(h: number, s: number, v: number): { r: number; g: number; b: n
   };
 }
 
-function pickInlineItems<T>(all: T[], isSelected: (item: T) => boolean, limit = 6): T[] {
-  const head = all.slice(0, limit);
-  if (head.some(isSelected)) return head;
-  const active = all.find(isSelected);
-  if (!active || head.length === 0) return head;
-  return [...head.slice(0, limit - 1), active];
-}
-
 export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
   const { subtitles } = config.editor;
   const targetW = config.editor.target_width || 1080;
   const targetH = config.editor.target_height || 1920;
 
-  const [fontsModalOpen, setFontsModalOpen] = useState(false);
-  const [animsModalOpen, setAnimsModalOpen] = useState(false);
-  const [filtersModalOpen, setFiltersModalOpen] = useState(false);
   const [colorModalTarget, setColorModalTarget] = useState<'primary' | 'highlight' | null>(null);
   const [lastColorTarget, setLastColorTarget] = useState<'primary' | 'highlight'>('highlight');
+  const [colorModalOrigin, setColorModalOrigin] = useState<ModalOriginRect | null>(null);
   const [colorModalSession, setColorModalSession] = useState(0);
 
-  const openColorModal = (target: 'primary' | 'highlight') => {
+  const openColorModal = (target: 'primary' | 'highlight', originRect: ModalOriginRect | null) => {
     setLastColorTarget(target);
+    setColorModalOrigin(originRect);
     setColorModalTarget(target);
     setColorModalSession((s) => s + 1);
   };
 
-  const [fontCategory, setFontCategory] = useState<string>('All');
-  const [filterScope, setFilterScope] = useState<'all' | 'spec' | 'core'>('all');
   const [blockedWordsDraft, setBlockedWordsDraft] = useState<string | null>(null);
 
   const updateSubtitles = (patch: Partial<typeof subtitles>) => {
@@ -173,30 +158,6 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
       },
     }));
   };
-
-  const inlineFonts = useMemo(
-    () => pickInlineItems(FONT_PRESETS, (f) => f.preset_name === subtitles.font, 6),
-    [subtitles.font],
-  );
-  const inlineAnims = useMemo(
-    () => pickInlineItems(SUBTITLE_ANIMATIONS, (a) => a.id === subtitles.animation, 6),
-    [subtitles.animation],
-  );
-  const inlineFilters = useMemo(
-    () => pickInlineItems(SUBTITLE_FILTERS, (f) => f.id === subtitles.filter, 6),
-    [subtitles.filter],
-  );
-
-  const modalFonts: FontPresetMeta[] =
-    fontCategory === 'All'
-      ? FONT_PRESETS
-      : FONT_PRESETS.filter((f) => f.category === fontCategory);
-
-  const modalFilters = SUBTITLE_FILTERS.filter((f) => {
-    if (filterScope === 'spec') return f.tier === 'spec_core' || f.tier === 'spec_overlay';
-    if (filterScope === 'core') return f.tier === 'spec_core' || f.tier === 'mvp_core';
-    return true;
-  });
 
   const resolvedPosition = SUBTITLE_POSITIONS.find((p) => p.id === subtitles.position);
   const xPercent =
@@ -243,36 +204,28 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
         }
       />
 
-      <div className={!subtitles.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'}>
-        {/* Card 1: Font Preset Gallery (6 Inline + See More 20) */}
-        <StudioCard
-          title="Font Preset Gallery"
-          rightSlot={
-            <button
-              type="button"
-              onClick={() => setFontsModalOpen(true)}
-              className="cursor-pointer rounded-full border border-border bg-accent px-3.5 py-1 text-xs font-medium text-[var(--cf-text-secondary)] transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
-            >
-              See More ({FONT_PRESETS.length})
-            </button>
-          }
-        >
-          <div
-            className="grid grid-cols-2 gap-3 sm:grid-cols-3"
-            role="radiogroup"
-            aria-label="Font presets"
-          >
-            {inlineFonts.map((font) => {
+      <StaggerReveal
+        className={`transition-opacity duration-200 ${
+          !subtitles.enabled ? 'pointer-events-none space-y-5 opacity-45' : 'space-y-5'
+        }`}
+      >
+        {/* Card 1: Font Preset Gallery (All 20 in 2x3 Horizontal Scroll Grid) */}
+        <StaggerItem>
+        <StudioCard title="Font Preset Gallery">
+          <HorizontalThreeColTrack rows={2} ariaLabel="Font presets">
+            {FONT_PRESETS.map((font) => {
               const selected = subtitles.font === font.preset_name;
               return (
-                <button
+                <CircularSelectButton
                   key={font.slug}
-                  type="button"
+                  selected={selected}
+                  title={font.preset_name}
                   data-testid={`font-preset-${font.slug}`}
                   onClick={() => updateSubtitles({ font: font.preset_name })}
-                  className={`cursor-pointer rounded-2xl border p-4 text-center transition-all active:scale-95 ${
+                  contentClassName="block w-full min-w-0"
+                  className={`min-w-0 cursor-pointer rounded-2xl border p-3 text-center transition-[border-color,box-shadow,color] duration-200 sm:p-4 ${
                     selected
-                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                      ? 'border-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
                       : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
                   }`}
                 >
@@ -283,19 +236,21 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
                     CLUTCH!
                   </div>
                   <div
-                    className={`mt-1.5 truncate text-[11px] font-medium ${
+                    className={`mt-1.5 truncate text-[11px] font-medium transition-colors duration-200 ${
                       selected ? 'text-primary-foreground/80' : 'text-[var(--cf-text-secondary)]'
                     }`}
                   >
                     {font.preset_name}
                   </div>
-                </button>
+                </CircularSelectButton>
               );
             })}
-          </div>
+          </HorizontalThreeColTrack>
         </StudioCard>
+        </StaggerItem>
 
         {/* Card 2: Caption Sizing, Position & Color Inks */}
+        <StaggerItem>
         <StudioCard title="Caption Sizing & Appearance">
           <div className="space-y-5">
             {/* Font Size & Max Words */}
@@ -366,7 +321,7 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
                     <FieldLabel htmlFor="caption-x-input">X Position</FieldLabel>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {xPixel}px
+                        <RollingNumber value={`${xPixel}px`} />
                       </span>
                       <div className="inline-flex items-center rounded-full border border-border bg-accent px-2 py-0.5">
                         <input
@@ -417,7 +372,7 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
                     <FieldLabel htmlFor="caption-y-input">Y Position</FieldLabel>
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
-                        {yPixel}px
+                        <RollingNumber value={`${yPixel}px`} />
                       </span>
                       <div className="inline-flex items-center rounded-full border border-border bg-accent px-2 py-0.5">
                         <input
@@ -476,97 +431,79 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
                 label="Primary Text Color"
                 hexValue={subtitles.primary_color}
                 onSelect={(hex) => updateSubtitles({ primary_color: hex })}
-                onOpenCustomPicker={() => openColorModal('primary')}
+                onOpenCustomPicker={(rect) => openColorModal('primary', rect)}
               />
               <ColorSwatchRow
                 label="Active Highlight Color"
                 hexValue={subtitles.highlight_color}
                 onSelect={(hex) => updateSubtitles({ highlight_color: hex })}
-                onOpenCustomPicker={() => openColorModal('highlight')}
+                onOpenCustomPicker={(rect) => openColorModal('highlight', rect)}
               />
             </div>
           </div>
         </StudioCard>
+        </StaggerItem>
 
-        {/* Card 3: Text Animation Effects (6 Inline + See More 10) */}
-        <StudioCard
-          title="Text Animation Effects"
-          rightSlot={
-            <button
-              type="button"
-              onClick={() => setAnimsModalOpen(true)}
-              className="cursor-pointer rounded-full border border-border bg-accent px-3.5 py-1 text-xs font-medium text-[var(--cf-text-secondary)] transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
-            >
-              See More ({SUBTITLE_ANIMATIONS.length})
-            </button>
-          }
-        >
-          <div
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
-            role="radiogroup"
-            aria-label="Text Animation Effects"
-          >
-            {inlineAnims.map((anim) => {
-              const selected = subtitles.animation === anim.id;
-              return (
-                <button
-                  key={anim.id}
-                  type="button"
-                  data-testid={`subtitle-anim-${anim.id}`}
-                  onClick={() => updateSubtitles({ animation: anim.id })}
-                  className={`cursor-pointer truncate rounded-full border px-3.5 py-2 text-xs font-medium transition-all ${
-                    selected
-                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
-                      : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
-                  }`}
-                >
-                  {anim.label}
-                </button>
-              );
-            })}
+        {/* Card 3: Text Animation Effects & Visual Filters (Merged Single Card, 1x3 Horizontal Scroll Rows) */}
+        <StaggerItem>
+        <StudioCard title="Text Animation Effects">
+          <div className="space-y-4 sm:space-y-5">
+            <HorizontalThreeColTrack rows={1} ariaLabel="Text Animation Effects">
+              {SUBTITLE_ANIMATIONS.map((anim) => {
+                const selected = subtitles.animation === anim.id;
+                return (
+                  <CircularSelectButton
+                    key={anim.id}
+                    selected={selected}
+                    title={anim.label}
+                    data-testid={`subtitle-anim-${anim.id}`}
+                    onClick={() => updateSubtitles({ animation: anim.id })}
+                    contentClassName="block w-full truncate"
+                    className={`min-w-0 cursor-pointer rounded-full border px-3.5 py-2 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
+                      selected
+                        ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                        : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                    }`}
+                  >
+                    {anim.label}
+                  </CircularSelectButton>
+                );
+              })}
+            </HorizontalThreeColTrack>
+
+            <div className="border-t border-border pt-4 sm:pt-5">
+              <h2 className="mb-4 text-[16px] leading-[22px] font-semibold tracking-[-0.01em] text-foreground sm:mb-5">
+                Visual Filters
+              </h2>
+              <HorizontalThreeColTrack rows={1} ariaLabel="Visual Filters">
+                {SUBTITLE_FILTERS.map((filt) => {
+                  const selected = subtitles.filter === filt.id;
+                  return (
+                    <CircularSelectButton
+                      key={filt.id}
+                      selected={selected}
+                      title={filt.label}
+                      data-testid={`subtitle-filter-${filt.id}`}
+                      onClick={() => updateSubtitles({ filter: filt.id })}
+                      contentClassName="block w-full truncate"
+                      className={`min-w-0 cursor-pointer rounded-full border px-3.5 py-2 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
+                        selected
+                          ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                          : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                      }`}
+                    >
+                      {filt.label}
+                    </CircularSelectButton>
+                  );
+                })}
+              </HorizontalThreeColTrack>
+            </div>
           </div>
         </StudioCard>
-
-        {/* Card 4: Visual Filters (6 Inline + See More 15) */}
-        <StudioCard
-          title="Visual Filters"
-          rightSlot={
-            <button
-              type="button"
-              onClick={() => setFiltersModalOpen(true)}
-              className="cursor-pointer rounded-full border border-border bg-accent px-3.5 py-1 text-xs font-medium text-[var(--cf-text-secondary)] transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
-            >
-              See More ({SUBTITLE_FILTERS.length})
-            </button>
-          }
-        >
-          <div
-            className="grid grid-cols-2 gap-2.5 sm:grid-cols-3"
-            role="radiogroup"
-            aria-label="Visual Filters"
-          >
-            {inlineFilters.map((filt) => {
-              const selected = subtitles.filter === filt.id;
-              return (
-                <button
-                  key={filt.id}
-                  type="button"
-                  data-testid={`subtitle-filter-${filt.id}`}
-                  onClick={() => updateSubtitles({ filter: filt.id })}
-                  className={`cursor-pointer truncate rounded-full border px-3.5 py-2 text-xs font-medium transition-all ${
-                    selected
-                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
-                      : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
-                  }`}
-                >
-                  {filt.label}
-                </button>
-              );
-            })}
-          </div>
-        </StudioCard>
+        </StaggerItem>
 
         {/* Card 5: Subtitle Engine & Font Directory */}
+        <StaggerItem>
         <StudioCard title="Subtitle Engine & Font Directory">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
@@ -585,11 +522,12 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
               <FieldLabel htmlFor="subtitles-whisper-model" hint="Leave empty to inherit">
                 Whisper Model Override
               </FieldLabel>
-              <select
+              <StudioSelect
                 id="subtitles-whisper-model"
+                aria-label="Whisper Model Override"
                 value={subtitles.whisper_model ?? ''}
-                onChange={(e) => {
-                  const val = e.target.value.trim();
+                onChange={(rawVal) => {
+                  const val = rawVal.trim();
                   onChange((prev) => {
                     const nextSub = { ...prev.editor.subtitles };
                     if (!val) {
@@ -600,20 +538,22 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
                     return { ...prev, editor: { ...prev.editor, subtitles: nextSub } };
                   });
                 }}
-                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs font-medium text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                <option value="">Inherit from moments ({config.moments.whisper_model})</option>
-                <option value="tiny">tiny (fastest CPU)</option>
-                <option value="base">base (balanced)</option>
-                <option value="small">small (higher accuracy)</option>
-                <option value="medium">medium</option>
-                <option value="large-v3">large-v3</option>
-              </select>
+                options={[
+                  { value: '', label: `Inherit from moments (${config.moments.whisper_model})` },
+                  { value: 'tiny', label: 'tiny (fastest CPU)' },
+                  { value: 'base', label: 'base (balanced)' },
+                  { value: 'small', label: 'small (higher accuracy)' },
+                  { value: 'medium', label: 'medium' },
+                  { value: 'large-v3', label: 'large-v3' },
+                ]}
+              />
             </div>
           </div>
         </StudioCard>
+        </StaggerItem>
 
         {/* Card 6: Brand-Safe Profanity & Adult Filter */}
+        <StaggerItem>
         <StudioCard
           title="Brand-Safe Profanity & Adult Filter"
           description="Masks or strips swears and adult/NSFW terms across burned-in captions, titles, descriptions, and hashtags (keeps karaoke timing synced)."
@@ -669,237 +609,14 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
             </div>
           </div>
         </StudioCard>
-      </div>
+        </StaggerItem>
+      </StaggerReveal>
 
-      {/* Modal 1: 20 Font Preset Catalog */}
-      <FrostedModal
-        open={fontsModalOpen}
-        onClose={() => setFontsModalOpen(false)}
-        title={`Font Preset Gallery (${FONT_PRESETS.length} Verified)`}
-        subtitle="Select a verified typeface from clipforge/editor/fonts.py."
-        maxWidthClass="max-w-[780px]"
-      >
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Font categories">
-            {FONT_CATEGORIES.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setFontCategory(cat)}
-                className={`cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                  fontCategory === cat
-                    ? 'bg-primary text-primary-foreground'
-                    : 'border border-border bg-accent text-[var(--cf-text-secondary)] hover:text-foreground'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-
-          <div className="cf-scroll grid max-h-[58vh] grid-cols-2 gap-3 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-4">
-            {modalFonts.map((font) => {
-              const selected = subtitles.font === font.preset_name;
-              return (
-                <button
-                  key={font.slug}
-                  type="button"
-                  onClick={() => {
-                    updateSubtitles({ font: font.preset_name });
-                    setFontsModalOpen(false);
-                  }}
-                  className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-3.5 text-left transition-all ${
-                    selected
-                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.18)]'
-                      : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-1.5">
-                    <span
-                      className={`truncate text-[11px] font-medium ${
-                        selected ? 'text-primary-foreground/85' : 'text-[var(--cf-text-secondary)]'
-                      }`}
-                    >
-                      {font.preset_name}
-                    </span>
-                    {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
-                  </div>
-                  <div
-                    className="my-2 truncate text-lg font-bold tracking-tight"
-                    style={{ fontFamily: font.cssFamily }}
-                  >
-                    CLUTCH!
-                  </div>
-                  <div className="flex items-center justify-between gap-1">
-                    <span
-                      className={`text-[10px] ${
-                        selected ? 'text-primary-foreground/75' : 'text-muted-foreground'
-                      }`}
-                    >
-                      {font.category}
-                    </span>
-                    {font.preset_name === 'Cinzel' && (
-                      <span
-                        className={`rounded-full px-1.5 py-0.5 font-mono text-[9px] ${
-                          selected ? 'bg-primary-foreground/20' : 'bg-background text-foreground'
-                        }`}
-                      >
-                        20th
-                      </span>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </FrostedModal>
-
-      {/* Modal 2: 10 Text Animations Catalog */}
-      <FrostedModal
-        open={animsModalOpen}
-        onClose={() => setAnimsModalOpen(false)}
-        title={`Text Animation Effects (${SUBTITLE_ANIMATIONS.length})`}
-        subtitle="Word-level karaoke/pop and ASS line-entry animations."
-        maxWidthClass="max-w-[740px]"
-      >
-        <div className="cf-scroll grid max-h-[60vh] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2">
-          {SUBTITLE_ANIMATIONS.map((anim) => {
-            const selected = subtitles.animation === anim.id;
-            return (
-              <button
-                key={anim.id}
-                type="button"
-                onClick={() => {
-                  updateSubtitles({ animation: anim.id });
-                  setAnimsModalOpen(false);
-                }}
-                className={`flex cursor-pointer flex-col rounded-2xl border p-4 text-left transition-all ${
-                  selected
-                    ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.18)]'
-                    : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold">{anim.label}</span>
-                  <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
-                      selected
-                        ? 'bg-primary-foreground/15 text-primary-foreground'
-                        : 'border border-border bg-background text-muted-foreground'
-                    }`}
-                  >
-                    {anim.wordLevel ? 'Word-Level' : 'Line Entry'}
-                  </span>
-                </div>
-                <span
-                  className={`mt-1 font-mono text-[10px] ${
-                    selected ? 'text-primary-foreground/75' : 'text-muted-foreground'
-                  }`}
-                >
-                  {anim.id}
-                </span>
-                <p
-                  className={`mt-1.5 text-[11px] leading-snug ${
-                    selected ? 'text-primary-foreground/85' : 'text-[var(--cf-text-secondary)]'
-                  }`}
-                >
-                  {anim.description}
-                </p>
-              </button>
-            );
-          })}
-        </div>
-      </FrostedModal>
-
-      {/* Modal 3: 15 Visual Filters Catalog */}
-      <FrostedModal
-        open={filtersModalOpen}
-        onClose={() => setFiltersModalOpen(false)}
-        title={`Visual Filters (${SUBTITLE_FILTERS.length})`}
-        subtitle="Core FFmpeg/ASS styles and optional heavy overlay renderer effects."
-        maxWidthClass="max-w-[780px]"
-      >
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                ['all', `All (${SUBTITLE_FILTERS.length})`],
-                ['spec', '12 Spec Filters'],
-                ['core', 'Core ASS'],
-              ] as const
-            ).map(([scopeKey, label]) => (
-              <button
-                key={scopeKey}
-                type="button"
-                onClick={() => setFilterScope(scopeKey)}
-                className={`cursor-pointer rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                  filterScope === scopeKey
-                    ? 'bg-primary text-primary-foreground'
-                    : 'border border-border bg-accent text-[var(--cf-text-secondary)] hover:text-foreground'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <div className="cf-scroll grid max-h-[58vh] grid-cols-1 gap-3 overflow-y-auto pr-1 sm:grid-cols-2 lg:grid-cols-3">
-            {modalFilters.map((filt) => {
-              const selected = subtitles.filter === filt.id;
-              return (
-                <button
-                  key={filt.id}
-                  type="button"
-                  onClick={() => {
-                    updateSubtitles({ filter: filt.id });
-                    setFiltersModalOpen(false);
-                  }}
-                  className={`flex cursor-pointer flex-col rounded-2xl border p-3.5 text-left transition-all ${
-                    selected
-                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.18)]'
-                      : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-1.5">
-                    <span className="text-xs font-semibold">{filt.label}</span>
-                    {filt.tier === 'spec_overlay' && (
-                      <span
-                        className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[9px] ${
-                          selected
-                            ? 'bg-primary-foreground/15 text-primary-foreground'
-                            : 'border border-border bg-background text-muted-foreground'
-                        }`}
-                      >
-                        Overlay
-                      </span>
-                    )}
-                  </div>
-                  <span
-                    className={`mt-1 font-mono text-[10px] ${
-                      selected ? 'text-primary-foreground/75' : 'text-muted-foreground'
-                    }`}
-                  >
-                    {filt.id}
-                  </span>
-                  <p
-                    className={`mt-1.5 text-[11px] leading-snug ${
-                      selected ? 'text-primary-foreground/85' : 'text-[var(--cf-text-secondary)]'
-                    }`}
-                  >
-                    {filt.description}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </FrostedModal>
-
-      {/* Modal 4: Custom Caption Ink Picker Modal */}
+      {/* Custom Caption Ink Picker Modal */}
       <CustomColorPickerModal
         open={colorModalTarget !== null}
         sessionId={colorModalSession}
+        originRect={colorModalOrigin}
         target={colorModalTarget ?? lastColorTarget}
         initialHex={
           (colorModalTarget ?? lastColorTarget) === 'primary'
@@ -921,6 +638,33 @@ export function SubtitlesPanel({ config, onChange }: SubtitlesPanelProps) {
   );
 }
 
+function HorizontalThreeColTrack({
+  rows = 1,
+  ariaLabel,
+  children,
+}: {
+  rows?: 1 | 2;
+  ariaLabel: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="@container">
+      <div className="cf-scroll -mx-3 -mt-3 overflow-x-auto overflow-y-hidden overscroll-x-contain pl-3 pt-3 pb-3">
+        <div
+          role="radiogroup"
+          aria-label={ariaLabel}
+          className={`grid w-max grid-flow-col gap-3 pr-3 ${
+            rows === 2 ? 'auto-rows-fr grid-rows-2' : 'grid-rows-1'
+          }`}
+          style={{ gridAutoColumns: 'calc((100cqi - 24px) / 3)' }}
+        >
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ColorSwatchRow({
   label,
   hexValue,
@@ -930,53 +674,72 @@ function ColorSwatchRow({
   label: string;
   hexValue: string;
   onSelect: (hex: string) => void;
-  onOpenCustomPicker: () => void;
+  onOpenCustomPicker: (originRect: ModalOriginRect | null) => void;
 }) {
   const normalized = hexValue.toUpperCase();
+  const prefersReduced = useReducedMotion();
   return (
     <div className="flex flex-col gap-2.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-muted-foreground">{label}</span>
-        <button
+        <motion.button
           type="button"
-          onClick={onOpenCustomPicker}
+          whileTap={!prefersReduced ? { scale: 0.94 } : undefined}
+          transition={TACTILE_PRESS_SPRING}
+          onClick={(e) => onOpenCustomPicker(captureOriginRect(e.currentTarget))}
           className="cursor-pointer rounded-full border border-border bg-accent px-2.5 py-0.5 font-mono text-[11px] text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
         >
           {normalized}
-        </button>
+        </motion.button>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
         {QUICK_COLOR_SWATCHES.map((hex) => {
           const active = normalized === hex;
           return (
-            <button
+            <motion.button
               key={`${label}-${hex}`}
               type="button"
               aria-label={`Set ${label} ${hex}`}
+              whileTap={!prefersReduced ? { scale: 0.84 } : undefined}
+              whileHover={!prefersReduced ? { scale: 1.12 } : undefined}
+              transition={TACTILE_PRESS_SPRING}
               onClick={() => onSelect(hex)}
               style={{ backgroundColor: hex }}
-              className={`h-5 w-5 cursor-pointer rounded-full border transition-transform hover:scale-110 ${
+              className={`relative h-5 w-5 cursor-pointer rounded-full border ${
                 active
-                  ? 'border-foreground ring-2 ring-foreground/45'
+                  ? 'border-foreground'
                   : 'border-black/25 dark:border-white/25'
               }`}
-            />
+            >
+              {active && (
+                <motion.span
+                  aria-hidden="true"
+                  initial={prefersReduced ? false : { scale: 0.65, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={TACTILE_PRESS_SPRING}
+                  className="pointer-events-none absolute -inset-[3px] rounded-full ring-2 ring-foreground/50"
+                />
+              )}
+            </motion.button>
           );
         })}
-        <button
+        <motion.button
           type="button"
           aria-label={`Open custom picker for ${label}`}
-          onClick={onOpenCustomPicker}
+          whileTap={!prefersReduced ? { scale: 0.86 } : undefined}
+          whileHover={!prefersReduced ? { scale: 1.12 } : undefined}
+          transition={TACTILE_PRESS_SPRING}
+          onClick={(e) => onOpenCustomPicker(captureOriginRect(e.currentTarget))}
           style={{
             background:
               'conic-gradient(from 0deg, #ef4444, #f97316, #ffe600, #4ade80, #38bdf8, #a855f7, #fb7185, #ef4444)',
           }}
-          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-white/30 transition-transform hover:scale-110"
+          className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full border border-white/30"
         >
           <span className="flex h-3.5 w-3.5 items-center justify-center rounded-full bg-background/85 text-foreground">
             <Pipette className="h-2.5 w-2.5" />
           </span>
-        </button>
+        </motion.button>
       </div>
     </div>
   );
@@ -985,6 +748,7 @@ function ColorSwatchRow({
 function CustomColorPickerModal({
   open,
   sessionId,
+  originRect,
   target,
   initialHex,
   onClose,
@@ -992,6 +756,7 @@ function CustomColorPickerModal({
 }: {
   open: boolean;
   sessionId: number;
+  originRect: ModalOriginRect | null;
   target: 'primary' | 'highlight';
   initialHex: string;
   onClose: () => void;
@@ -1001,6 +766,7 @@ function CustomColorPickerModal({
     <FrostedModal
       open={open}
       onClose={onClose}
+      originRect={originRect}
       title={`Custom Caption Ink — ${
         target === 'primary' ? 'Primary Text Color' : 'Active Highlight Color'
       }`}
@@ -1166,31 +932,47 @@ function ColorPickerModalContent({
 
       {/* 8 Quick Color Swatches */}
       <div className="flex items-center justify-between gap-2 pt-1">
-        {QUICK_COLOR_SWATCHES.map((hex) => (
-          <button
-            key={`modal-${hex}`}
-            type="button"
-            aria-label={`Preset color ${hex}`}
-            onClick={() => applyHexDirect(hex)}
-            style={{ backgroundColor: hex }}
-            className={`h-7 w-7 cursor-pointer rounded-full border transition-transform hover:scale-110 ${
-              currentHex === hex
-                ? 'border-foreground ring-2 ring-foreground/45'
-                : 'border-black/25 dark:border-white/25'
-            }`}
-          />
-        ))}
+        {QUICK_COLOR_SWATCHES.map((hex) => {
+          const active = currentHex === hex;
+          return (
+            <motion.button
+              key={`modal-${hex}`}
+              type="button"
+              aria-label={`Preset color ${hex}`}
+              whileTap={{ scale: 0.84 }}
+              whileHover={{ scale: 1.12 }}
+              transition={TACTILE_PRESS_SPRING}
+              onClick={() => applyHexDirect(hex)}
+              style={{ backgroundColor: hex }}
+              className={`relative h-7 w-7 cursor-pointer rounded-full border ${
+                active
+                  ? 'border-foreground'
+                  : 'border-black/25 dark:border-white/25'
+              }`}
+            >
+              {active && (
+                <motion.span
+                  aria-hidden="true"
+                  initial={{ scale: 0.65, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={TACTILE_PRESS_SPRING}
+                  className="pointer-events-none absolute -inset-[3px] rounded-full ring-2 ring-foreground/50"
+                />
+              )}
+            </motion.button>
+          );
+        })}
       </div>
 
       <footer className="border-t border-border pt-3">
-        <motion.button
+        <TactileButton
           type="button"
-          whileTap={TACTILE_TAP}
+          spotlight
           onClick={() => onApply(currentHex)}
           className="w-full cursor-pointer rounded-full bg-primary px-6 py-2.5 text-sm font-semibold text-primary-foreground shadow-[0_0_24px_rgba(255,255,255,0.18)] transition-opacity hover:opacity-90"
         >
           Apply Color
-        </motion.button>
+        </TactileButton>
       </footer>
     </div>
   );

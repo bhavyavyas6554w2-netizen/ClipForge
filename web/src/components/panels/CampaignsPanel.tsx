@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  ClipboardCheck,
   Copy,
   ExternalLink,
   Megaphone,
@@ -36,6 +36,10 @@ import {
   normalizeStringList,
   parseSubmissionsPayload,
 } from '../../utils/configSchema';
+import { GLIDE_PILL_SPRING, SOFT_LAYOUT_SPRING, TACTILE_PRESS_SPRING } from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { CopyConfirmIcon, TactileButton } from '../ui/MotionPrimitives';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   FieldLabel,
   PanelHeader,
@@ -165,6 +169,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
   const [statusFilter, setStatusFilter] = useState<'all' | 'ready_to_submit' | 'submitted'>('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [syncingTracker, setSyncingTracker] = useState(false);
+  const prefersReduced = useReducedMotion();
   const submissionsFileRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const discoverLockRef = useRef(false);
@@ -538,19 +543,20 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
               {CAMPAIGN_PLATFORM_OPTIONS.map((plat) => {
                 const active = campaigns.filters.allowed_platforms.includes(plat.id);
                 return (
-                  <button
+                  <CircularSelectButton
                     key={`filter-plat-${plat.id}`}
-                    type="button"
+                    selected={active}
                     data-testid={`campaign-filter-platform-${plat.id}`}
                     onClick={() => toggleFilterPlatform(plat.id)}
-                    className={`inline-flex cursor-pointer items-center gap-2 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                    contentClassName="inline-flex items-center gap-2"
+                    className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
                       active
-                        ? 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                        ? 'border-primary text-primary-foreground shadow-sm'
                         : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                     }`}
                   >
                     <span
-                      className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                      className={`flex h-4 w-4 items-center justify-center rounded-full border transition-colors duration-200 ${
                         active
                           ? 'border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground'
                           : 'border-border bg-background text-transparent'
@@ -559,7 +565,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                       {active && <Check className="h-2.5 w-2.5" />}
                     </span>
                     {plat.label}
-                  </button>
+                  </CircularSelectButton>
                 );
               })}
             </div>
@@ -613,19 +619,29 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                 </code>
               </span>
             </div>
-            <button
+            <TactileButton
               type="button"
               data-testid="discover-campaigns-btn"
+              spotlight
               onClick={handleDiscoverCampaigns}
               disabled={discovering}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-4 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
             >
               <Search className="h-3.5 w-3.5" />
               {discovering ? 'Scanning...' : 'Preview Discovery Ranking'}
-            </button>
+            </TactileButton>
           </div>
 
+          <AnimatePresence initial={false}>
           {discovered.length > 0 && (
+            <motion.div
+              key="discovered-list"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              transition={SOFT_LAYOUT_SPRING}
+              className="overflow-hidden"
+            >
             <div className="cf-recessed-surface space-y-2.5 rounded-2xl p-4">
               <div className="text-xs font-semibold text-foreground">
                 Ranked Opportunities ({discovered.length})
@@ -652,19 +668,22 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         {item.platforms.join(', ')}
                       </div>
                     </div>
-                    <button
+                    <TactileButton
                       type="button"
+                      spotlight
                       onClick={() => addDiscoveredToActive(item)}
                       className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
                     >
                       <Plus className="h-3.5 w-3.5" />
                       Add to Active
-                    </button>
+                    </TactileButton>
                   </div>
                 ))}
               </div>
             </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </div>
       </StudioCard>
 
@@ -674,15 +693,16 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
         description="Configure briefs, policy rules, required hashtags, banned words, duration bounds, source URLs, and manual submission URLs."
         badge={`${activeCount}/${campaigns.active_campaigns.length} active`}
         rightSlot={
-          <button
+          <TactileButton
             type="button"
             data-testid="add-campaign-btn"
+            spotlight
             onClick={addCampaign}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Brief
-          </button>
+          </TactileButton>
         }
       >
         {campaigns.active_campaigns.length === 0 ? (
@@ -732,7 +752,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         onChange={(enabled) => updateCampaign(idx, { enabled })}
                         label=""
                       />
-                      <button
+                      <TactileButton
                         type="button"
                         onClick={() => setExpandedIdx(isExpanded ? null : idx)}
                         className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
@@ -746,19 +766,30 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                             <ChevronDown className="h-3.5 w-3.5" /> Edit Brief
                           </>
                         )}
-                      </button>
-                      <button
+                      </TactileButton>
+                      <motion.button
                         type="button"
+                        whileTap={!prefersReduced ? { scale: 0.88 } : undefined}
+                        transition={TACTILE_PRESS_SPRING}
                         aria-label={`Remove ${camp.name}`}
                         onClick={() => removeCampaign(idx)}
                         className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                       >
                         <Trash2 className="h-4 w-4" />
-                      </button>
+                      </motion.button>
                     </div>
                   </div>
 
+                  <AnimatePresence initial={false}>
                   {isExpanded && (
+                    <motion.div
+                      key={`camp-expand-${idx}`}
+                      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                      animate={{ opacity: 1, height: 'auto' }}
+                      exit={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                      transition={SOFT_LAYOUT_SPRING}
+                      className="overflow-hidden"
+                    >
                     <div className="mt-4 space-y-4 border-t border-border pt-4">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                         <div className="sm:col-span-2">
@@ -783,22 +814,18 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         </div>
                         <div>
                           <FieldLabel htmlFor={`camp-marketplace-${idx}`}>Marketplace</FieldLabel>
-                          <select
+                          <StudioSelect<CampaignMarketplace>
                             id={`camp-marketplace-${idx}`}
+                            aria-label={`Campaign ${idx + 1} Marketplace`}
+                            size="sm"
                             value={camp.marketplace}
-                            onChange={(e) =>
-                              updateCampaign(idx, {
-                                marketplace: e.target.value as CampaignMarketplace,
-                              })
-                            }
-                            className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3.5 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                          >
-                            {CAMPAIGN_MARKETPLACES.map((mp) => (
-                              <option key={mp.id} value={mp.id}>
-                                {mp.label}
-                              </option>
-                            ))}
-                          </select>
+                            onChange={(marketplace) => updateCampaign(idx, { marketplace })}
+                            className="bg-background/70"
+                            options={CAMPAIGN_MARKETPLACES.map((mp) => ({
+                              value: mp.id,
+                              label: mp.label,
+                            }))}
+                          />
                         </div>
 
                         <div>
@@ -951,18 +978,19 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                           {CAMPAIGN_PLATFORM_OPTIONS.map((plat) => {
                             const active = camp.allowed_platforms.includes(plat.id);
                             return (
-                              <button
+                              <CircularSelectButton
                                 key={`camp-${idx}-plat-${plat.id}`}
-                                type="button"
+                                selected={active}
                                 onClick={() => toggleCampaignPlatform(idx, plat.id)}
-                                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-medium transition-all ${
+                                contentClassName="inline-flex items-center gap-1.5"
+                                className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition-[border-color,box-shadow,color] duration-200 ${
                                   active
-                                    ? 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                                    ? 'border-primary text-primary-foreground shadow-sm'
                                     : 'border-border bg-background/70 text-[var(--cf-text-secondary)] hover:text-foreground'
                                 }`}
                               >
                                 <span
-                                  className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border ${
+                                  className={`flex h-3.5 w-3.5 items-center justify-center rounded-full border transition-colors duration-200 ${
                                     active
                                       ? 'border-primary-foreground/30 bg-primary-foreground/15 text-primary-foreground'
                                       : 'border-border bg-background'
@@ -971,7 +999,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                                   {active && <Check className="h-2.5 w-2.5" />}
                                 </span>
                                 {plat.label}
-                              </button>
+                              </CircularSelectButton>
                             );
                           })}
                         </div>
@@ -1021,7 +1049,9 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         </div>
                       </div>
                     </div>
+                    </motion.div>
                   )}
+                  </AnimatePresence>
                 </div>
               );
             })}
@@ -1036,23 +1066,25 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
         badge={`${readyCount} ready · ${submissions.length} total`}
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <TactileButton
               type="button"
+              spotlight
               onClick={() => submissionsFileRef.current?.click()}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
               <Upload className="h-3.5 w-3.5" />
               Import JSON
-            </button>
-            <button
+            </TactileButton>
+            <TactileButton
               type="button"
+              spotlight
               onClick={handleSyncSubmissionsApi}
               disabled={syncingTracker}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncingTracker ? 'animate-spin' : ''}`} />
               Sync Local API
-            </button>
+            </TactileButton>
           </div>
         }
       >
@@ -1065,20 +1097,33 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                   ['ready_to_submit', 'Ready to Submit'],
                   ['submitted', 'Submitted'],
                 ] as const
-              ).map(([key, label]) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setStatusFilter(key)}
-                  className={`cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
-                    statusFilter === key
-                      ? 'bg-primary text-primary-foreground shadow-sm'
-                      : 'text-[var(--cf-text-secondary)] hover:text-foreground'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
+              ).map(([key, label]) => {
+                const active = statusFilter === key;
+                return (
+                  <motion.button
+                    key={key}
+                    type="button"
+                    whileTap={!prefersReduced ? { scale: 0.96 } : undefined}
+                    transition={TACTILE_PRESS_SPRING}
+                    onClick={() => setStatusFilter(key)}
+                    className={`relative cursor-pointer rounded-full px-3 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'text-primary-foreground'
+                        : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="campaigns-status-pill"
+                        transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-primary shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{label}</span>
+                  </motion.button>
+                );
+              })}
             </div>
 
             {submissions.length > 0 && (
@@ -1138,24 +1183,21 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <button
+                      <TactileButton
                         type="button"
                         data-testid={`copy-url-${sub.submission_id}`}
+                        spotlight
+                        confirmed={isCopied}
                         onClick={() => handleCopyUrl(sub.submission_id, sub.published_url)}
                         className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                       >
-                        {isCopied ? (
-                          <>
-                            <ClipboardCheck className="h-3.5 w-3.5" />
-                            Copied!
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5" />
-                            Copy URL
-                          </>
-                        )}
-                      </button>
+                        <CopyConfirmIcon
+                          confirmed={isCopied}
+                          idleIcon={<Copy className="h-3.5 w-3.5" />}
+                          className="h-3.5 w-3.5"
+                        />
+                        <span>{isCopied ? 'Copied!' : 'Copy URL'}</span>
+                      </TactileButton>
 
                       {(() => {
                         const safeSubUrl = getSafeExternalUrl(sub.submission_page_url);
@@ -1172,13 +1214,14 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                         ) : null;
                       })()}
 
-                      <button
-                        type="button"
+                      <CircularSelectButton
+                        selected={!isReady}
                         onClick={() => handleToggleSubmissionStatus(sub)}
-                        className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                        contentClassName="inline-flex items-center gap-1"
+                        className={`cursor-pointer rounded-full border px-3 py-1.5 text-[11px] font-medium transition-[border-color,box-shadow,color] duration-200 ${
                           isReady
                             ? 'border-border bg-background text-[var(--cf-text-secondary)] hover:text-foreground'
-                            : 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                            : 'border-primary text-primary-foreground shadow-sm'
                         }`}
                       >
                         {isReady ? (
@@ -1189,7 +1232,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
                             Submitted
                           </>
                         )}
-                      </button>
+                      </CircularSelectButton>
                     </div>
                   </div>
                 );

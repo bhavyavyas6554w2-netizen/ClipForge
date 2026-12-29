@@ -60,6 +60,7 @@
   --cf-slider-track: rgba(0, 0, 0, 0.14);
   --cf-scrollbar-thumb: rgba(0, 0, 0, 0.18);
   --cf-scrollbar-thumb-hover: rgba(0, 0, 0, 0.30);
+  --cf-spotlight-color: rgba(0, 0, 0, 0.075);
 }
 
 .dark {
@@ -93,6 +94,7 @@
   --cf-slider-track: rgba(255, 255, 255, 0.14);
   --cf-scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --cf-scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --cf-spotlight-color: rgba(255, 255, 255, 0.13);
 }
 
 * {
@@ -211,12 +213,20 @@ input[type="range"].studio-slider::-webkit-slider-thumb {
   border: 2px solid var(--cf-on-primary);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   cursor: pointer;
-  transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 input[type="range"].cf-slider::-webkit-slider-thumb:hover,
 input[type="range"].studio-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.12);
+  transform: scale(1.14);
+}
+
+input[type="range"].cf-slider:active::-webkit-slider-thumb,
+input[type="range"].studio-slider:active::-webkit-slider-thumb {
+  transform: scale(1.26);
+  box-shadow: 0 0 0 6px color-mix(in oklab, var(--cf-primary) 18%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.45);
 }
 
 input[type="range"].cf-slider::-moz-range-thumb,
@@ -228,6 +238,15 @@ input[type="range"].studio-slider::-moz-range-thumb {
   border: 2px solid var(--cf-on-primary);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
   cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type="range"].cf-slider:active::-moz-range-thumb,
+input[type="range"].studio-slider:active::-moz-range-thumb {
+  transform: scale(1.26);
+  box-shadow: 0 0 0 6px color-mix(in oklab, var(--cf-primary) 18%, transparent),
+    0 3px 10px rgba(0, 0, 0, 0.45);
 }
 
 /* Rainbow Hue Slider strictly for Caption Ink Custom Color Picker */
@@ -574,6 +593,13 @@ input[type="range"].cf-hue-slider::-webkit-slider-thumb {
   .cf-modal-enter,
   .cf-collapse {
     animation: none !important;
+    transition: none !important;
+  }
+
+  input[type="range"].cf-slider::-webkit-slider-thumb,
+  input[type="range"].studio-slider::-webkit-slider-thumb,
+  input[type="range"].cf-slider::-moz-range-thumb,
+  input[type="range"].studio-slider::-moz-range-thumb {
     transition: none !important;
   }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   Bookmark,
   Eye,
@@ -18,7 +18,16 @@ import {
   formatWholeNumber,
 } from '../../utils/analyticsSnapshot';
 import type { CrossPlatformClipMetric } from '../../types/analytics';
-import { BOUNCY_MODAL_SPRING, TACTILE_TAP, useIsMobileSheet } from '../../utils/motion';
+import {
+  MODAL_GENIE_ENTER_TRANSITION,
+  MODAL_GENIE_EXIT_TRANSITION,
+  MODAL_SPRING,
+  TACTILE_PRESS_SPRING,
+  computeModalGenieDelta,
+  useIsMobileSheet,
+  type ModalOriginRect,
+} from '../../utils/motion';
+import { RollingNumber } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { FacebookBrandIcon, InstagramBrandIcon, YouTubeBrandIcon } from './PlatformIcons';
 import { HorizontalRatioBar, RetentionCurveChart } from './charts/AnalyticsCharts';
@@ -27,13 +36,17 @@ type ModalTab = 'cross_platform' | 'video_details' | 'yt_insights';
 
 export function ClipDetailModal({
   clip,
+  originRect = null,
   onClose,
 }: {
   clip: CrossPlatformClipMetric | null;
+  originRect?: ModalOriginRect | null;
   onClose: () => void;
 }) {
   const [modalTab, setModalTab] = useState<ModalTab>('cross_platform');
   const isMobileSheet = useIsMobileSheet();
+  const prefersReduced = useReducedMotion();
+  const { hasOrigin, dx, dy } = computeModalGenieDelta(originRect, isMobileSheet);
 
   useEffect(() => {
     if (!clip) return;
@@ -73,9 +86,8 @@ export function ClipDetailModal({
         <motion.div
           key="clip-modal-backdrop"
           initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          animate={{ opacity: 1, transition: { duration: 0.22 } }}
+          exit={{ opacity: 0, transition: { duration: 0.24 } }}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-md md:items-center md:p-4"
           onClick={onClose}
         >
@@ -84,10 +96,48 @@ export function ClipDetailModal({
             role="dialog"
             aria-modal="true"
             aria-label={`Clip details: ${clip.title}`}
-            initial={isMobileSheet ? { y: 64, opacity: 0 } : { scale: 0.95, y: 12, opacity: 0 }}
-            animate={isMobileSheet ? { y: 0, opacity: 1 } : { scale: 1, y: 0, opacity: 1 }}
-            exit={isMobileSheet ? { y: 48, opacity: 0 } : { scale: 0.96, y: 8, opacity: 0 }}
-            transition={BOUNCY_MODAL_SPRING}
+            style={{ transformOrigin: 'center center' }}
+            initial={
+              prefersReduced
+                ? { opacity: 0 }
+                : hasOrigin
+                  ? { x: dx, y: dy, scaleX: 0.12, scaleY: 0.08, opacity: 0, filter: 'blur(6px)' }
+                  : isMobileSheet
+                    ? { y: 48, opacity: 0 }
+                    : { scale: 0.88, opacity: 0 }
+            }
+            animate={
+              prefersReduced
+                ? { opacity: 1, transition: { duration: 0.12 } }
+                : hasOrigin
+                  ? {
+                      x: 0,
+                      y: 0,
+                      scaleX: 1,
+                      scaleY: 1,
+                      opacity: 1,
+                      filter: 'blur(0px)',
+                      transition: MODAL_GENIE_ENTER_TRANSITION,
+                    }
+                  : { x: 0, y: 0, scale: 1, opacity: 1, transition: MODAL_SPRING }
+            }
+            exit={
+              prefersReduced
+                ? { opacity: 0, transition: { duration: 0.12 } }
+                : hasOrigin
+                  ? {
+                      x: dx,
+                      y: dy,
+                      scaleX: 0.08,
+                      scaleY: 0.05,
+                      opacity: 0,
+                      filter: 'blur(4px)',
+                      transition: MODAL_GENIE_EXIT_TRANSITION,
+                    }
+                  : isMobileSheet
+                    ? { y: 40, opacity: 0, transition: { duration: 0.18 } }
+                    : { scale: 0.88, opacity: 0, transition: { duration: 0.18 } }
+            }
             className="cf-glass-modal cf-scroll max-h-[88dvh] w-full max-w-4xl overflow-y-auto rounded-t-[28px] rounded-b-none shadow-2xl md:max-h-[88vh] md:rounded-3xl"
             onClick={(e) => e.stopPropagation()}
           >
@@ -117,7 +167,9 @@ export function ClipDetailModal({
                 </div>
                 <motion.button
                   type="button"
-                  whileTap={TACTILE_TAP}
+                  whileTap={!prefersReduced ? { scale: 0.92 } : undefined}
+                  whileHover={!prefersReduced ? { rotate: 90 } : undefined}
+                  transition={TACTILE_PRESS_SPRING}
                   onClick={onClose}
                   aria-label="Close clip details"
                   className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-muted-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
@@ -146,25 +198,25 @@ export function ClipDetailModal({
                 <div className="cf-recessed-surface rounded-2xl p-3.5">
                   <div className="text-[11px] text-muted-foreground">Combined Views</div>
                   <div className="mt-1 text-lg font-bold text-foreground tabular-nums">
-                    {formatCompactNumber(clip.total_views)}
+                    <RollingNumber value={formatCompactNumber(clip.total_views)} />
                   </div>
                 </div>
                 <div className="cf-recessed-surface rounded-2xl p-3.5">
                   <div className="text-[11px] text-muted-foreground">Combined Reach</div>
                   <div className="mt-1 text-lg font-bold text-foreground tabular-nums">
-                    {formatCompactNumber(clip.total_reach)}
+                    <RollingNumber value={formatCompactNumber(clip.total_reach)} />
                   </div>
                 </div>
                 <div className="cf-recessed-surface rounded-2xl p-3.5">
                   <div className="text-[11px] text-muted-foreground">Total Interactions</div>
                   <div className="mt-1 text-lg font-bold text-foreground tabular-nums">
-                    {formatCompactNumber(clip.total_interactions)}
+                    <RollingNumber value={formatCompactNumber(clip.total_interactions)} />
                   </div>
                 </div>
                 <div className="cf-recessed-surface rounded-2xl p-3.5">
                   <div className="text-[11px] text-muted-foreground">Clip Duration</div>
                   <div className="mt-1 text-lg font-bold text-foreground tabular-nums">
-                    {formatDurationSec(clip.duration_seconds)}
+                    <RollingNumber value={formatDurationSec(clip.duration_seconds)} />
                   </div>
                 </div>
               </div>

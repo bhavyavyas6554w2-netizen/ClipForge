@@ -21,6 +21,7 @@ import {
   formatWholeNumber,
 } from '../../utils/analyticsSnapshot';
 import type { AnalyticsSnapshot, CrossPlatformClipMetric } from '../../types/analytics';
+import { captureOriginRect, type ModalOriginRect } from '../../utils/motion';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StudioCard } from '../ui/StudioControls';
 import {
@@ -39,7 +40,7 @@ export function FacebookAnalyticsView({
   onSelectClip,
 }: {
   snapshot: AnalyticsSnapshot;
-  onSelectClip: (clip: CrossPlatformClipMetric) => void;
+  onSelectClip: (clip: CrossPlatformClipMetric, originRect?: ModalOriginRect | null) => void;
 }) {
   const { facebook, total } = snapshot;
   const conn = snapshot.connected_sources.facebook;
@@ -440,7 +441,7 @@ export function FacebookAnalyticsView({
                     return (
                       <tr
                         key={clip.clip_id}
-                        onClick={() => onSelectClip(clip)}
+                        onClick={(e) => onSelectClip(clip, captureOriginRect(e.currentTarget))}
                         className="cursor-pointer transition-colors hover:bg-accent/50"
                       >
                         <td className="py-2.5 pr-3">

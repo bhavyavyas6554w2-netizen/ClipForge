@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { animate, motion, useMotionValue, useReducedMotion } from 'framer-motion';
+import { useId, useState, type ReactNode } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 import { formatCompactNumber } from '../../../utils/analyticsSnapshot';
-import { SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../../utils/motion';
+import { SOFT_LAYOUT_SPRING, TACTILE_PRESS_SPRING, useCursorSpotlight } from '../../../utils/motion';
+import { RollingNumber } from '../../ui/MotionPrimitives';
 
 function safeFinite(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -15,69 +16,6 @@ export interface ChartSeries {
   values: number[];
   area?: boolean;
   dashed?: boolean;
-}
-
-function formatNumericMatch(
-  num: number,
-  decimals: number,
-  hasCommas: boolean,
-): string {
-  if (decimals > 0) {
-    if (hasCommas) {
-      return num.toLocaleString('en-US', {
-        minimumFractionDigits: decimals,
-        maximumFractionDigits: decimals,
-      });
-    }
-    return num.toFixed(decimals);
-  }
-  const rounded = Math.round(num);
-  return hasCommas ? rounded.toLocaleString('en-US') : String(rounded);
-}
-
-function AnimatedValueTicker({ valueText }: { valueText: string }) {
-  const prefersReduced = useReducedMotion();
-  const parsed = /^([^0-9-]*)(-?[0-9,]+(?:\.[0-9]+)?)(.*)$/.exec(valueText.trim());
-  const target = parsed ? Number(parsed[2].replace(/,/g, '')) : NaN;
-  const isAnimatable = !prefersReduced && parsed !== null && Number.isFinite(target);
-
-  const initialNum = isAnimatable ? target * 0.85 : 0;
-  const mv = useMotionValue(initialNum);
-  const prevTargetRef = useRef<number | null>(null);
-  const [rendered, setRendered] = useState(valueText);
-
-  useEffect(() => {
-    if (!isAnimatable || !parsed) {
-      return;
-    }
-
-    const prefix = parsed[1];
-    const numToken = parsed[2];
-    const suffix = parsed[3];
-    const hasCommas = numToken.includes(',');
-    const decimals = numToken.includes('.') ? numToken.split('.')[1].length : 0;
-
-    if (prevTargetRef.current === null) {
-      mv.set(target * 0.82);
-    }
-    prevTargetRef.current = target;
-
-    const controls = animate(mv, target, {
-      duration: 0.45,
-      ease: [0.22, 1, 0.36, 1],
-      onUpdate: (latest) => {
-        setRendered(`${prefix}${formatNumericMatch(latest, decimals, hasCommas)}${suffix}`);
-      },
-      onComplete: () => {
-        setRendered(valueText);
-      },
-    });
-
-    return () => controls.stop();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [valueText, isAnimatable, target]);
-
-  return <>{isAnimatable ? rendered : valueText}</>;
 }
 
 export function KpiStatCard({
@@ -103,6 +41,10 @@ export function KpiStatCard({
   sparkValues?: number[];
   testId?: string;
 }) {
+  const prefersReduced = useReducedMotion();
+  const { active: spotlightActive, background, spotlightOpacity, handlers } = useCursorSpotlight(
+    Boolean(onClick),
+  );
   const isPositive = (deltaPct ?? 0) > 0;
   const isNegative = (deltaPct ?? 0) < 0;
 
@@ -145,7 +87,7 @@ export function KpiStatCard({
       <div className="mt-2.5 flex items-end justify-between gap-2">
         <div className="min-w-0">
           <div className="truncate text-xl font-bold tracking-tight text-foreground tabular-nums">
-            <AnimatedValueTicker valueText={valueText} />
+            <RollingNumber value={valueText} />
           </div>
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
             {deltaPct !== undefined && (
@@ -194,12 +136,20 @@ export function KpiStatCard({
         type="button"
         data-testid={testId}
         onClick={onClick}
-        whileHover={{ y: -2 }}
-        whileTap={TACTILE_TAP}
-        transition={SOFT_LAYOUT_SPRING}
-        className={cardClassName}
+        {...handlers}
+        whileHover={!prefersReduced ? { y: -2 } : undefined}
+        whileTap={!prefersReduced ? { scale: 0.97 } : undefined}
+        transition={{ ...SOFT_LAYOUT_SPRING, scale: TACTILE_PRESS_SPRING }}
+        className={`relative overflow-hidden ${cardClassName}`}
       >
-        {body}
+        {spotlightActive && (
+          <motion.span
+            aria-hidden="true"
+            style={{ background, opacity: spotlightOpacity }}
+            className="pointer-events-none absolute inset-0 rounded-[inherit] transition-opacity duration-200"
+          />
+        )}
+        <div className="relative z-10 flex w-full flex-col justify-between">{body}</div>
       </motion.button>
     );
   }

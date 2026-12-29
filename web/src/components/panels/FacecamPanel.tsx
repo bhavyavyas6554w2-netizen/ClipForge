@@ -1,7 +1,8 @@
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { FACECAM_LAYOUTS, FACECAM_POSITIONS } from '../../data/presets';
 import type { ClipForgeConfig, FacecamLayout } from '../../types/config';
-import { LIQUID_PILL_SPRING, SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../utils/motion';
+import { GLIDE_PILL_SPRING, SOFT_LAYOUT_SPRING, TACTILE_PRESS_SPRING } from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
 import {
   FieldLabel,
   PanelHeader,
@@ -22,6 +23,7 @@ function clamp(v: number, min: number, max: number): number {
 export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
   const { editor } = config;
   const { facecam } = editor;
+  const prefersReduced = useReducedMotion();
 
   const isSplit =
     facecam.layout === 'top_half' ||
@@ -110,23 +112,22 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
                 mode.id === 'left_split' ||
                 mode.id === 'right_split';
               return (
-                <motion.button
+                <CircularSelectButton
                   key={mode.id}
-                  type="button"
+                  selected={selected}
                   data-testid={`facecam-layout-${mode.id}`}
-                  whileTap={TACTILE_TAP}
-                  transition={LIQUID_PILL_SPRING}
                   onClick={() => updateFacecam({ layout: mode.id })}
-                  className={`flex cursor-pointer flex-col items-center gap-2 rounded-2xl border p-4 text-center transition-colors ${
+                  contentClassName="flex w-full flex-col items-center gap-2"
+                  className={`cursor-pointer rounded-2xl border p-4 text-center transition-[border-color,box-shadow,color] duration-200 ${
                     selected
-                      ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                      ? 'border-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
                       : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
                   }`}
                 >
                   <LayoutDiagram layout={mode.id} />
                   <span className="text-xs font-semibold">{mode.label}</span>
                   <span
-                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
+                    className={`rounded-full px-2 py-0.5 font-mono text-[10px] transition-colors duration-200 ${
                       selected
                         ? 'bg-primary-foreground/15 text-primary-foreground'
                         : 'border border-border bg-background text-muted-foreground'
@@ -134,7 +135,7 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
                   >
                     {modeSplit ? 'Split' : 'PiP'}
                   </span>
-                </motion.button>
+                </CircularSelectButton>
               );
             })}
           </div>
@@ -167,11 +168,9 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
                       {FACECAM_POSITIONS.map((pos) => {
                         const selected = !hasCustomOffset && facecam.position === pos.id;
                         return (
-                          <motion.button
+                          <CircularSelectButton
                             key={pos.id}
-                            type="button"
-                            whileTap={TACTILE_TAP}
-                            transition={LIQUID_PILL_SPRING}
+                            selected={selected}
                             onClick={() => {
                               onChange((prev) => {
                                 const nextFacecam = {
@@ -186,14 +185,14 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
                                 };
                               });
                             }}
-                            className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                            className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
                               selected
-                                ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                                ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
                                 : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                             }`}
                           >
                             {pos.label}
-                          </motion.button>
+                          </CircularSelectButton>
                         );
                       })}
                     </div>
@@ -408,9 +407,11 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
                       ].map((preset) => {
                         const active = Math.abs(splitPct - preset.pct) <= 1;
                         return (
-                          <button
+                          <motion.button
                             key={preset.pct}
                             type="button"
+                            whileTap={!prefersReduced ? { scale: 0.95 } : undefined}
+                            transition={TACTILE_PRESS_SPRING}
                             onClick={() =>
                               updateFacecam({ split_ratio: Number((preset.pct / 100).toFixed(2)) })
                             }
@@ -423,12 +424,12 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
                             {active && (
                               <motion.span
                                 layoutId="facecam-split-preset-pill"
-                                transition={LIQUID_PILL_SPRING}
+                                transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
                                 className="absolute inset-0 rounded-full bg-primary shadow-sm"
                               />
                             )}
                             <span className="relative z-10">{preset.label}</span>
-                          </button>
+                          </motion.button>
                         );
                       })}
                     </div>

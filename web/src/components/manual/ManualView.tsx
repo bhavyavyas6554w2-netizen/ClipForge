@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
-  Check,
   CheckCircle2,
   ChevronDown,
-  ChevronUp,
   ClipboardPaste,
   Cloud,
   Copy,
@@ -45,11 +43,19 @@ import {
   type GitHubConnectionConfig,
   type ManualWorkflowRun,
 } from '../../utils/manualClip';
-import { PANEL_SWITCH_TRANSITION, TACTILE_TAP } from '../../utils/motion';
+import {
+  PANEL_TRANSITION,
+  SOFT_LAYOUT_SPRING,
+  TACTILE_PRESS_SPRING,
+  captureOriginRect,
+  type ModalOriginRect,
+} from '../../utils/motion';
 import { ShortsPreviewCanvas } from '../ShortsPreviewCanvas';
 import { BrandingPanel } from '../panels/BrandingPanel';
 import { FacecamPanel } from '../panels/FacecamPanel';
 import { SubtitlesPanel } from '../panels/SubtitlesPanel';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { CopyConfirmIcon, ShakeContainer, TactileButton } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { FieldLabel, FrostedModal, SliderField, StudioCard, ToggleSwitch } from '../ui/StudioControls';
 
@@ -101,11 +107,15 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
 
   const [ghConn, setGhConn] = useState<GitHubConnectionConfig>(loadGitHubConnection);
   const [ghModalOpen, setGhModalOpen] = useState(false);
+  const [ghModalOrigin, setGhModalOrigin] = useState<ModalOriginRect | null>(null);
   const [draftRepo, setDraftRepo] = useState('');
   const [draftBranch, setDraftBranch] = useState('main');
   const [draftToken, setDraftToken] = useState('');
   const [showToken, setShowToken] = useState(false);
   const [ghModalError, setGhModalError] = useState<string | null>(null);
+  const [ghShakeSeq, setGhShakeSeq] = useState(0);
+  const [urlShakeSeq, setUrlShakeSeq] = useState(0);
+  const prefersReduced = useReducedMotion();
 
   const [dispatching, setDispatching] = useState(false);
   const [runs, setRuns] = useState<ManualWorkflowRun[]>([]);
@@ -271,12 +281,13 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     return () => window.clearInterval(id);
   }, [ghConn, hasActiveRun, isGitHubConnected, refreshRuns]);
 
-  const openGitHubModal = () => {
+  const openGitHubModal = (originRect: ModalOriginRect | null = null) => {
     setDraftRepo(ghConn.repo);
     setDraftBranch(ghConn.branch || 'main');
     setDraftToken(ghConn.token);
     setShowToken(false);
     setGhModalError(null);
+    setGhModalOrigin(originRect);
     setGhModalOpen(true);
   };
 
@@ -289,10 +300,12 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     const err = validateGitHubConnection(next);
     if (err) {
       setGhModalError(err);
+      setGhShakeSeq((s) => s + 1);
       return;
     }
     if (!saveGitHubConnection(next)) {
       setGhModalError('Unable to save GitHub connection in browser storage (check privacy mode or quota).');
+      setGhShakeSeq((s) => s + 1);
       return;
     }
     connGenRef.current += 1;
@@ -344,7 +357,11 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
       const text = await navigator.clipboard.readText();
       if (!mountedRef.current) return;
       if (text) {
-        setVideoUrl(text.trim());
+        const trimmed = text.trim();
+        setVideoUrl(trimmed);
+        if (!validateManualVideoUrl(trimmed).valid) {
+          setUrlShakeSeq((s) => s + 1);
+        }
       }
     } catch {
       if (mountedRef.current) {
@@ -355,6 +372,7 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
 
   const handleCopyCli = async () => {
     if (!urlCheck.valid) {
+      setUrlShakeSeq((s) => s + 1);
       onNotify?.('warning', 'Paste a valid http:// or https:// video URL first.');
       return;
     }
@@ -374,14 +392,15 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     }
   };
 
-  const handleGenerateCloud = async () => {
+  const handleGenerateCloud = async (originRect: ModalOriginRect | null = null) => {
     if (dispatchLockRef.current) return;
     if (!urlCheck.valid) {
+      setUrlShakeSeq((s) => s + 1);
       onNotify?.('error', urlCheck.error || 'Enter a valid http:// or https:// video URL.');
       return;
     }
     if (!isGitHubConnected) {
-      openGitHubModal();
+      openGitHubModal(originRect);
       onNotify?.('warning', 'Connect your GitHub repository & Fine-Grained PAT to run in the cloud.');
       return;
     }
@@ -471,6 +490,7 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
             }
           >
             <div className="space-y-4">
+              <ShakeContainer shakeKey={urlShakeSeq} className="space-y-4">
               <div className="flex flex-col gap-2 sm:flex-row">
                 <div className="relative flex-1">
                   <Link2 className="pointer-events-none absolute top-1/2 left-4 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -485,26 +505,28 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                     className="w-full rounded-full border border-border bg-accent py-2.5 pr-10 pl-11 text-xs font-medium text-foreground placeholder:text-muted-foreground outline-none transition-colors focus:border-[var(--cf-outline-strong)] sm:text-[13px]"
                   />
                   {videoUrl && (
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={!prefersReduced ? { scale: 0.88 } : undefined}
+                      transition={TACTILE_PRESS_SPRING}
                       onClick={() => setVideoUrl('')}
                       aria-label="Clear video URL"
                       className="absolute top-1/2 right-3 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-background/70 hover:text-foreground"
                     >
                       <XCircle className="h-3.5 w-3.5" />
-                    </button>
+                    </motion.button>
                   )}
                 </div>
 
-                <motion.button
+                <TactileButton
                   type="button"
-                  whileTap={TACTILE_TAP}
+                  spotlight
                   onClick={handlePasteFromClipboard}
                   className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-accent px-4 py-2.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                 >
                   <ClipboardPaste className="h-3.5 w-3.5" />
                   <span>Paste</span>
-                </motion.button>
+                </TactileButton>
               </div>
 
               {urlCheck.error && (
@@ -517,6 +539,7 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                   <span>{urlCheck.error}</span>
                 </div>
               )}
+              </ShakeContainer>
 
               {urlCheck.valid && (
                 <div
@@ -712,34 +735,34 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                   Target Platforms
                 </FieldLabel>
                 <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
+                  <CircularSelectButton
+                    selected={du.platforms.length === 0}
                     data-testid="direct-upload-platforms-inherit"
                     onClick={() => updateDirectUpload({ platforms: [] })}
-                    className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                    className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
                       du.platforms.length === 0
-                        ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                        ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
                         : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                     }`}
                   >
                     Inherit Global ({config.schedule.platforms.join(', ') || 'none'})
-                  </button>
+                  </CircularSelectButton>
                   {availableDirectPlatforms.map((plat) => {
                     const selected = du.platforms.includes(plat.id);
                     return (
-                      <button
+                      <CircularSelectButton
                         key={plat.id}
-                        type="button"
+                        selected={selected}
                         data-testid={`direct-upload-platform-${plat.id}`}
                         onClick={() => toggleDirectPlatform(plat.id)}
-                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
                           selected
-                            ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                            ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
                             : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                         }`}
                       >
                         {plat.label}
-                      </button>
+                      </CircularSelectButton>
                     );
                   })}
                 </div>
@@ -884,10 +907,10 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
                 key={styleTab}
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={PANEL_SWITCH_TRANSITION}
+                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(4px)' }}
+                animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6, filter: 'blur(3px)' }}
+                transition={PANEL_TRANSITION}
               >
                 {styleTab === 'subtitles' && <SubtitlesPanel config={config} onChange={onChange} />}
                 {styleTab === 'facecam' && <FacecamPanel config={config} onChange={onChange} />}
@@ -932,25 +955,25 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 {isGitHubConnected ? ghConn.repo : 'Local / CLI'}
               </span>
             </div>
-            <motion.button
+            <TactileButton
               type="button"
               data-testid="manual-github-connect-btn"
-              whileTap={TACTILE_TAP}
-              onClick={openGitHubModal}
+              spotlight
+              onClick={(e) => openGitHubModal(captureOriginRect(e.currentTarget))}
               className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1 text-[10.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
               <KeyRound className="h-3 w-3" />
               <span>{isGitHubConnected ? 'GitHub Settings' : 'Connect GitHub'}</span>
-            </motion.button>
+            </TactileButton>
           </div>
 
           <div className="space-y-1.5">
-            <motion.button
+            <TactileButton
               type="button"
               data-testid="manual-generate-cloud-btn"
-              whileTap={TACTILE_TAP}
+              spotlight
               disabled={!urlCheck.valid || dispatching}
-              onClick={() => void handleGenerateCloud()}
+              onClick={(e) => void handleGenerateCloud(captureOriginRect(e.currentTarget))}
               style={urlCheck.valid ? { boxShadow: 'var(--cf-active-glow)' } : undefined}
               className={`inline-flex w-full items-center justify-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition-all ${
                 urlCheck.valid && !dispatching
@@ -970,21 +993,26 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                     ? 'Generate Clips (Cloud)'
                     : 'Connect GitHub & Generate'}
               </span>
-            </motion.button>
+            </TactileButton>
 
             <div className="flex items-center gap-1.5">
-              <motion.button
+              <TactileButton
                 type="button"
                 data-testid="manual-copy-cli-btn"
-                whileTap={TACTILE_TAP}
+                spotlight
+                confirmed={copiedCli}
                 onClick={() => void handleCopyCli()}
                 className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border bg-accent/80 px-3 py-1.5 text-[11.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
               >
-                {copiedCli ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                <CopyConfirmIcon
+                  confirmed={copiedCli}
+                  idleIcon={<Copy className="h-3.5 w-3.5" />}
+                  className="h-3.5 w-3.5"
+                />
                 <span>{copiedCli ? 'Copied CLI' : 'Copy CLI Command'}</span>
-              </motion.button>
+              </TactileButton>
 
-              <button
+              <TactileButton
                 type="button"
                 onClick={() => setShowCliPreview((s) => !s)}
                 aria-label="Toggle CLI command preview"
@@ -992,14 +1020,25 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 className="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent/80 text-muted-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
               >
                 <Terminal className="h-3.5 w-3.5" />
-              </button>
+              </TactileButton>
             </div>
 
-            {showCliPreview && (
-              <pre className="cf-recessed-surface cf-scroll max-h-24 overflow-x-auto rounded-xl p-2.5 font-mono text-[10px] leading-relaxed text-[var(--cf-text-secondary)]">
-                {cliCommand}
-              </pre>
-            )}
+            <AnimatePresence initial={false}>
+              {showCliPreview && (
+                <motion.div
+                  key="manual-cli-preview"
+                  initial={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                  transition={SOFT_LAYOUT_SPRING}
+                  className="overflow-hidden"
+                >
+                  <pre className="cf-recessed-surface cf-scroll max-h-24 overflow-x-auto rounded-xl p-2.5 font-mono text-[10px] leading-relaxed text-[var(--cf-text-secondary)]">
+                    {cliCommand}
+                  </pre>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             <p className="truncate text-[10.5px] leading-[14px] text-muted-foreground">
               {isGitHubConnected
@@ -1034,17 +1073,21 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                       ? 'Ready'
                       : 'Local'}
               </span>
-              {trackerOpen ? (
-                <ChevronUp className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              ) : (
-                <ChevronDown className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              )}
+              <motion.span
+                animate={{ rotate: trackerOpen ? 180 : 0 }}
+                transition={prefersReduced ? { duration: 0.01 } : TACTILE_PRESS_SPRING}
+                className="ml-auto inline-flex shrink-0 items-center text-muted-foreground"
+              >
+                <ChevronDown className="h-3.5 w-3.5" />
+              </motion.span>
             </button>
 
             {isGitHubConnected && (
-              <button
+              <motion.button
                 type="button"
                 data-testid="manual-refresh-runs-btn"
+                whileTap={!prefersReduced ? { scale: 0.9 } : undefined}
+                transition={TACTILE_PRESS_SPRING}
                 onClick={() => {
                   setTrackerOpen(true);
                   void refreshRuns(ghConn);
@@ -1054,11 +1097,20 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
               >
                 <RefreshCw className={`h-3 w-3 ${runsLoading ? 'animate-spin' : ''}`} />
-              </button>
+              </motion.button>
             )}
           </div>
 
+          <AnimatePresence initial={false}>
           {trackerOpen && (
+            <motion.div
+              key="manual-tracker-drawer"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: 'auto' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+              transition={SOFT_LAYOUT_SPRING}
+              className="overflow-hidden"
+            >
             <div className="mt-2 border-t border-border/60 pt-2">
               {!isGitHubConnected ? (
                 <div className="cf-recessed-surface flex items-center gap-2 rounded-xl p-2.5 text-[11px] text-muted-foreground">
@@ -1132,7 +1184,9 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 </div>
               )}
             </div>
+            </motion.div>
           )}
+          </AnimatePresence>
         </section>
       </aside>
 
@@ -1140,6 +1194,7 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
       <FrostedModal
         open={ghModalOpen}
         onClose={() => setGhModalOpen(false)}
+        originRect={ghModalOrigin}
         title="GitHub Cloud Connection"
         subtitle="Trigger manual-clip.yml directly from your browser using a Fine-Grained PAT."
         maxWidthClass="max-w-[540px]"
@@ -1207,29 +1262,56 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 placeholder="github_pat_..."
                 className="w-full rounded-full border border-border bg-accent py-2 pr-11 pl-4 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
-              <button
+              <motion.button
                 type="button"
+                whileTap={!prefersReduced ? { scale: 0.9 } : undefined}
+                transition={TACTILE_PRESS_SPRING}
                 onClick={() => setShowToken((s) => !s)}
                 aria-label={showToken ? 'Hide GitHub token' : 'Show GitHub token'}
                 className="absolute top-1/2 right-2.5 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-muted-foreground hover:bg-background/60 hover:text-foreground"
               >
-                {showToken ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
+                <AnimatePresence mode="wait" initial={false}>
+                  {showToken ? (
+                    <motion.span
+                      key="eye-off"
+                      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+                      transition={{ duration: 0.12 }}
+                      className="inline-flex items-center justify-center"
+                    >
+                      <EyeOff className="h-3.5 w-3.5" />
+                    </motion.span>
+                  ) : (
+                    <motion.span
+                      key="eye-on"
+                      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+                      animate={{ opacity: 1, scale: 1 }}
+                      exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+                      transition={{ duration: 0.12 }}
+                      className="inline-flex items-center justify-center"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </motion.span>
+                  )}
+                </AnimatePresence>
+              </motion.button>
             </div>
           </div>
 
           {ghModalError && (
-            <div className="cf-recessed-surface flex items-center gap-2 rounded-2xl border-[var(--cf-outline-strong)]/40 px-3.5 py-2.5 text-xs text-foreground">
-              <AlertTriangle className="h-4 w-4 shrink-0" />
-              <span>{ghModalError}</span>
-            </div>
+            <ShakeContainer shakeKey={ghShakeSeq}>
+              <div className="cf-recessed-surface flex items-center gap-2 rounded-2xl border-[var(--cf-outline-strong)]/40 px-3.5 py-2.5 text-xs text-foreground">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>{ghModalError}</span>
+              </div>
+            </ShakeContainer>
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-            <motion.button
+            <TactileButton
               type="button"
               data-testid="gh-disconnect-btn"
-              whileTap={TACTILE_TAP}
               onClick={handleDisconnectToken}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
@@ -1239,25 +1321,25 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 <Trash2 className="h-3.5 w-3.5" />
               )}
               <span>Disconnect / Clear Token</span>
-            </motion.button>
+            </TactileButton>
 
             <div className="flex items-center gap-2">
-              <button
+              <TactileButton
                 type="button"
                 onClick={() => setGhModalOpen(false)}
                 className="cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs font-medium text-[var(--cf-text-secondary)] hover:text-foreground"
               >
                 Cancel
-              </button>
-              <motion.button
+              </TactileButton>
+              <TactileButton
                 type="button"
                 data-testid="gh-save-btn"
-                whileTap={TACTILE_TAP}
+                spotlight
                 onClick={handleSaveGitHub}
                 className="cursor-pointer rounded-full bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground shadow-sm hover:opacity-90"
               >
                 Save Connection
-              </motion.button>
+              </TactileButton>
             </div>
           </div>
         </div>

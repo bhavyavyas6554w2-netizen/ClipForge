@@ -1,13 +1,19 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { X } from 'lucide-react';
 import {
-  BOUNCY_MODAL_SPRING,
-  LIQUID_PILL_SPRING,
-  TACTILE_TAP,
+  ELASTIC_TOGGLE_SPRING,
+  MODAL_GENIE_ENTER_TRANSITION,
+  MODAL_GENIE_EXIT_TRANSITION,
+  MODAL_SPRING,
+  TACTILE_PRESS_SPRING,
+  computeModalGenieDelta,
+  useCursorSpotlight,
   useIsMobileSheet,
+  type ModalOriginRect,
 } from '../../utils/motion';
+import { RollingNumber } from './MotionPrimitives';
 
 export function PanelHeader({
   title,
@@ -50,11 +56,21 @@ export function StudioCard({
   children: ReactNode;
   className?: string;
 }) {
+  const { active, background, spotlightOpacity, handlers } = useCursorSpotlight(true);
+
   return (
     <section
-      className={`cf-glass-panel min-w-0 max-w-full overflow-hidden rounded-[24px] p-4 sm:p-6 ${className}`}
+      {...handlers}
+      className={`cf-glass-panel relative min-w-0 max-w-full overflow-hidden rounded-[24px] p-4 sm:p-6 ${className}`}
     >
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
+      {active && (
+        <motion.div
+          aria-hidden="true"
+          style={{ background, opacity: spotlightOpacity }}
+          className="pointer-events-none absolute inset-0 rounded-[inherit] transition-opacity duration-200"
+        />
+      )}
+      <div className="relative z-10 mb-4 flex flex-wrap items-center justify-between gap-3 sm:mb-5">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-[16px] leading-[22px] font-semibold tracking-[-0.01em] text-foreground">
@@ -72,7 +88,7 @@ export function StudioCard({
         </div>
         {rightSlot && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-2">{rightSlot}</div>}
       </div>
-      <div>{children}</div>
+      <div className="relative z-10">{children}</div>
     </section>
   );
 }
@@ -92,6 +108,9 @@ export function ToggleSwitch({
   id?: string;
   disabled?: boolean;
 }) {
+  const prefersReduced = useReducedMotion();
+  const [toggleSeq, setToggleSeq] = useState(0);
+
   const switchBtn = (
     <motion.button
       id={id}
@@ -100,9 +119,13 @@ export function ToggleSwitch({
       aria-checked={checked}
       aria-label={label || 'Toggle switch'}
       disabled={disabled}
-      whileTap={!disabled ? TACTILE_TAP : undefined}
+      whileTap={!disabled && !prefersReduced ? { scale: 0.94 } : undefined}
+      transition={TACTILE_PRESS_SPRING}
       onClick={() => {
-        if (!disabled) onChange(!checked);
+        if (!disabled) {
+          setToggleSeq((s) => s + 1);
+          onChange(!checked);
+        }
       }}
       style={checked ? { boxShadow: 'var(--cf-active-glow)' } : undefined}
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-0.5 transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary ${
@@ -113,9 +136,37 @@ export function ToggleSwitch({
           : 'border border-border bg-accent hover:border-[var(--cf-outline-strong)]'
       }`}
     >
+      <AnimatePresence>
+        {checked && toggleSeq > 0 && !prefersReduced && (
+          <motion.span
+            key={`glow-${toggleSeq}`}
+            aria-hidden="true"
+            initial={{ opacity: 0.55, scale: 0.96 }}
+            animate={{ opacity: 0, scale: 1.16 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.34, ease: [0.22, 1, 0.36, 1] }}
+            className="pointer-events-none absolute inset-0 rounded-full border border-primary/70"
+          />
+        )}
+      </AnimatePresence>
       <motion.span
-        animate={{ x: checked ? 20 : 0 }}
-        transition={LIQUID_PILL_SPRING}
+        initial={false}
+        animate={
+          prefersReduced
+            ? { x: checked ? 20 : 0 }
+            : toggleSeq > 0
+              ? {
+                  x: checked ? 20 : 0,
+                  scaleX: [1, 1.28, 0.94, 1],
+                  scaleY: [1, 0.9, 1.04, 1],
+                }
+              : { x: checked ? 20 : 0, scaleX: 1, scaleY: 1 }
+        }
+        transition={{
+          x: ELASTIC_TOGGLE_SPRING,
+          scaleX: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+          scaleY: { duration: 0.24, ease: [0.22, 1, 0.36, 1] },
+        }}
         className={`pointer-events-none inline-block h-5 w-5 rounded-full shadow-sm ${
           checked ? 'bg-primary-foreground' : 'bg-[var(--cf-text-secondary)]'
         }`}
@@ -188,7 +239,7 @@ export function SliderField({
           {label}
         </label>
         <span className="font-mono text-[12px] font-medium text-foreground tabular-nums">
-          {displayValue ?? `${value}${unit}`}
+          <RollingNumber value={displayValue ?? `${value}${unit}`} />
         </span>
       </div>
       <input
@@ -235,6 +286,8 @@ export function FrostedModal({
   title,
   subtitle,
   maxWidthClass = 'max-w-[780px]',
+  originRect = null,
+  onExitComplete,
   children,
 }: {
   open: boolean;
@@ -242,9 +295,13 @@ export function FrostedModal({
   title: string;
   subtitle?: string;
   maxWidthClass?: string;
+  originRect?: ModalOriginRect | null;
+  onExitComplete?: () => void;
   children: ReactNode;
 }) {
   const isMobileSheet = useIsMobileSheet();
+  const prefersReduced = useReducedMotion();
+  const { hasOrigin, dx, dy } = computeModalGenieDelta(originRect, isMobileSheet);
 
   useEffect(() => {
     if (!open) return;
@@ -258,14 +315,13 @@ export function FrostedModal({
   if (typeof document === 'undefined') return null;
 
   return createPortal(
-    <AnimatePresence>
+    <AnimatePresence onExitComplete={onExitComplete}>
       {open && (
         <motion.div
           key="frosted-modal-backdrop"
           initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          animate={{ opacity: 1, transition: { duration: 0.22 } }}
+          exit={{ opacity: 0, transition: { duration: 0.24 } }}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-md md:items-center md:p-5"
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
@@ -276,10 +332,48 @@ export function FrostedModal({
             role="dialog"
             aria-modal="true"
             aria-label={title}
-            initial={isMobileSheet ? { y: 64, opacity: 0 } : { scale: 0.95, y: 12, opacity: 0 }}
-            animate={isMobileSheet ? { y: 0, opacity: 1 } : { scale: 1, y: 0, opacity: 1 }}
-            exit={isMobileSheet ? { y: 48, opacity: 0 } : { scale: 0.96, y: 8, opacity: 0 }}
-            transition={BOUNCY_MODAL_SPRING}
+            style={{ transformOrigin: 'center center' }}
+            initial={
+              prefersReduced
+                ? { opacity: 0 }
+                : hasOrigin
+                  ? { x: dx, y: dy, scaleX: 0.12, scaleY: 0.08, opacity: 0, filter: 'blur(6px)' }
+                  : isMobileSheet
+                    ? { y: 48, opacity: 0 }
+                    : { scale: 0.88, opacity: 0 }
+            }
+            animate={
+              prefersReduced
+                ? { opacity: 1, transition: { duration: 0.12 } }
+                : hasOrigin
+                  ? {
+                      x: 0,
+                      y: 0,
+                      scaleX: 1,
+                      scaleY: 1,
+                      opacity: 1,
+                      filter: 'blur(0px)',
+                      transition: MODAL_GENIE_ENTER_TRANSITION,
+                    }
+                  : { x: 0, y: 0, scale: 1, opacity: 1, transition: MODAL_SPRING }
+            }
+            exit={
+              prefersReduced
+                ? { opacity: 0, transition: { duration: 0.12 } }
+                : hasOrigin
+                  ? {
+                      x: dx,
+                      y: dy,
+                      scaleX: 0.08,
+                      scaleY: 0.05,
+                      opacity: 0,
+                      filter: 'blur(4px)',
+                      transition: MODAL_GENIE_EXIT_TRANSITION,
+                    }
+                  : isMobileSheet
+                    ? { y: 40, opacity: 0, transition: { duration: 0.18 } }
+                    : { scale: 0.88, opacity: 0, transition: { duration: 0.18 } }
+            }
             onClick={(e) => e.stopPropagation()}
             className={`cf-glass-modal cf-scroll flex max-h-[88dvh] w-full flex-col gap-4 overflow-y-auto rounded-t-[28px] rounded-b-none p-5 pb-7 md:max-h-[88vh] md:gap-5 md:rounded-[28px] md:p-6 ${maxWidthClass}`}
           >
@@ -301,7 +395,9 @@ export function FrostedModal({
               <motion.button
                 type="button"
                 onClick={onClose}
-                whileTap={TACTILE_TAP}
+                whileTap={!prefersReduced ? { scale: 0.92 } : undefined}
+                whileHover={!prefersReduced ? { rotate: 90 } : undefined}
+                transition={TACTILE_PRESS_SPRING}
                 aria-label={`Close ${title}`}
                 className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full border border-border bg-accent text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
               >

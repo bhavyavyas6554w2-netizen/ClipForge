@@ -10,8 +10,12 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
-import { motion } from 'framer-motion';
-import { LIQUID_PILL_SPRING, TACTILE_TAP } from '../../utils/motion';
+import { motion, useReducedMotion } from 'framer-motion';
+import {
+  GLIDE_PILL_SPRING,
+  ICON_NUDGE_SPRING,
+  TACTILE_PRESS_SPRING,
+} from '../../utils/motion';
 
 export interface SegmentOption<T extends string = string> {
   value: T;
@@ -410,6 +414,7 @@ export function SegmentedControl<T extends string = string>({
   };
 
   const isTabs = kind === 'tabs';
+  const prefersReduced = useReducedMotion();
 
   return (
     <div
@@ -458,20 +463,31 @@ export function SegmentedControl<T extends string = string>({
                 data-active={active || undefined}
                 disabled={o.disabled || disabled}
                 tabIndex={i === tabbable ? 0 : -1}
-                whileTap={!o.disabled && !disabled ? TACTILE_TAP : undefined}
-                transition={LIQUID_PILL_SPRING}
+                whileTap={!o.disabled && !disabled && !prefersReduced ? { scale: 0.96 } : undefined}
+                whileHover={!o.disabled && !disabled && !prefersReduced ? 'hovered' : undefined}
+                transition={TACTILE_PRESS_SPRING}
                 onClick={() => select(o.value)}
               >
                 {active && (
                   <motion.span
                     layoutId={pillLayoutId}
-                    transition={LIQUID_PILL_SPRING}
+                    transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
                     aria-hidden="true"
                     className="ui-seg__motion-pill"
                   />
                 )}
                 <span className="ui-seg__content">
-                  {o.icon && <span className="ui-seg__icon">{o.icon}</span>}
+                  {o.icon && (
+                    <motion.span
+                      className="ui-seg__icon"
+                      variants={{
+                        hovered: { scale: 1.12, y: -0.5 },
+                      }}
+                      transition={ICON_NUDGE_SPRING}
+                    >
+                      {o.icon}
+                    </motion.span>
+                  )}
                   {label != null && (
                     <span className="ui-seg__label" dir="auto">
                       <span className="ui-seg__text">{label}</span>

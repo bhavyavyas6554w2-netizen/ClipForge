@@ -7,11 +7,12 @@ import {
   type CSSProperties,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Eye, EyeOff, Film, Grid3X3, Music, Pause, Play } from 'lucide-react';
 import { FONT_PRESETS } from '../data/presets';
 import type { ClipForgeConfig, SubtitleFilter } from '../types/config';
-import { LIQUID_PILL_SPRING, TACTILE_TAP } from '../utils/motion';
+import { GLIDE_PILL_SPRING, TACTILE_PRESS_SPRING } from '../utils/motion';
+import { RollingNumber } from './ui/MotionPrimitives';
 
 const SAMPLE_WORDS = [
   'WAIT',
@@ -60,10 +61,13 @@ export function ShortsPreviewCanvas({
   const [wordTick, setWordTick] = useState(0);
   const [dragState, setDragState] = useState<ActiveDrag | null>(null);
   const [isCenterSnapped, setIsCenterSnapped] = useState(false);
+  const [snapPulseSeq, setSnapPulseSeq] = useState(0);
   const [canvasWidth, setCanvasWidth] = useState(273);
 
   const canvasRef = useRef<HTMLDivElement>(null);
+  const wasSnappedRef = useRef(false);
   const modePillId = useId();
+  const prefersReduced = useReducedMotion();
 
   useEffect(() => {
     const el = canvasRef.current;
@@ -448,6 +452,10 @@ export function ShortsPreviewCanvas({
       const rawX = clamp(dragState.origX + (dxClient / rect.width) * 100, 4, 96);
       const rawY = clamp(dragState.origY + (dyClient / rect.height) * 100, 5, 95);
       const snapped = Math.abs(rawX - 50) <= 2.5;
+      if (snapped && !wasSnappedRef.current) {
+        setSnapPulseSeq((s) => s + 1);
+      }
+      wasSnappedRef.current = snapped;
       setIsCenterSnapped(snapped);
       const nextX = snapped ? 50 : Math.round(rawX * 10) / 10;
       const nextY = Math.round(rawY * 10) / 10;
@@ -487,6 +495,7 @@ export function ShortsPreviewCanvas({
   const endDrag = () => {
     if (dragState) {
       setDragState(null);
+      wasSnappedRef.current = false;
       setIsCenterSnapped(false);
     }
   };
@@ -527,8 +536,10 @@ export function ShortsPreviewCanvas({
       {/* Top Bar Above Player: [ 9:16 Clip | End Card ] + Safe Zones Toggle */}
       <div className="relative z-10 flex w-full max-w-[300px] shrink-0 items-center justify-between gap-1.5">
         <div className="cf-glass-panel inline-flex items-center rounded-full p-0.5">
-          <button
+          <motion.button
             type="button"
+            whileTap={!prefersReduced ? { scale: 0.96 } : undefined}
+            transition={TACTILE_PRESS_SPRING}
             onClick={() => setPreviewMode('clip')}
             className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
               previewMode === 'clip'
@@ -539,14 +550,16 @@ export function ShortsPreviewCanvas({
             {previewMode === 'clip' && (
               <motion.span
                 layoutId={modePillId}
-                transition={LIQUID_PILL_SPRING}
+                transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
                 className="absolute inset-0 rounded-full bg-primary shadow-sm"
               />
             )}
             <span className="relative z-10">9:16 Clip</span>
-          </button>
-          <button
+          </motion.button>
+          <motion.button
             type="button"
+            whileTap={!prefersReduced ? { scale: 0.96 } : undefined}
+            transition={TACTILE_PRESS_SPRING}
             onClick={() => setPreviewMode('endcard')}
             className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
               previewMode === 'endcard'
@@ -557,17 +570,18 @@ export function ShortsPreviewCanvas({
             {previewMode === 'endcard' && (
               <motion.span
                 layoutId={modePillId}
-                transition={LIQUID_PILL_SPRING}
+                transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
                 className="absolute inset-0 rounded-full bg-primary shadow-sm"
               />
             )}
             <span className="relative z-10">End Card</span>
-          </button>
+          </motion.button>
         </div>
 
         <motion.button
           type="button"
-          whileTap={TACTILE_TAP}
+          whileTap={!prefersReduced ? { scale: 0.95 } : undefined}
+          transition={TACTILE_PRESS_SPRING}
           onClick={() => setShowSafeZones((s) => !s)}
           aria-label="Toggle Safe Zones"
           title="Toggle YouTube Shorts / Reels safe zone guides"
@@ -579,7 +593,18 @@ export function ShortsPreviewCanvas({
         >
           <Grid3X3 className="h-3 w-3" />
           <span>Safe Zones</span>
-          {showSafeZones ? <Eye className="h-3 w-3 opacity-75" /> : <EyeOff className="h-3 w-3 opacity-75" />}
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.span
+              key={showSafeZones ? 'zones-on' : 'zones-off'}
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.7 }}
+              transition={{ duration: 0.12 }}
+              className="inline-flex items-center"
+            >
+              {showSafeZones ? <Eye className="h-3 w-3 opacity-75" /> : <EyeOff className="h-3 w-3 opacity-75" />}
+            </motion.span>
+          </AnimatePresence>
         </motion.button>
       </div>
 
@@ -775,12 +800,19 @@ export function ShortsPreviewCanvas({
               )}
 
               {/* Vertical Center-Snap Magnetic Guide Line during Subtitles Drag */}
-              {dragState?.target === 'subtitles' && isCenterSnapped && (
-                <div
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 left-1/2 z-25 w-px -translate-x-1/2 bg-white/55 shadow-[0_0_8px_rgba(255,255,255,0.45)]"
-                />
-              )}
+              <AnimatePresence>
+                {dragState?.target === 'subtitles' && isCenterSnapped && (
+                  <motion.div
+                    key={`snap-guide-${snapPulseSeq}`}
+                    aria-hidden="true"
+                    initial={prefersReduced ? { opacity: 1 } : { opacity: 0.35, scaleY: 0.9 }}
+                    animate={{ opacity: 1, scaleY: 1 }}
+                    exit={{ opacity: 0 }}
+                    transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                    className="pointer-events-none absolute inset-y-0 left-1/2 z-25 w-px -translate-x-1/2 bg-white/75 shadow-[0_0_12px_rgba(255,255,255,0.65)]"
+                  />
+                )}
+              </AnimatePresence>
 
               {/* Live Subtitles Overlay (Draggable -> Custom X/Y with Center Snap) */}
               {subtitles.enabled && (
@@ -802,6 +834,15 @@ export function ShortsPreviewCanvas({
                       : 'pointer-events-none'
                   }`}
                 >
+                  <motion.div
+                    key={snapPulseSeq > 0 ? `snap-pulse-${snapPulseSeq}` : 'snap-idle'}
+                    animate={
+                      snapPulseSeq > 0 && isCenterSnapped && !prefersReduced
+                        ? { scale: [1, 1.05, 1] }
+                        : { scale: 1 }
+                    }
+                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  >
                   <div
                     key={`${lineKey}-${subtitles.animation}`}
                     className={`cf-caption-crisp relative inline-flex max-w-full flex-wrap items-center justify-center gap-x-1.5 gap-y-0.5 leading-tight ${animClass} ${
@@ -871,6 +912,7 @@ export function ShortsPreviewCanvas({
                       );
                     })}
                   </div>
+                  </motion.div>
                 </div>
               )}
 
@@ -917,13 +959,38 @@ export function ShortsPreviewCanvas({
       >
         <motion.button
           type="button"
-          whileTap={TACTILE_TAP}
+          whileTap={!prefersReduced ? { scale: 0.9 } : undefined}
+          transition={TACTILE_PRESS_SPRING}
           onClick={() => setIsPlaying((p) => !p)}
           title={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
           aria-label={isPlaying ? 'Pause caption preview' : 'Play caption preview'}
           className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-primary text-primary-foreground transition-opacity hover:opacity-90"
         >
-          {isPlaying ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5 translate-x-[1px]" />}
+          <AnimatePresence mode="wait" initial={false}>
+            {isPlaying ? (
+              <motion.span
+                key="pause"
+                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                className="inline-flex items-center justify-center"
+              >
+                <Pause className="h-3.5 w-3.5" />
+              </motion.span>
+            ) : (
+              <motion.span
+                key="play"
+                initial={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                animate={{ opacity: 1, scale: 1, filter: 'blur(0px)' }}
+                exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.65, filter: 'blur(2px)' }}
+                transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+                className="inline-flex items-center justify-center"
+              >
+                <Play className="h-3.5 w-3.5 translate-x-[1px]" />
+              </motion.span>
+            )}
+          </AnimatePresence>
         </motion.button>
 
         <div className="flex flex-1 items-center gap-2.5">
@@ -934,7 +1001,7 @@ export function ShortsPreviewCanvas({
             />
           </div>
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
-            0:{String(simulatedSecond).padStart(2, '0')}
+            <RollingNumber value={`0:${String(simulatedSecond).padStart(2, '0')}`} />
           </span>
         </div>
       </div>

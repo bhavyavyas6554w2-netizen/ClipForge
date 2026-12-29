@@ -1,7 +1,10 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { AlertTriangle, CheckCircle2, Copy, Download, Upload } from 'lucide-react';
 import type { ClipForgeConfig } from '../../types/config';
 import { serializeConfigForExport, validateConfig } from '../../utils/configSchema';
+import { PANEL_TRANSITION } from '../../utils/motion';
+import { CopyConfirmIcon, ShakeContainer, TactileButton } from '../ui/MotionPrimitives';
 import { PanelHeader, StudioCard } from '../ui/StudioControls';
 
 interface JsonInspectorPanelProps {
@@ -72,8 +75,20 @@ export function JsonInspectorPanel({
   onImportText,
 }: JsonInspectorPanelProps) {
   const [copied, setCopied] = useState(false);
+  const [downloaded, setDownloaded] = useState(false);
   const [pasteMode, setPasteMode] = useState(false);
   const [draftJson, setDraftJson] = useState('');
+  const [pasteShakeSeq, setPasteShakeSeq] = useState(0);
+  const copyTimerRef = useRef<number | null>(null);
+  const dlTimerRef = useRef<number | null>(null);
+  const prefersReduced = useReducedMotion();
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (dlTimerRef.current !== null) window.clearTimeout(dlTimerRef.current);
+    };
+  }, []);
 
   const exportedPayload = useMemo(() => serializeConfigForExport(config), [config]);
   const prettyJson = useMemo(() => JSON.stringify(exportedPayload, null, 2), [exportedPayload]);
@@ -91,10 +106,18 @@ export function JsonInspectorPanel({
     try {
       await navigator.clipboard.writeText(prettyJson);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
     } catch {
       // Clipboard blocked in non-HTTPS test contexts
     }
+  };
+
+  const handleDownload = () => {
+    onExportJson();
+    setDownloaded(true);
+    if (dlTimerRef.current !== null) window.clearTimeout(dlTimerRef.current);
+    dlTimerRef.current = window.setTimeout(() => setDownloaded(false), 1500);
   };
 
   return (
@@ -104,8 +127,9 @@ export function JsonInspectorPanel({
         description="Real-time serializer matching clipforge/config.py (load_config)."
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <button
+            <TactileButton
               type="button"
+              spotlight
               onClick={() => {
                 setDraftJson(prettyJson);
                 setPasteMode((p) => !p);
@@ -114,23 +138,35 @@ export function JsonInspectorPanel({
             >
               <Upload className="h-3.5 w-3.5" />
               {pasteMode ? 'Close Paste Editor' : 'Paste JSON'}
-            </button>
-            <button
+            </TactileButton>
+            <TactileButton
               type="button"
+              spotlight
+              confirmed={copied}
               onClick={handleCopy}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
             >
-              <Copy className="h-3.5 w-3.5" />
+              <CopyConfirmIcon
+                confirmed={copied}
+                idleIcon={<Copy className="h-3.5 w-3.5" />}
+                className="h-3.5 w-3.5"
+              />
               {copied ? 'Copied' : 'Copy JSON'}
-            </button>
-            <button
+            </TactileButton>
+            <TactileButton
               type="button"
-              onClick={onExportJson}
+              spotlight
+              confirmed={downloaded}
+              onClick={handleDownload}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground shadow-[0_0_18px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90"
             >
-              <Download className="h-3.5 w-3.5" />
-              Download config.json
-            </button>
+              <CopyConfirmIcon
+                confirmed={downloaded}
+                idleIcon={<Download className="h-3.5 w-3.5" />}
+                className="h-3.5 w-3.5"
+              />
+              {downloaded ? 'Downloaded!' : 'Download config.json'}
+            </TactileButton>
           </div>
         }
       />
@@ -173,8 +209,16 @@ export function JsonInspectorPanel({
             </div>
           )}
 
+          <AnimatePresence mode="wait" initial={false}>
           {pasteMode ? (
-            <div className="space-y-3">
+            <motion.div
+              key="json-paste"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(4px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4, filter: 'blur(3px)' }}
+              transition={PANEL_TRANSITION}
+            >
+            <ShakeContainer shakeKey={pasteShakeSeq} className="space-y-3">
               <textarea
                 aria-label="Paste config.json content"
                 value={draftJson}
@@ -183,34 +227,44 @@ export function JsonInspectorPanel({
                 className="cf-scroll w-full rounded-2xl border border-border bg-accent p-4 font-mono text-xs leading-relaxed text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
               />
               <div className="flex justify-end gap-2">
-                <button
+                <TactileButton
                   type="button"
                   onClick={() => setPasteMode(false)}
                   className="cursor-pointer rounded-full border border-border bg-accent px-4 py-1.5 text-xs font-medium text-[var(--cf-text-secondary)] hover:text-foreground"
                 >
                   Cancel
-                </button>
-                <button
+                </TactileButton>
+                <TactileButton
                   type="button"
+                  spotlight
                   onClick={() => {
                     if (onImportText(draftJson)) {
                       setPasteMode(false);
+                    } else {
+                      setPasteShakeSeq((s) => s + 1);
                     }
                   }}
                   className="cursor-pointer rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground"
                 >
                   Apply Pasted JSON
-                </button>
+                </TactileButton>
               </div>
-            </div>
+            </ShakeContainer>
+            </motion.div>
           ) : (
-            <pre
+            <motion.pre
+              key="json-code"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(4px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4, filter: 'blur(3px)' }}
+              transition={PANEL_TRANSITION}
               data-testid="json-preview-code"
               className="cf-scroll cf-recessed-surface max-h-[540px] overflow-auto rounded-2xl p-5 font-mono text-[12px] leading-relaxed"
             >
               {highlightedTokens}
-            </pre>
+            </motion.pre>
           )}
+          </AnimatePresence>
         </div>
       </StudioCard>
     </div>

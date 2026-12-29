@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
   Calendar,
@@ -36,8 +36,16 @@ import type {
   CrossPlatformClipMetric,
 } from '../../types/analytics';
 import type { ClipForgeConfig } from '../../types/config';
-import { PANEL_SWITCH_TRANSITION, SOFT_LAYOUT_SPRING, TACTILE_TAP } from '../../utils/motion';
+import {
+  GLIDE_PILL_SPRING,
+  PANEL_TRANSITION,
+  SOFT_LAYOUT_SPRING,
+  TACTILE_PRESS_SPRING,
+  type ModalOriginRect,
+} from '../../utils/motion';
+import { CopyConfirmIcon, TactileButton } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { StudioSelect } from '../ui/StudioSelect';
 import { ClipDetailModal } from './ClipDetailModal';
 import { CustomPlatformAnalyticsView } from './CustomPlatformAnalyticsView';
 import { FacebookAnalyticsView } from './FacebookAnalyticsView';
@@ -90,6 +98,13 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);
   const [showCliHelp, setShowCliHelp] = useState(false);
   const [selectedClip, setSelectedClip] = useState<CrossPlatformClipMetric | null>(null);
+  const [selectedClipOrigin, setSelectedClipOrigin] = useState<ModalOriginRect | null>(null);
+  const [exportConfirmed, setExportConfirmed] = useState(false);
+
+  const handleSelectClip = (clip: CrossPlatformClipMetric, originRect?: ModalOriginRect | null) => {
+    setSelectedClipOrigin(originRect ?? null);
+    setSelectedClip(clip);
+  };
   const fileRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const syncLockRef = useRef(false);
@@ -97,12 +112,15 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
   const importLockRef = useRef(false);
   const syncSeqRef = useRef(0);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const exportTimerRef = useRef<number | null>(null);
+  const prefersReduced = useReducedMotion();
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       activeAbortRef.current?.abort();
+      if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
     };
   }, []);
 
@@ -197,6 +215,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setExportConfirmed(true);
+    if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
+    exportTimerRef.current = window.setTimeout(() => {
+      if (mountedRef.current) setExportConfirmed(false);
+    }, 1500);
     onNotify?.('success', `Exported analytics_snapshot_${activeSnapshot.date_range}.json`);
   };
 
@@ -437,73 +460,89 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                   { id: '28d', label: '28d' },
                   { id: 'since_published', label: 'Since published' },
                 ] as const
-              ).map((chip) => (
-                <button
-                  key={chip.id}
-                  type="button"
-                  onClick={() => setDateRange(chip.id)}
-                  className={`cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-all ${
-                    dateRange === chip.id
-                      ? 'bg-primary font-semibold text-primary-foreground shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  {chip.label}
-                </button>
-              ))}
+              ).map((chip) => {
+                const active = dateRange === chip.id;
+                return (
+                  <motion.button
+                    key={chip.id}
+                    type="button"
+                    whileTap={!prefersReduced ? { scale: 0.95 } : undefined}
+                    transition={TACTILE_PRESS_SPRING}
+                    onClick={() => setDateRange(chip.id)}
+                    className={`relative cursor-pointer rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      active
+                        ? 'font-semibold text-primary-foreground'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="analytics-range-pill"
+                        transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
+                        aria-hidden="true"
+                        className="absolute inset-0 rounded-full bg-primary shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{chip.label}</span>
+                  </motion.button>
+                );
+              })}
             </div>
 
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 transition-colors hover:border-[var(--cf-outline-strong)]">
-              <Calendar className="h-3.5 w-3.5 text-muted-foreground" />
-              <select
+            <div className="inline-flex items-center gap-1 rounded-full border border-border bg-accent py-0.5 pr-1 pl-3 transition-colors hover:border-[var(--cf-outline-strong)]">
+              <Calendar className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <StudioSelect<AnalyticsDateRange>
                 value={dateRange}
-                onChange={(e) => setDateRange(e.target.value as AnalyticsDateRange)}
+                onChange={setDateRange}
                 aria-label="Analytics Date Range"
                 data-testid="analytics-date-range"
-                className="cursor-pointer bg-transparent text-xs font-medium text-foreground outline-none"
-              >
-                {DATE_RANGE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value} className="bg-card text-foreground">
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+                size="sm"
+                className="w-auto border-0 bg-transparent px-2 py-1 hover:border-transparent"
+                options={DATE_RANGE_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+              />
             </div>
 
-            <motion.button
+            <TactileButton
               type="button"
-              whileTap={TACTILE_TAP}
+              spotlight
               onClick={() => fileRef.current?.click()}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:bg-[var(--cf-surface-elevated)] sm:px-3.5"
             >
               <Upload className="h-3.5 w-3.5 text-muted-foreground" />
               Import JSON
-            </motion.button>
+            </TactileButton>
 
-            <motion.button
+            <TactileButton
               type="button"
-              whileTap={TACTILE_TAP}
+              spotlight
+              confirmed={exportConfirmed}
               onClick={handleExportAnalytics}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:bg-[var(--cf-surface-elevated)] sm:px-3.5"
             >
-              <Download className="h-3.5 w-3.5 text-muted-foreground" />
-              Export
-            </motion.button>
+              <CopyConfirmIcon
+                confirmed={exportConfirmed}
+                idleIcon={<Download className="h-3.5 w-3.5 text-muted-foreground" />}
+                className="h-3.5 w-3.5"
+              />
+              {exportConfirmed ? 'Exported!' : 'Export'}
+            </TactileButton>
 
-            <motion.button
+            <TactileButton
               type="button"
-              whileTap={TACTILE_TAP}
+              spotlight
               onClick={handleLiveSync}
               disabled={syncing}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-60 sm:px-4"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
               {syncing ? 'Syncing...' : 'Sync Live API'}
-            </motion.button>
+            </TactileButton>
 
-            <motion.button
+            <TactileButton
               type="button"
-              whileTap={TACTILE_TAP}
               onClick={() => setShowCliHelp((v) => !v)}
               aria-label="Toggle live API bridge instructions"
               className={`inline-flex cursor-pointer items-center justify-center rounded-full border p-2 text-xs transition-colors ${
@@ -513,12 +552,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               }`}
             >
               <Terminal className="h-3.5 w-3.5" />
-            </motion.button>
+            </TactileButton>
 
             {isCustomSnapshot && (
-              <motion.button
+              <TactileButton
                 type="button"
-                whileTap={TACTILE_TAP}
                 onClick={() => {
                   syncSeqRef.current += 1;
                   activeAbortRef.current?.abort();
@@ -529,7 +567,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Clear
-              </motion.button>
+              </TactileButton>
             )}
           </div>
         </div>
@@ -617,15 +655,16 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
               <span>{cloudNotice}</span>
             </span>
             {isGitHubConnected && (
-              <button
+              <TactileButton
                 type="button"
+                spotlight
                 onClick={() => void handleDispatchCloudSync()}
                 disabled={dispatchingCloud}
                 className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
               >
                 <Cloud className="h-3.5 w-3.5" />
                 {dispatchingCloud ? 'Triggering...' : 'Trigger Cloud Sync (GitHub Actions)'}
-              </button>
+              </TactileButton>
             )}
           </div>
         )}
@@ -708,15 +747,16 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                     <span className="text-[11px] text-muted-foreground">
                       Connected private repo: <code className="font-mono text-foreground">{ghConn.repo}</code>
                     </span>
-                    <button
+                    <TactileButton
                       type="button"
+                      spotlight
                       onClick={() => void handleDispatchCloudSync()}
                       disabled={dispatchingCloud}
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)] disabled:opacity-50"
                     >
                       <Cloud className="h-3.5 w-3.5" />
                       {dispatchingCloud ? 'Triggering...' : 'Trigger Cloud Sync (GitHub Actions)'}
-                    </button>
+                    </TactileButton>
                   </div>
                 )}
               </div>
@@ -729,26 +769,26 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       <AnimatePresence mode="wait" initial={false}>
         <motion.div
           key={effectivePlatformTab}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -6 }}
-          transition={PANEL_SWITCH_TRANSITION}
+          initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, filter: 'blur(4px)' }}
+          animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+          exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6, filter: 'blur(3px)' }}
+          transition={PANEL_TRANSITION}
         >
           {effectivePlatformTab === 'total' && (
             <TotalAnalyticsView
               snapshot={activeSnapshot}
               onNavigatePlatform={setPlatformTab}
-              onSelectClip={setSelectedClip}
+              onSelectClip={handleSelectClip}
             />
           )}
           {effectivePlatformTab === 'youtube' && (
-            <YouTubeAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
+            <YouTubeAnalyticsView snapshot={activeSnapshot} onSelectClip={handleSelectClip} />
           )}
           {effectivePlatformTab === 'instagram' && (
-            <InstagramAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
+            <InstagramAnalyticsView snapshot={activeSnapshot} onSelectClip={handleSelectClip} />
           )}
           {effectivePlatformTab === 'facebook' && (
-            <FacebookAnalyticsView snapshot={activeSnapshot} onSelectClip={setSelectedClip} />
+            <FacebookAnalyticsView snapshot={activeSnapshot} onSelectClip={handleSelectClip} />
           )}
           {(() => {
             const activeCustom = (activeSnapshot.custom_platforms ?? []).find(
@@ -760,7 +800,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
       </AnimatePresence>
 
       {/* Cross-Platform Clip Detail Inspector Modal */}
-      <ClipDetailModal clip={selectedClip} onClose={() => setSelectedClip(null)} />
+      <ClipDetailModal
+        clip={selectedClip}
+        originRect={selectedClipOrigin}
+        onClose={() => setSelectedClip(null)}
+      />
     </div>
   );
 }

@@ -33,6 +33,9 @@ import {
   formatWholeNumber,
 } from '../../utils/analyticsSnapshot';
 import type { AnalyticsSnapshot, CrossPlatformClipMetric } from '../../types/analytics';
+import { captureOriginRect, type ModalOriginRect } from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { TactileButton } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { FrostedModal, StudioCard } from '../ui/StudioControls';
 import { YouTubeBrandIcon } from './PlatformIcons';
@@ -69,7 +72,7 @@ export function YouTubeAnalyticsView({
   onSelectClip,
 }: {
   snapshot: AnalyticsSnapshot;
-  onSelectClip: (clip: CrossPlatformClipMetric) => void;
+  onSelectClip: (clip: CrossPlatformClipMetric, originRect?: ModalOriginRect | null) => void;
 }) {
   const { youtube, total } = snapshot;
   const conn = snapshot.connected_sources.youtube;
@@ -83,6 +86,7 @@ export function YouTubeAnalyticsView({
   const [realtimeWindow, setRealtimeWindow] = useState<RealtimeWindow>('48h');
   const [showTypicalBand, setShowTypicalBand] = useState(true);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [advancedOrigin, setAdvancedOrigin] = useState<ModalOriginRect | null>(null);
   const [advDimension, setAdvDimension] = useState<AdvancedDimension>('content');
   const [commentFilter, setCommentFilter] = useState<'all' | 'unresponded'>('all');
   const [commentSearch, setCommentSearch] = useState('');
@@ -324,15 +328,19 @@ export function YouTubeAnalyticsView({
             </div>
           </div>
 
-          <button
+          <TactileButton
             type="button"
-            onClick={() => setAdvancedOpen(true)}
+            spotlight
+            onClick={(e) => {
+              setAdvancedOrigin(captureOriginRect(e.currentTarget));
+              setAdvancedOpen(true);
+            }}
             data-testid="yt-advanced-mode-btn"
             className="inline-flex cursor-pointer items-center gap-1.5 self-start rounded-full border border-border bg-accent px-3.5 py-1.5 text-xs font-semibold text-foreground transition-colors hover:border-[var(--cf-outline-strong)] hover:bg-[var(--cf-surface-elevated)] md:self-auto"
           >
             <SlidersHorizontal className="h-3.5 w-3.5" />
             Advanced Mode
-          </button>
+          </TactileButton>
         </div>
 
         <div className="border-t border-border/60 pt-3">
@@ -414,17 +422,17 @@ export function YouTubeAnalyticsView({
                 description="YouTube Studio performance curve with shaded Typical performance range & publish markers."
                 rightSlot={
                   overviewMetric === 'views' ? (
-                    <button
-                      type="button"
+                    <CircularSelectButton
+                      selected={showTypicalBand}
                       onClick={() => setShowTypicalBand((v) => !v)}
-                      className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition-colors ${
+                      className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition-[border-color,box-shadow,color] duration-200 ${
                         showTypicalBand
-                          ? 'border-[var(--cf-outline-strong)] bg-primary font-semibold text-primary-foreground'
+                          ? 'border-[var(--cf-outline-strong)] font-semibold text-primary-foreground'
                           : 'border-border bg-accent text-muted-foreground hover:text-foreground'
                       }`}
                     >
                       Typical performance: {showTypicalBand ? 'On' : 'Off'}
-                    </button>
+                    </CircularSelectButton>
                   ) : undefined
                 }
               >
@@ -664,7 +672,7 @@ export function YouTubeAnalyticsView({
                   {total.top_clips.map((clip) => (
                     <tr
                       key={clip.clip_id}
-                      onClick={() => onSelectClip(clip)}
+                      onClick={(e) => onSelectClip(clip, captureOriginRect(e.currentTarget))}
                       className="cursor-pointer transition-colors hover:bg-accent/50"
                     >
                       <td className="py-2.5 pr-3">
@@ -789,7 +797,7 @@ export function YouTubeAnalyticsView({
                         return (
                           <tr
                             key={clip.clip_id}
-                            onClick={() => onSelectClip(clip)}
+                            onClick={(e) => onSelectClip(clip, captureOriginRect(e.currentTarget))}
                             className="group cursor-pointer transition-colors hover:bg-accent/50"
                           >
                             <td className="py-3 pr-3">
@@ -1677,6 +1685,7 @@ export function YouTubeAnalyticsView({
       <FrostedModal
         open={advancedOpen}
         onClose={() => setAdvancedOpen(false)}
+        originRect={advancedOrigin}
         title="YouTube Studio — Advanced Mode"
         subtitle="Multi-dimension comparison table across Content, Traffic Source, Geography, Device & Subscription Status."
         maxWidthClass="max-w-5xl"

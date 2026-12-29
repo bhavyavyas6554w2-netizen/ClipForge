@@ -19,6 +19,8 @@ import {
   formatWholeNumber,
 } from '../../utils/analyticsSnapshot';
 import type { AnalyticsSnapshot, CrossPlatformClipMetric } from '../../types/analytics';
+import { captureOriginRect, type ModalOriginRect } from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { StudioCard } from '../ui/StudioControls';
 import {
@@ -42,7 +44,7 @@ export function InstagramAnalyticsView({
   onSelectClip,
 }: {
   snapshot: AnalyticsSnapshot;
-  onSelectClip: (clip: CrossPlatformClipMetric) => void;
+  onSelectClip: (clip: CrossPlatformClipMetric, originRect?: ModalOriginRect | null) => void;
 }) {
   const { instagram, total } = snapshot;
   const conn = snapshot.connected_sources.instagram;
@@ -441,7 +443,7 @@ export function InstagramAnalyticsView({
                   {total.top_clips.map((clip) => (
                     <tr
                       key={clip.clip_id}
-                      onClick={() => onSelectClip(clip)}
+                      onClick={(e) => onSelectClip(clip, captureOriginRect(e.currentTarget))}
                       className="cursor-pointer transition-colors hover:bg-accent/50"
                     >
                       <td className="py-2.5 pr-3">
@@ -521,20 +523,23 @@ export function InstagramAnalyticsView({
               description="When your Instagram followers are most active by day and 3-hour window."
               rightSlot={
                 <div className="flex flex-wrap gap-1">
-                  {IG_DAYS.map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      onClick={() => setActiveDay(d)}
-                      className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                        activeDay === d
-                          ? 'border-[var(--cf-outline-strong)] bg-primary font-semibold text-primary-foreground'
-                          : 'border-border bg-accent text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      {d}
-                    </button>
-                  ))}
+                  {IG_DAYS.map((d) => {
+                    const active = activeDay === d;
+                    return (
+                      <CircularSelectButton
+                        key={d}
+                        selected={active}
+                        onClick={() => setActiveDay(d)}
+                        className={`cursor-pointer rounded-full border px-2.5 py-1 text-[11px] font-medium transition-[border-color,box-shadow,color] duration-200 ${
+                          active
+                            ? 'border-[var(--cf-outline-strong)] font-semibold text-primary-foreground'
+                            : 'border-border bg-accent text-muted-foreground hover:text-foreground'
+                        }`}
+                      >
+                        {d}
+                      </CircularSelectButton>
+                    );
+                  })}
                 </div>
               }
             >

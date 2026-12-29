@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { AI_PROVIDER_PRESETS } from '../../data/presets';
 import type { AIProviderId, ClipForgeConfig, PoTokenMode } from '../../types/config';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   FieldLabel,
   PanelHeader,
@@ -68,18 +70,16 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
             <div>
               <FieldLabel htmlFor="ai-provider">AI Provider</FieldLabel>
-              <select
+              <StudioSelect<AIProviderId>
                 id="ai-provider"
+                aria-label="AI Provider"
                 value={ai.provider}
-                onChange={(e) => updateAI({ provider: e.target.value as AIProviderId })}
-                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                {AI_PROVIDER_PRESETS.map((preset) => (
-                  <option key={preset.id} value={preset.id}>
-                    {preset.label}
-                  </option>
-                ))}
-              </select>
+                onChange={(provider) => updateAI({ provider })}
+                options={AI_PROVIDER_PRESETS.map((preset) => ({
+                  value: preset.id,
+                  label: preset.label,
+                }))}
+              />
             </div>
             <div>
               <FieldLabel
@@ -181,19 +181,20 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
               {fallbackCandidates.map((preset) => {
                 const active = ai.fallback_providers.includes(preset.id);
                 return (
-                  <button
+                  <CircularSelectButton
                     key={preset.id}
-                    type="button"
+                    selected={active}
+                    fillClassName="bg-foreground"
                     onClick={() => toggleFallbackProvider(preset.id)}
                     aria-pressed={active}
-                    className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition ${
+                    className={`cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition-[border-color,box-shadow,color] duration-200 ${
                       active
-                        ? 'border-foreground bg-foreground text-background'
+                        ? 'border-foreground text-background'
                         : 'border-border bg-accent text-muted-foreground hover:text-foreground'
                     }`}
                   >
                     {preset.label}
-                  </button>
+                  </CircularSelectButton>
                 );
               })}
             </div>
@@ -284,18 +285,16 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
             </div>
             <div>
               <FieldLabel htmlFor="moments-whisper-model">Whisper Model</FieldLabel>
-              <select
+              <StudioSelect
                 id="moments-whisper-model"
+                aria-label="Whisper Model"
                 value={moments.whisper_model}
-                onChange={(e) => updateMoments({ whisper_model: e.target.value })}
-                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                {['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
+                onChange={(whisper_model) => updateMoments({ whisper_model })}
+                options={['tiny', 'base', 'small', 'medium', 'large-v3'].map((m) => ({
+                  value: m,
+                  label: m,
+                }))}
+              />
             </div>
             <div>
               <FieldLabel htmlFor="moments-freellm-model" hint="Legacy fallback only">
@@ -486,17 +485,18 @@ export function PipelinePanel({ config, onChange }: PipelinePanelProps) {
             </div>
             <div>
               <FieldLabel htmlFor="dl-pot-mode">PO Token Mode</FieldLabel>
-              <select
+              <StudioSelect<PoTokenMode>
                 id="dl-pot-mode"
+                aria-label="PO Token Mode"
                 value={download.po_token_mode}
-                onChange={(e) => updateDownload({ po_token_mode: e.target.value as PoTokenMode })}
-                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                <option value="auto">auto (local HTTP server + Deno script fallback)</option>
-                <option value="server">server (HTTP provider only)</option>
-                <option value="script">script (Deno/Node per-call script)</option>
-                <option value="off">off (disable PO token provider)</option>
-              </select>
+                onChange={(po_token_mode) => updateDownload({ po_token_mode })}
+                options={[
+                  { value: 'auto', label: 'auto (local HTTP server + Deno script fallback)' },
+                  { value: 'server', label: 'server (HTTP provider only)' },
+                  { value: 'script', label: 'script (Deno/Node per-call script)' },
+                  { value: 'off', label: 'off (disable PO token provider)' },
+                ]}
+              />
             </div>
             <div>
               <FieldLabel htmlFor="dl-pot-url">PO Token Server URL</FieldLabel>

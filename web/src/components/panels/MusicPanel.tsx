@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AudioLines,
   ExternalLink,
@@ -31,7 +32,11 @@ import type {
   MusicTrackConfig,
   MusicVolumeMode,
 } from '../../types/config';
+import { PANEL_TRANSITION, SOFT_LAYOUT_SPRING, TACTILE_PRESS_SPRING } from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { RollingNumber, TactileButton } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   FieldLabel,
   PanelHeader,
@@ -79,6 +84,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
   const [auditionName, setAuditionName] = useState<string>('');
   const [isAuditionPlaying, setIsAuditionPlaying] = useState(false);
   const [simulateSpeechDuck, setSimulateSpeechDuck] = useState(false);
+  const prefersReduced = useReducedMotion();
 
   const updateMusic = (patch: Partial<typeof music>) => {
     onChange((prev) => ({
@@ -330,18 +336,16 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
               <div>
                 <FieldLabel htmlFor="music-source-select">Track Lookup Source</FieldLabel>
-                <select
+                <StudioSelect<MusicSource>
                   id="music-source-select"
+                  aria-label="Track Lookup Source"
                   value={music.source}
-                  onChange={(e) => updateMusic({ source: e.target.value as MusicSource })}
-                  className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs font-medium text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                >
-                  {MUSIC_SOURCES.map((src) => (
-                    <option key={src.id} value={src.id}>
-                      {src.label}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(source) => updateMusic({ source })}
+                  options={MUSIC_SOURCES.map((src) => ({
+                    value: src.id,
+                    label: src.label,
+                  }))}
+                />
               </div>
 
               <div>
@@ -390,24 +394,25 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
         badge={`${activeCount}/${MAX_ACTIVE_POOL_TRACKS} active`}
         rightSlot={
           <div className="flex items-center gap-2">
-            <button
+            <TactileButton
               type="button"
               onClick={restoreDefaultTracks}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3 py-1.5 text-[11px] font-medium text-[var(--cf-text-secondary)] transition-colors hover:border-[var(--cf-outline-strong)] hover:text-foreground"
             >
               <RotateCcw className="h-3 w-3" />
               Restore 6 Presets
-            </button>
-            <button
+            </TactileButton>
+            <TactileButton
               type="button"
               data-testid="music-add-track-btn"
+              spotlight
               onClick={addTrack}
               disabled={activeCount >= MAX_ACTIVE_POOL_TRACKS}
               className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-primary px-3.5 py-1.5 text-[11px] font-semibold text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Plus className="h-3.5 w-3.5" />
               Add Track
-            </button>
+            </TactileButton>
           </div>
         }
       >
@@ -440,20 +445,29 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
           </div>
 
           {/* Strategy Cards OR Fixed Dropdown */}
+          <AnimatePresence mode="wait" initial={false}>
           {music.selection_mode === 'auto_pool' ? (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <motion.div
+              key="music-mode-auto"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(3px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4, filter: 'blur(2px)' }}
+              transition={PANEL_TRANSITION}
+              className="grid grid-cols-1 gap-3 md:grid-cols-3"
+            >
               {MUSIC_POOL_STRATEGIES.map((strat) => {
                 const Icon = STRATEGY_ICONS[strat.id];
                 const selected = music.pool_strategy === strat.id;
                 return (
-                  <button
+                  <CircularSelectButton
                     key={strat.id}
-                    type="button"
+                    selected={selected}
                     data-testid={`music-strategy-${strat.id}`}
                     onClick={() => updateMusic({ pool_strategy: strat.id })}
-                    className={`flex cursor-pointer items-start gap-2.5 rounded-2xl border p-3.5 text-left transition-all ${
+                    contentClassName="flex w-full items-start gap-2.5 text-left"
+                    className={`cursor-pointer rounded-2xl border p-3.5 text-left transition-[border-color,box-shadow,color] duration-200 ${
                       selected
-                        ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                        ? 'border-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
                         : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
                     }`}
                   >
@@ -461,50 +475,63 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                     <div className="min-w-0">
                       <div className="text-xs font-semibold">{strat.label}</div>
                       <p
-                        className={`mt-0.5 text-[11px] leading-snug ${
+                        className={`mt-0.5 text-[11px] leading-snug transition-colors duration-200 ${
                           selected ? 'text-primary-foreground/80' : 'text-muted-foreground'
                         }`}
                       >
                         {strat.description}
                       </p>
                     </div>
-                  </button>
+                  </CircularSelectButton>
                 );
               })}
-            </div>
+            </motion.div>
           ) : (
-            <div className="cf-recessed-surface rounded-2xl p-4">
+            <motion.div
+              key="music-mode-fixed"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 6, filter: 'blur(3px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4, filter: 'blur(2px)' }}
+              transition={PANEL_TRANSITION}
+              className="cf-recessed-surface rounded-2xl p-4"
+            >
               <FieldLabel htmlFor="music-fixed-track" hint="Pinned track for all clips">
                 Fixed Single Track
               </FieldLabel>
-              <select
+              <StudioSelect
                 id="music-fixed-track"
+                aria-label="Fixed Single Track"
                 value={fixedSelectedTrack?.id ?? ''}
-                onChange={(e) => updateMusic({ fixed_track_id: e.target.value })}
-                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                {activeTracks.length === 0 && <option value="">No enabled tracks in pool</option>}
-                {activeTracks.map((tr) => (
-                  <option key={tr.id} value={tr.id}>
-                    {tr.title} ({tr.filename || 'no filename'}) — {tr.mood} / {tr.energy}
-                  </option>
-                ))}
-              </select>
-            </div>
+                onChange={(fixed_track_id) => updateMusic({ fixed_track_id })}
+                disabled={activeTracks.length === 0}
+                placeholder="No enabled tracks in pool"
+                options={
+                  activeTracks.length === 0
+                    ? [{ value: '', label: 'No enabled tracks in pool', disabled: true }]
+                    : activeTracks.map((tr) => ({
+                        value: tr.id,
+                        label: `${tr.title} (${tr.filename || 'no filename'}) — ${tr.mood} / ${tr.energy}`,
+                      }))
+                }
+              />
+            </motion.div>
           )}
+          </AnimatePresence>
 
           {/* Track Pool List */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between text-[11px] text-muted-foreground">
               <span>
-                Pool Tracks ({activeCount} enabled of {music.tracks.length} slots · max{' '}
-                {MAX_ACTIVE_POOL_TRACKS} active)
+                Pool Tracks (<RollingNumber value={activeCount} /> enabled of{' '}
+                <RollingNumber value={music.tracks.length} /> slots · max {MAX_ACTIVE_POOL_TRACKS}{' '}
+                active)
               </span>
               {activeCount >= MAX_ACTIVE_POOL_TRACKS && (
                 <span className="font-mono text-[10px] text-foreground">Pool full (6/6 active)</span>
               )}
             </div>
 
+            <AnimatePresence initial={false}>
             {music.tracks.map((track, idx) => {
               const isFixedSelected =
                 music.selection_mode === 'fixed' &&
@@ -513,15 +540,20 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
               const canEnableMore = track.enabled || activeCount < MAX_ACTIVE_POOL_TRACKS;
 
               return (
-                <div
-                  key={`${track.id}-${idx}`}
+                <motion.div
+                  key={track.id}
+                  layout={!prefersReduced}
+                  initial={prefersReduced ? false : { opacity: 0, y: 6, scale: 0.98 }}
+                  animate={{ opacity: track.enabled ? 1 : 0.55, y: 0, scale: 1 }}
+                  exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
+                  transition={SOFT_LAYOUT_SPRING}
                   data-testid={`music-track-row-${idx}`}
-                  className={`grid grid-cols-1 gap-2.5 rounded-2xl border p-3 transition-all md:grid-cols-12 md:items-center ${
+                  className={`grid grid-cols-1 gap-2.5 rounded-2xl border p-3 transition-colors md:grid-cols-12 md:items-center ${
                     track.enabled
                       ? isFixedSelected
                         ? 'border-[var(--cf-outline-strong)] bg-accent'
                         : 'border-border bg-accent/60'
-                      : 'border-border/50 bg-accent/25 opacity-55'
+                      : 'border-border/50 bg-accent/25'
                   }`}
                 >
                   {/* Enable checkbox + Title */}
@@ -541,7 +573,7 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                         value={track.title}
                         onChange={(e) => updateTrack(idx, { title: e.target.value })}
                         placeholder="Track Title"
-                        className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 text-xs font-medium text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+                        className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 text-xs font-medium text-foreground transition-colors outline-none focus:border-[var(--cf-outline-strong)]"
                       />
                     </div>
                   </div>
@@ -554,43 +586,37 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                       value={track.filename}
                       onChange={(e) => updateTrack(idx, { filename: e.target.value })}
                       placeholder="song_name.mp3"
-                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 font-mono text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
+                      className="w-full rounded-full border border-border bg-background/60 px-3 py-1.5 font-mono text-[11px] text-foreground transition-colors outline-none focus:border-[var(--cf-outline-strong)]"
                     />
                   </div>
 
                   {/* Mood + Energy */}
                   <div className="grid grid-cols-2 gap-2 md:col-span-3">
-                    <select
+                    <StudioSelect<MusicMood>
                       aria-label={`Track ${idx + 1} mood`}
+                      size="sm"
                       value={track.mood}
-                      onChange={(e) => updateTrack(idx, { mood: e.target.value as MusicMood })}
-                      className="w-full cursor-pointer rounded-full border border-border bg-background/60 px-2.5 py-1.5 text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                    >
-                      {MUSIC_MOODS.map((m) => (
-                        <option key={m.id} value={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                    <select
+                      onChange={(mood) => updateTrack(idx, { mood })}
+                      className="bg-background/60 px-2.5 text-[11px]"
+                      options={MUSIC_MOODS.map((m) => ({ value: m.id, label: m.label }))}
+                    />
+                    <StudioSelect<MusicEnergy>
                       aria-label={`Track ${idx + 1} energy`}
+                      size="sm"
                       value={track.energy}
-                      onChange={(e) => updateTrack(idx, { energy: e.target.value as MusicEnergy })}
-                      className="w-full cursor-pointer rounded-full border border-border bg-background/60 px-2.5 py-1.5 text-[11px] text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                    >
-                      {MUSIC_ENERGIES.map((en) => (
-                        <option key={en.id} value={en.id}>
-                          {en.label}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(energy) => updateTrack(idx, { energy })}
+                      className="bg-background/60 px-2.5 text-[11px]"
+                      options={MUSIC_ENERGIES.map((en) => ({ value: en.id, label: en.label }))}
+                    />
                   </div>
 
                   {/* Pin (when fixed) + Remove */}
                   <div className="flex items-center justify-end gap-1.5 md:col-span-1">
                     {music.selection_mode === 'fixed' && track.enabled && (
-                      <button
+                      <motion.button
                         type="button"
+                        whileTap={!prefersReduced ? { scale: 0.92 } : undefined}
+                        transition={TACTILE_PRESS_SPRING}
                         onClick={() => updateMusic({ fixed_track_id: track.id })}
                         title="Use as fixed track"
                         className={`cursor-pointer rounded-full px-2.5 py-1 text-[10px] font-semibold transition-colors ${
@@ -600,20 +626,23 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                         }`}
                       >
                         {isFixedSelected ? 'Pin' : 'Use'}
-                      </button>
+                      </motion.button>
                     )}
-                    <button
+                    <motion.button
                       type="button"
+                      whileTap={!prefersReduced ? { scale: 0.88 } : undefined}
+                      transition={TACTILE_PRESS_SPRING}
                       aria-label={`Remove ${track.title || track.id}`}
                       onClick={() => removeTrack(idx)}
                       className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    </motion.button>
                   </div>
-                </div>
+                </motion.div>
               );
             })}
+            </AnimatePresence>
           </div>
         </div>
       </StudioCard>
@@ -762,9 +791,9 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                 {AUTO_DUCK_PRESETS.map((preset) => {
                   const selected = activeDuckPreset === preset.id;
                   return (
-                    <button
+                    <CircularSelectButton
                       key={preset.id}
-                      type="button"
+                      selected={selected}
                       data-testid={`music-duck-preset-${preset.id}`}
                       onClick={() =>
                         updateMusic({
@@ -772,16 +801,17 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                           auto_normal_level_db: preset.normalDb,
                         })
                       }
-                      className={`cursor-pointer rounded-2xl border p-3.5 text-left transition-all ${
+                      contentClassName="block w-full text-left"
+                      className={`cursor-pointer rounded-2xl border p-3.5 text-left transition-[border-color,box-shadow,color] duration-200 ${
                         selected
-                          ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
+                          ? 'border-primary text-primary-foreground shadow-[0_0_20px_rgba(255,255,255,0.16)]'
                           : 'border-border bg-accent/80 text-foreground hover:border-[var(--cf-outline-strong)]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-semibold">{preset.label}</span>
                         <span
-                          className={`font-mono text-[10px] ${
+                          className={`font-mono text-[10px] transition-colors duration-200 ${
                             selected ? 'text-primary-foreground/80' : 'text-muted-foreground'
                           }`}
                         >
@@ -789,13 +819,13 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                         </span>
                       </div>
                       <p
-                        className={`mt-1 text-[11px] leading-snug ${
+                        className={`mt-1 text-[11px] leading-snug transition-colors duration-200 ${
                           selected ? 'text-primary-foreground/80' : 'text-muted-foreground'
                         }`}
                       >
                         {preset.description}
                       </p>
-                    </button>
+                    </CircularSelectButton>
                   );
                 })}
               </div>
@@ -887,45 +917,62 @@ export function MusicPanel({ config, onChange }: MusicPanelProps) {
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <button
+                <TactileButton
                   type="button"
                   onClick={() => audioInputRef.current?.click()}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-border bg-accent px-3.5 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   {auditionUrl ? 'Change File' : 'Pick Local .mp3'}
-                </button>
+                </TactileButton>
                 {auditionUrl && (
                   <>
-                    <button
+                    <TactileButton
                       type="button"
+                      spotlight
                       onClick={toggleAuditionPlayback}
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground"
                     >
-                      {isAuditionPlaying ? (
-                        <>
-                          <Pause className="h-3.5 w-3.5" />
-                          Pause
-                        </>
-                      ) : (
-                        <>
-                          <Play className="h-3.5 w-3.5" />
-                          Play
-                        </>
-                      )}
-                    </button>
+                      <AnimatePresence mode="wait" initial={false}>
+                        {isAuditionPlaying ? (
+                          <motion.span
+                            key="aud-pause"
+                            initial={{ opacity: 0, scale: 0.7 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.7 }}
+                            transition={{ duration: 0.12 }}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <Pause className="h-3.5 w-3.5" />
+                            Pause
+                          </motion.span>
+                        ) : (
+                          <motion.span
+                            key="aud-play"
+                            initial={{ opacity: 0, scale: 0.7 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            exit={{ opacity: 0, scale: 0.7 }}
+                            transition={{ duration: 0.12 }}
+                            className="inline-flex items-center gap-1.5"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            Play
+                          </motion.span>
+                        )}
+                      </AnimatePresence>
+                    </TactileButton>
                     {music.volume_mode === 'auto' && (
-                      <button
-                        type="button"
+                      <CircularSelectButton
+                        selected={simulateSpeechDuck}
                         onClick={() => setSimulateSpeechDuck((v) => !v)}
-                        className={`cursor-pointer rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors ${
+                        className={`cursor-pointer rounded-full border px-3 py-1.5 text-[11px] font-medium transition-[border-color,box-shadow,color] duration-200 ${
                           simulateSpeechDuck
-                            ? 'border-transparent bg-primary text-primary-foreground shadow-sm'
+                            ? 'border-primary text-primary-foreground shadow-sm'
                             : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:text-foreground'
                         }`}
                       >
                         {simulateSpeechDuck ? 'Speech Duck: ON' : 'Simulate Speech Duck'}
-                      </button>
+                      </CircularSelectButton>
                     )}
                   </>
                 )}

@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   AlertTriangle,
   Bell,
@@ -25,7 +26,11 @@ import type {
   YouTubePrivacyStatus,
 } from '../../types/config';
 import { computeDailyUploadSlotsPreview, looksLikeRawSecret } from '../../utils/configSchema';
+import { SOFT_LAYOUT_SPRING, TACTILE_PRESS_SPRING } from '../../utils/motion';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { RollingNumber, TactileButton } from '../ui/MotionPrimitives';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   FieldLabel,
   PanelHeader,
@@ -43,6 +48,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
   const { schedule, uploader } = config;
   const customPlatforms = config.custom_platforms ?? [];
   const [expandedCustomIdx, setExpandedCustomIdx] = useState<number | null>(null);
+  const prefersReduced = useReducedMotion();
 
   const addCustomPlatform = () => {
     const usedIds = new Set(customPlatforms.map((cp) => cp.id));
@@ -122,7 +128,8 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
         description="Automated 5 AM edit + 7 AM upload cadence pulling a 50/50 split from fresh Cclips/ and oldest Pclips/ backlog."
         rightSlot={
           <span className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
-            {schedule.daily_upload_cap}/day · every {schedule.upload_interval_minutes}m
+            <RollingNumber value={schedule.daily_upload_cap} />/day · every{' '}
+            <RollingNumber value={schedule.upload_interval_minutes} />m
           </span>
         }
       />
@@ -167,25 +174,18 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               <FieldLabel htmlFor="schedule-timezone" hint="IANA Zone">
                 Scheduler Timezone
               </FieldLabel>
-              <select
+              <StudioSelect
                 id="schedule-timezone"
-                value={COMMON_TIMEZONES.includes(schedule.timezone) ? schedule.timezone : '__custom'}
-                onChange={(e) => {
-                  if (e.target.value !== '__custom') {
-                    updateSchedule({ timezone: e.target.value });
-                  }
-                }}
-                className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                {COMMON_TIMEZONES.map((tz) => (
-                  <option key={tz} value={tz}>
-                    {tz}
-                  </option>
-                ))}
-                {!COMMON_TIMEZONES.includes(schedule.timezone) && (
-                  <option value="__custom">{schedule.timezone}</option>
-                )}
-              </select>
+                aria-label="Scheduler Timezone"
+                value={schedule.timezone}
+                onChange={(timezone) => updateSchedule({ timezone })}
+                options={[
+                  ...COMMON_TIMEZONES.map((tz) => ({ value: tz, label: tz })),
+                  ...(!COMMON_TIMEZONES.includes(schedule.timezone)
+                    ? [{ value: schedule.timezone, label: schedule.timezone }]
+                    : []),
+                ]}
+              />
             </div>
           </div>
 
@@ -231,14 +231,16 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
               {PLATFORM_OPTIONS.map((plat) => {
                 const active = schedule.platforms.includes(plat.id);
                 return (
-                  <button
+                  <CircularSelectButton
                     key={plat.id}
-                    type="button"
+                    selected={active}
+                    fillClassName="bg-accent"
                     data-testid={`platform-toggle-${plat.id}`}
                     onClick={() => togglePlatform(plat.id)}
-                    className={`flex cursor-pointer items-center justify-between rounded-2xl border p-4 text-left transition-all ${
+                    contentClassName="flex w-full items-center justify-between"
+                    className={`cursor-pointer rounded-2xl border p-4 text-left transition-[border-color,box-shadow,opacity] duration-200 ${
                       active
-                        ? 'border-[var(--cf-outline-strong)] bg-accent shadow-sm'
+                        ? 'border-[var(--cf-outline-strong)] shadow-sm'
                         : 'border-border bg-accent/35 opacity-60 hover:opacity-85'
                     }`}
                   >
@@ -260,7 +262,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                     >
                       {active && <Check className="h-3 w-3" />}
                     </span>
-                  </button>
+                  </CircularSelectButton>
                 );
               })}
             </div>
@@ -331,18 +333,19 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
 
           <div>
             <FieldLabel htmlFor="uploader-yt-cat">YouTube Category ID</FieldLabel>
-            <select
+            <StudioSelect
               id="uploader-yt-cat"
+              aria-label="YouTube Category ID"
               value={uploader.youtube_category_id}
-              onChange={(e) => updateUploader({ youtube_category_id: e.target.value })}
-              className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            >
-              <option value="20">20 — Gaming (Default)</option>
-              <option value="24">24 — Entertainment</option>
-              <option value="23">23 — Comedy</option>
-              <option value="22">22 — People &amp; Blogs</option>
-              <option value="17">17 — Sports</option>
-            </select>
+              onChange={(youtube_category_id) => updateUploader({ youtube_category_id })}
+              options={[
+                { value: '20', label: '20 — Gaming (Default)' },
+                { value: '24', label: '24 — Entertainment' },
+                { value: '23', label: '23 — Comedy' },
+                { value: '22', label: '22 — People & Blogs' },
+                { value: '17', label: '17 — Sports' },
+              ]}
+            />
           </div>
 
           <div>
@@ -375,15 +378,16 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
         description="Plug-and-play REST API destinations for automated uploads and analytics alongside YouTube, Instagram & Facebook."
         badge={`${customPlatforms.filter((c) => c.enabled).length}/${customPlatforms.length} active`}
         rightSlot={
-          <button
+          <TactileButton
             type="button"
             data-testid="add-custom-platform-btn"
+            spotlight
             onClick={addCustomPlatform}
             className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.16)] transition-opacity hover:opacity-90"
           >
             <Plus className="h-3.5 w-3.5" />
             Add Custom Platform (API)
-          </button>
+          </TactileButton>
         }
       >
         <div className="space-y-4">
@@ -447,7 +451,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                           onChange={(enabled) => updateCustomPlatform(idx, { enabled })}
                           label=""
                         />
-                        <button
+                        <TactileButton
                           type="button"
                           onClick={() => setExpandedCustomIdx(isExpanded ? null : idx)}
                           className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
@@ -461,19 +465,30 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                               <ChevronDown className="h-3.5 w-3.5" /> Configure
                             </>
                           )}
-                        </button>
-                        <button
+                        </TactileButton>
+                        <motion.button
                           type="button"
+                          whileTap={!prefersReduced ? { scale: 0.88 } : undefined}
+                          transition={TACTILE_PRESS_SPRING}
                           aria-label={`Remove ${cp.name}`}
                           onClick={() => removeCustomPlatform(idx)}
                           className="cursor-pointer rounded-full p-1.5 text-muted-foreground transition-colors hover:bg-background hover:text-foreground"
                         >
                           <Trash2 className="h-4 w-4" />
-                        </button>
+                        </motion.button>
                       </div>
                     </div>
 
+                    <AnimatePresence initial={false}>
                     {isExpanded && (
+                      <motion.div
+                        key={`cp-expand-${idx}`}
+                        initial={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        exit={prefersReduced ? { opacity: 0 } : { opacity: 0, height: 0 }}
+                        transition={SOFT_LAYOUT_SPRING}
+                        className="overflow-hidden"
+                      >
                       <div className="mt-4 space-y-4 border-t border-border pt-4">
                         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                           <div>
@@ -541,42 +556,42 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                             </div>
                             <div>
                               <FieldLabel htmlFor={`cp-up-method-${idx}`}>HTTP Method</FieldLabel>
-                              <select
+                              <StudioSelect<'POST' | 'PUT'>
                                 id={`cp-up-method-${idx}`}
+                                aria-label="Upload HTTP Method"
+                                size="sm"
                                 value={cp.upload.method}
-                                onChange={(e) =>
+                                onChange={(method) =>
                                   updateCustomPlatform(idx, {
-                                    upload: {
-                                      ...cp.upload,
-                                      method: e.target.value as 'POST' | 'PUT',
-                                    },
+                                    upload: { ...cp.upload, method },
                                   })
                                 }
-                                className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                              >
-                                <option value="POST">POST</option>
-                                <option value="PUT">PUT</option>
-                              </select>
+                                className="bg-background/70"
+                                options={[
+                                  { value: 'POST', label: 'POST' },
+                                  { value: 'PUT', label: 'PUT' },
+                                ]}
+                              />
                             </div>
                             <div>
                               <FieldLabel htmlFor={`cp-up-auth-${idx}`}>Auth Type</FieldLabel>
-                              <select
+                              <StudioSelect<'bearer' | 'header' | 'none'>
                                 id={`cp-up-auth-${idx}`}
+                                aria-label="Upload Auth Type"
+                                size="sm"
                                 value={cp.upload.auth_type}
-                                onChange={(e) =>
+                                onChange={(auth_type) =>
                                   updateCustomPlatform(idx, {
-                                    upload: {
-                                      ...cp.upload,
-                                      auth_type: e.target.value as 'bearer' | 'header' | 'none',
-                                    },
+                                    upload: { ...cp.upload, auth_type },
                                   })
                                 }
-                                className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                              >
-                                <option value="bearer">Bearer Token</option>
-                                <option value="header">Header Key</option>
-                                <option value="none">None</option>
-                              </select>
+                                className="bg-background/70"
+                                options={[
+                                  { value: 'bearer', label: 'Bearer Token' },
+                                  { value: 'header', label: 'Header Key' },
+                                  { value: 'none', label: 'None' },
+                                ]}
+                              />
                             </div>
                             <div>
                               <FieldLabel htmlFor={`cp-up-hdr-${idx}`}>Auth Header Name</FieldLabel>
@@ -619,24 +634,22 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                             </div>
                             <div>
                               <FieldLabel htmlFor={`cp-up-mode-${idx}`}>Payload Mode</FieldLabel>
-                              <select
+                              <StudioSelect<'multipart_file' | 'json_video_url'>
                                 id={`cp-up-mode-${idx}`}
+                                aria-label="Upload Payload Mode"
+                                size="sm"
                                 value={cp.upload.payload_mode}
-                                onChange={(e) =>
+                                onChange={(payload_mode) =>
                                   updateCustomPlatform(idx, {
-                                    upload: {
-                                      ...cp.upload,
-                                      payload_mode: e.target.value as
-                                        | 'multipart_file'
-                                        | 'json_video_url',
-                                    },
+                                    upload: { ...cp.upload, payload_mode },
                                   })
                                 }
-                                className="w-full cursor-pointer rounded-full border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-                              >
-                                <option value="multipart_file">multipart_file (MP4 upload)</option>
-                                <option value="json_video_url">json_video_url (JSON payload)</option>
-                              </select>
+                                className="bg-background/70"
+                                options={[
+                                  { value: 'multipart_file', label: 'multipart_file (MP4 upload)' },
+                                  { value: 'json_video_url', label: 'json_video_url (JSON payload)' },
+                                ]}
+                              />
                             </div>
                             <div>
                               <FieldLabel htmlFor={`cp-up-field-${idx}`}>File Field Name</FieldLabel>
@@ -747,7 +760,9 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
                           </div>
                         </div>
                       </div>
+                      </motion.div>
                     )}
+                    </AnimatePresence>
                   </div>
                 );
               })}

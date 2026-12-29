@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'r
 import { ImagePlus, Replace, Trash2 } from 'lucide-react';
 import { LOGO_SHAPES, WATERMARK_POSITIONS } from '../../data/presets';
 import type { BrandLogoShape, ClipForgeConfig, WatermarkPosition } from '../../types/config';
+import { CircularSelectButton } from '../ui/CircularSelectButton';
+import { ShakeContainer, TactileButton } from '../ui/MotionPrimitives';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   FieldLabel,
   PanelHeader,
@@ -122,6 +125,7 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
   const mountedRef = useRef(true);
   const [logoDragActive, setLogoDragActive] = useState(false);
   const [logoError, setLogoError] = useState<string | null>(null);
+  const [logoErrorShake, setLogoErrorShake] = useState(0);
   const [logoOptimizing, setLogoOptimizing] = useState(false);
   const [widthDraft, setWidthDraft] = useState<string | null>(null);
   const [heightDraft, setHeightDraft] = useState<string | null>(null);
@@ -197,6 +201,7 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
     } catch (err) {
       if (!mountedRef.current || seq !== logoSeqRef.current) return;
       setLogoError(err instanceof Error ? err.message : 'Failed to process logo.');
+      setLogoErrorShake((s) => s + 1);
     } finally {
       logoBusyRef.current = false;
       if (mountedRef.current && seq === logoSeqRef.current) {
@@ -307,18 +312,19 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
               </div>
 
               <div className="flex shrink-0 flex-wrap items-center gap-2">
-                <button
+                <TactileButton
                   type="button"
                   data-testid="brand-logo-upload-btn"
+                  spotlight
                   disabled={logoOptimizing}
                   onClick={() => logoInputRef.current?.click()}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
                   {hasLogo ? <Replace className="h-3.5 w-3.5" /> : <ImagePlus className="h-3.5 w-3.5" />}
                   <span>{hasLogo ? 'Replace' : 'Upload Logo'}</span>
-                </button>
+                </TactileButton>
                 {hasLogo && (
-                  <button
+                  <TactileButton
                     type="button"
                     data-testid="brand-logo-remove-btn"
                     onClick={() => {
@@ -332,15 +338,17 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     <span>Remove</span>
-                  </button>
+                  </TactileButton>
                 )}
               </div>
             </div>
 
             {logoError && (
-              <p role="alert" className="text-xs font-medium text-foreground">
-                {logoError}
-              </p>
+              <ShakeContainer shakeKey={logoErrorShake}>
+                <p role="alert" className="text-xs font-medium text-foreground">
+                  {logoError}
+                </p>
+              </ShakeContainer>
             )}
 
             <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
@@ -350,19 +358,19 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
                   {LOGO_SHAPES.map((shape) => {
                     const selected = branding.logo_shape === shape.id;
                     return (
-                      <button
+                      <CircularSelectButton
                         key={shape.id}
-                        type="button"
+                        selected={selected}
                         data-testid={`logo-shape-${shape.id}`}
                         onClick={() => updateBranding({ logo_shape: shape.id as BrandLogoShape })}
-                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
                           selected
-                            ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                            ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
                             : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                         }`}
                       >
                         {shape.label}
-                      </button>
+                      </CircularSelectButton>
                     );
                   })}
                 </div>
@@ -468,19 +476,19 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
                 {WATERMARK_POSITIONS.map((pos) => {
                   const selected = branding.watermark_position === pos.id;
                   return (
-                    <button
+                    <CircularSelectButton
                       key={pos.id}
-                      type="button"
+                      selected={selected}
                       data-testid={`watermark-pos-${pos.id}`}
                       onClick={() => handleSelectPosition(pos.id)}
-                      className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-all ${
+                      className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
                         selected
-                          ? 'border-transparent bg-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                          ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
                           : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
                       }`}
                     >
                       {pos.label}
-                    </button>
+                    </CircularSelectButton>
                   );
                 })}
               </div>
@@ -663,16 +671,17 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
 
           <div>
             <FieldLabel htmlFor="editor-fps">Frame Rate</FieldLabel>
-            <select
+            <StudioSelect<number>
               id="editor-fps"
+              aria-label="Frame Rate"
               value={editor.fps}
-              onChange={(e) => updateEditor({ fps: Number(e.target.value) })}
-              className="w-full cursor-pointer rounded-full border border-border bg-accent px-4 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            >
-              <option value={24}>24 fps (Cinematic)</option>
-              <option value={30}>30 fps (Shorts Default)</option>
-              <option value={60}>60 fps (High Motion)</option>
-            </select>
+              onChange={(fps) => updateEditor({ fps: Number(fps) })}
+              options={[
+                { value: 24, label: '24 fps (Cinematic)' },
+                { value: 30, label: '30 fps (Shorts Default)' },
+                { value: 60, label: '60 fps (High Motion)' },
+              ]}
+            />
           </div>
 
           <SliderField
@@ -690,30 +699,28 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
           <div>
             <FieldLabel htmlFor="editor-preset">x264 Preset &amp; Audio</FieldLabel>
             <div className="grid grid-cols-2 gap-2">
-              <select
+              <StudioSelect
                 id="editor-preset"
+                aria-label="x264 Preset"
+                size="sm"
                 value={editor.video_preset}
-                onChange={(e) => updateEditor({ video_preset: e.target.value })}
-                className="cursor-pointer rounded-full border border-border bg-accent px-3 py-2 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                {['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'].map(
-                  (p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ),
+                onChange={(video_preset) => updateEditor({ video_preset })}
+                options={['ultrafast', 'superfast', 'veryfast', 'faster', 'fast', 'medium', 'slow'].map(
+                  (p) => ({ value: p, label: p }),
                 )}
-              </select>
-              <select
+              />
+              <StudioSelect
                 aria-label="Audio Bitrate"
+                size="sm"
                 value={editor.audio_bitrate}
-                onChange={(e) => updateEditor({ audio_bitrate: e.target.value })}
-                className="cursor-pointer rounded-full border border-border bg-accent px-3 py-2 font-mono text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-              >
-                <option value="128k">128k</option>
-                <option value="192k">192k</option>
-                <option value="256k">256k</option>
-              </select>
+                onChange={(audio_bitrate) => updateEditor({ audio_bitrate })}
+                className="font-mono"
+                options={[
+                  { value: '128k', label: '128k' },
+                  { value: '192k', label: '192k' },
+                  { value: '256k', label: '256k' },
+                ]}
+              />
             </div>
           </div>
 

@@ -25,8 +25,10 @@ import type {
   AnalyticsSnapshot,
   CrossPlatformClipMetric,
 } from '../../types/analytics';
+import { captureOriginRect, type ModalOriginRect } from '../../utils/motion';
 import { StudioCard } from '../ui/StudioControls';
 import { SegmentedControl } from '../ui/SegmentedControl';
+import { StudioSelect } from '../ui/StudioSelect';
 import {
   DonutBreakdownChart,
   KpiStatCard,
@@ -43,7 +45,7 @@ export function TotalAnalyticsView({
 }: {
   snapshot: AnalyticsSnapshot;
   onNavigatePlatform: (tab: AnalyticsPlatformTab) => void;
-  onSelectClip: (clip: CrossPlatformClipMetric) => void;
+  onSelectClip: (clip: CrossPlatformClipMetric, originRect?: ModalOriginRect | null) => void;
 }) {
   const { total } = snapshot;
   const [chartMetric, setChartMetric] = useState<TotalChartMetric>('views');
@@ -664,18 +666,20 @@ export function TotalAnalyticsView({
                 className="cf-recessed-surface w-full rounded-full py-1.5 pr-3 pl-8 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)] sm:w-48"
               />
             </div>
-            <select
+            <StudioSelect<ClipSortKey>
               value={clipSort}
-              onChange={(e) => setClipSort(e.target.value as ClipSortKey)}
+              onChange={setClipSort}
               aria-label="Sort clips by metric"
-              className="cf-recessed-surface cursor-pointer rounded-full px-3 py-1.5 text-xs text-foreground outline-none focus:border-[var(--cf-outline-strong)]"
-            >
-              <option value="total_views" className="bg-card text-foreground">Sort: Total Views</option>
-              <option value="youtube" className="bg-card text-foreground">Sort: YouTube Views</option>
-              <option value="instagram" className="bg-card text-foreground">Sort: Instagram Views</option>
-              <option value="facebook" className="bg-card text-foreground">Sort: Facebook Views</option>
-              <option value="interactions" className="bg-card text-foreground">Sort: Interactions</option>
-            </select>
+              size="sm"
+              className="cf-recessed-surface w-auto sm:w-44"
+              options={[
+                { value: 'total_views', label: 'Sort: Total Views' },
+                { value: 'youtube', label: 'Sort: YouTube Views' },
+                { value: 'instagram', label: 'Sort: Instagram Views' },
+                { value: 'facebook', label: 'Sort: Facebook Views' },
+                { value: 'interactions', label: 'Sort: Interactions' },
+              ]}
+            />
           </div>
         }
       >
@@ -702,7 +706,7 @@ export function TotalAnalyticsView({
               {filteredClips.map((clip) => (
                 <tr
                   key={clip.clip_id}
-                  onClick={() => onSelectClip(clip)}
+                  onClick={(e) => onSelectClip(clip, captureOriginRect(e.currentTarget))}
                   className="cursor-pointer transition-colors hover:bg-accent/50"
                 >
                   <td className="py-3 pr-3">
