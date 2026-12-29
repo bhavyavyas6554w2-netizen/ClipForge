@@ -423,6 +423,30 @@ class UniversalLLMClient:
         http_get: Callable[..., Any] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request across the resolved primary + fallback chain."""
+        return self._execute_chat(
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            timeout_seconds=timeout_seconds,
+            json_mode=json_mode,
+            http_post=http_post,
+            http_get=http_get,
+        )
+
+    def _execute_chat(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        timeout_seconds: int | None = None,
+        json_mode: bool = False,
+        response_validator: Callable[[str], dict[str, Any]] | None = None,
+        http_post: Callable[..., Any] | None = None,
+        http_get: Callable[..., Any] | None = None,
+    ) -> LLMResponse:
         targets = self.resolve_targets()
         if not targets:
             raise LLMError("No AI provider API key or custom endpoint is configured.")
@@ -640,10 +664,27 @@ class UniversalLLMClient:
                         resp.raise_for_status()
                         body = resp.json()
                         text = _parse_provider_response(cur_target, body)
+                        parsed_json: dict[str, Any] | None = None
+                        if response_validator is not None:
+                            try:
+                                parsed_json = response_validator(text)
+                            except Exception as exc:
+                                safe_err = redact_secrets(str(exc), secrets)
+                                logger.warning(
+                                    "AI provider %s (%s) returned invalid JSON (%s); failing over to next target.",
+                                    cur_target.provider,
+                                    cur_target.model,
+                                    safe_err,
+                                )
+                                errors.append(
+                                    f"{cur_target.provider} ({cur_target.model}): invalid JSON ({safe_err})"
+                                )
+                                break
                         return LLMResponse(
                             text=text,
                             provider=cur_target.provider,
                             model=cur_target.model,
+                            parsed_json=parsed_json,
                             status_code=status_code if isinstance(status_code, int) else 200,
                             attempts=total_attempts,
                         )
@@ -817,10 +858,14 @@ class UniversalLLMClient:
                             continue
                         resp.raise_for_status()
                         text = _parse_provider_response(cur_target, resp.json())
+                        parsed_json: dict[str, Any] | None = None
+                        if response_validator is not None:
+                            parsed_json = response_validator(text)
                         return LLMResponse(
                             text=text,
                             provider=cur_target.provider,
                             model=cur_target.model,
+                            parsed_json=parsed_json,
                             status_code=status_code if isinstance(status_code, int) else 200,
                             attempts=total_attempts,
                         )
@@ -846,33 +891,18 @@ class UniversalLLMClient:
         http_get: Callable[..., Any] | None = None,
     ) -> LLMResponse:
         """Send a chat completion request and return an LLMResponse with validated parsed_json."""
-        resp = self.chat_text(
+        return self._execute_chat(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
             temperature=temperature,
             max_tokens=max_tokens,
             timeout_seconds=timeout_seconds,
             json_mode=True,
-            http_post=http_post,
-            http_get=http_get,
-        )
-        secrets = self.config.all_known_secrets(environ=self._environ)
-        try:
-            parsed = extract_json_payload(
-                resp.text,
+            response_validator=lambda text: extract_json_payload(
+                text,
                 array_wrapper_key=array_wrapper_key,
                 required_keys=required_keys,
-            )
-        except Exception as exc:
-            raise LLMError(
-                f"{resp.provider} returned invalid JSON: {redact_secrets(str(exc), secrets)}"
-            ) from exc
-
-        return LLMResponse(
-            text=resp.text,
-            provider=resp.provider,
-            model=resp.model,
-            parsed_json=parsed,
-            status_code=resp.status_code,
-            attempts=resp.attempts,
+            ),
+            http_post=http_post,
+            http_get=http_get,
         )

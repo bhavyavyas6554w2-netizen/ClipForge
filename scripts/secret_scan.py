@@ -156,15 +156,18 @@ def scan_repository(root: Path | None = None) -> list[str]:
             violations.append(f"Unable to read {rel}: {exc}")
             continue
 
+        finding_records: list[tuple[int, int, int]] = []
         for line_no, line in enumerate(text.splitlines(), 1):
             if ALLOW_MARKER in line:
                 continue
-            for rule_name, pattern in SECRET_RULES:
-                for match in pattern.finditer(line):
-                    match_len = len(match.group(0))
-                    violations.append(
-                        f"{rel}:{line_no} [{rule_name}] <redacted len={match_len}>"
-                    )
+            for rule_idx, (_rule_name, pattern) in enumerate(SECRET_RULES):
+                hits = sum(1 for _ in pattern.finditer(line))
+                if hits > 0:
+                    finding_records.append((int(line_no), int(rule_idx), int(hits)))
+
+        for rec_line, rec_rule_idx, rec_hits in finding_records:
+            rule_label = SECRET_RULES[rec_rule_idx][0]
+            violations.append(f"{rel}:{rec_line} [{rule_label}] <redacted count={rec_hits}>")
 
     return violations
 

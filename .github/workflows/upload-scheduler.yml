@@ -189,14 +189,17 @@ jobs:
           GMAIL_ALERT_TO: ${{ secrets.GMAIL_ALERT_TO }}
           GMAIL_SMTP_HOST: ${{ vars.GMAIL_SMTP_HOST || secrets.GMAIL_SMTP_HOST }}
           GMAIL_SMTP_PORT: ${{ vars.GMAIL_SMTP_PORT || secrets.GMAIL_SMTP_PORT }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
           EVENT_NAME: ${{ github.event_name }}
+          IS_PRIVATE_REPO: ${{ github.event.repository.private }}
           ALLOW_NON_UTC_CRON: ${{ vars.CLIPFORGE_ALLOW_NON_UTC_CRON || 'false' }}
           MODE: ${{ inputs.mode || 'slot' }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE_WINDOW: ${{ inputs.force_window }}
         run: |
-          if [ "${EVENT_NAME:-}" = "schedule" ] && [ "${CLIPFORGE_TIMEZONE:-UTC}" != "UTC" ] && [ "${ALLOW_NON_UTC_CRON:-false}" != "true" ]; then
+          CLIPFORGE_TIMEZONE="$(python -c 'import os; from clipforge.config import resolve_timezone_value; print(resolve_timezone_value(os.environ.get("CLIPFORGE_TIMEZONE", ""), "config.json"))')"
+          export CLIPFORGE_TIMEZONE
+          if [ "${EVENT_NAME:-}" = "schedule" ] && [ "${CLIPFORGE_TIMEZONE:-UTC}" != "UTC" ] && [ "${IS_PRIVATE_REPO:-false}" != "true" ] && [ "${ALLOW_NON_UTC_CRON:-false}" != "true" ]; then
             echo "Non-UTC CLIPFORGE_TIMEZONE ('${CLIPFORGE_TIMEZONE}') on scheduled run requires aligning the workflow UTC cron and setting CLIPFORGE_ALLOW_NON_UTC_CRON=true." >&2
             exit 1
           fi

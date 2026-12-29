@@ -142,7 +142,7 @@ jobs:
           DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
           YT_USE_PO_TOKEN: ${{ vars.YT_USE_PO_TOKEN || secrets.YT_USE_PO_TOKEN }}
           YT_POT_SERVER_URL: ${{ vars.YT_POT_SERVER_URL || secrets.YT_POT_SERVER_URL }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
           VIDEO_URL: ${{ inputs.video_url }}
           MAX_CLIPS: ${{ inputs.max_clips }}
           MIN_DURATION: ${{ inputs.min_duration }}

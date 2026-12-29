@@ -38,7 +38,7 @@ def test_secret_scan_never_outputs_raw_or_partial_secret_chars(tmp_path: Path) -
     findings = scan_repository(tmp_path)
     assert len(findings) == 1
     assert "Google API Key" in findings[0]
-    assert "<redacted len=" in findings[0]
+    assert "<redacted count=" in findings[0]
     assert "FakeSecretPayload" not in findings[0]
     assert "AIza" not in findings[0]
 

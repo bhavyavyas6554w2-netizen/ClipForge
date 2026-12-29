@@ -135,7 +135,7 @@ jobs:
           GMAIL_ALERT_TO: ${{ secrets.GMAIL_ALERT_TO }}
           GMAIL_SMTP_HOST: ${{ vars.GMAIL_SMTP_HOST || secrets.GMAIL_SMTP_HOST }}
           GMAIL_SMTP_PORT: ${{ vars.GMAIL_SMTP_PORT || secrets.GMAIL_SMTP_PORT }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'UTC' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
           DRY_RUN: ${{ inputs.dry_run }}
           FORCE_WINDOW: ${{ inputs.force_window }}
         run: |

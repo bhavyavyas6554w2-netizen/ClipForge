@@ -43,6 +43,46 @@ SUPPORTED_MUSIC_MOODS = ("hype", "gaming", "chill", "suspense", "cinematic", "co
 SUPPORTED_MUSIC_ENERGIES = ("high", "medium", "low")
 SUPPORTED_STORAGE_MODES = ("auto", "lite_15gb", "high_capacity")
 SUPPORTED_HEALER_MODES = ("hybrid", "auto_push", "pr", "dry_run")
+
+
+def resolve_timezone_value(
+    raw_value: str | None = None,
+    config_path: Path | str | None = None,
+    *,
+    fallback: str = "UTC",
+) -> str:
+    """Extract a clean IANA timezone string from raw env text (handling pasted JSON) or config.json."""
+    candidate = str(raw_value or "").strip()
+    if candidate:
+        json_candidate = candidate
+        if re.match(r'^["\']schedule["\']\s*:', candidate):
+            json_candidate = f"{{{candidate}}}"
+        if json_candidate.startswith("{"):
+            try:
+                parsed = json.loads(json_candidate)
+                if isinstance(parsed, dict):
+                    inner = parsed.get("schedule") if isinstance(parsed.get("schedule"), dict) else parsed
+                    tz_val = str(inner.get("timezone") or "").strip()
+                    if tz_val:
+                        return tz_val
+            except Exception:
+                pass
+        elif "\n" not in candidate and not candidate.startswith('"'):
+            return candidate
+
+    if config_path is not None:
+        cfg_file = Path(config_path)
+        if cfg_file.is_file():
+            try:
+                doc = json.loads(cfg_file.read_text(encoding="utf-8"))
+                if isinstance(doc, dict) and isinstance(doc.get("schedule"), dict):
+                    cfg_tz = str(doc["schedule"].get("timezone") or "").strip()
+                    if cfg_tz:
+                        return cfg_tz
+            except Exception:
+                pass
+
+    return str(fallback or "UTC").strip() or "UTC"
 SUPPORTED_LOGO_SHAPES = ("original", "rounded", "circle")
 _ENV_VAR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -1114,8 +1154,10 @@ def load_config(
         upload_interval_minutes=max(1, min(120, _safe_int(schedule_raw.get("upload_interval_minutes"), 10))),
         daily_upload_cap=max(0, min(50, _safe_int(schedule_raw.get("daily_upload_cap"), 6))),
         backlog_alert_days=max(1, min(90, _safe_int(schedule_raw.get("backlog_alert_days"), 7))),
-        timezone=os.getenv("CLIPFORGE_TIMEZONE", "").strip()
-        or str(schedule_raw.get("timezone") or "UTC"),
+        timezone=resolve_timezone_value(
+            os.getenv("CLIPFORGE_TIMEZONE", ""),
+            fallback=str(schedule_raw.get("timezone") or "UTC"),
+        ),
         state_file=_resolve_path(
             str(schedule_raw.get("state_file") or "temp/scheduler_state.json"), base_dir
         ),

@@ -26,17 +26,33 @@ _LOCAL_CORS_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 def _allowed_cors_origin(origin: str | None) -> str | None:
-    """Allow CORS strictly for local loopback origins."""
+    """Allow CORS strictly for single-line local loopback origins."""
     raw = str(origin or "").strip()
-    if not raw:
+    if not raw or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
         return None
-    parsed = urlsplit(raw)
-    if (parsed.scheme or "").lower() not in {"http", "https"}:
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
         return None
-    host = (parsed.hostname or "").strip().lower().strip("[]")
-    if host not in _LOCAL_CORS_HOSTS:
+    scheme = (parsed.scheme or "").lower()
+    if scheme not in {"http", "https"}:
         return None
-    return raw
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        return None
+    if parsed.path not in {"", "/"}:
+        return None
+    raw_host = (parsed.hostname or "").strip().lower().strip("[]")
+    host_map = {"localhost": "localhost", "127.0.0.1": "127.0.0.1", "::1": "[::1]"}
+    safe_host = host_map.get(raw_host)
+    if safe_host is None:
+        return None
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if port is not None:
+        return f"{scheme}://{safe_host}:{int(port)}"
+    return f"{scheme}://{safe_host}"
 
 
 def build_analytics_handler(config_path: Path = DEFAULT_CONFIG_PATH) -> type[BaseHTTPRequestHandler]:
@@ -123,18 +139,30 @@ def build_analytics_handler(config_path: Path = DEFAULT_CONFIG_PATH) -> type[Bas
 
             self._send_json({"error": "Not found"}, status=HTTPStatus.NOT_FOUND)
 
+        def _drain_small_body(self) -> None:
+            try:
+                raw_len = self.headers.get("Content-Length") or "0"
+                length = int(raw_len)
+                if 0 < length <= MAX_POST_BODY_BYTES:
+                    self.rfile.read(length)
+            except Exception:
+                pass
+
         def _validate_post_csrf(self, *, require_json_ct: bool = True) -> bool:
             origin = self.headers.get("Origin")
             if origin is not None and _allowed_cors_origin(origin) is None:
+                self._drain_small_body()
                 self._send_json({"error": "Forbidden cross-origin POST request"}, status=HTTPStatus.FORBIDDEN)
                 return False
             referer = self.headers.get("Referer")
             if origin is None and referer is not None and _allowed_cors_origin(referer) is None:
+                self._drain_small_body()
                 self._send_json({"error": "Forbidden cross-origin Referer on POST request"}, status=HTTPStatus.FORBIDDEN)
                 return False
             if require_json_ct:
                 ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
                 if ctype != "application/json":
+                    self._drain_small_body()
                     self._send_json(
                         {"error": "Content-Type must be application/json"},
                         status=HTTPStatus.UNSUPPORTED_MEDIA_TYPE,

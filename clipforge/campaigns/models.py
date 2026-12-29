@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 SUPPORTED_MARKETPLACES = ("whop", "vyro", "other")
 SUPPORTED_SUBMISSION_STATUSES = ("ready_to_submit", "submitted")
@@ -50,20 +51,32 @@ def slugify_campaign_id(value: str, fallback: str = "campaign") -> str:
     return cleaned or fallback
 
 
+def _host_matches_domain(hostname: str, domain: str) -> bool:
+    host = hostname.lower().rstrip(".")
+    return host == domain or host.endswith(f".{domain}")
+
+
 def normalize_marketplace(raw: Any, campaign_url: str = "") -> str:
     """Normalize marketplace name into ('whop', 'vyro', 'other')."""
     text = str(raw or "").strip().lower()
-    if "whop" in text:
-        return "whop"
-    if "vyro" in text:
-        return "vyro"
     if text in SUPPORTED_MARKETPLACES:
         return text
-    url_lower = campaign_url.strip().lower()
-    if "whop.com" in url_lower:
+    if re.search(r"\bwhop\b", text):
         return "whop"
-    if "vyro" in url_lower:
+    if re.search(r"\bvyro\b", text):
         return "vyro"
+
+    url_clean = campaign_url.strip()
+    if url_clean:
+        try:
+            host = (urlparse(url_clean).hostname or "").strip().lower().rstrip(".")
+        except ValueError:
+            host = ""
+        if host:
+            if _host_matches_domain(host, "whop.com"):
+                return "whop"
+            if any(_host_matches_domain(host, dom) for dom in ("vyro.ai", "vyro.com", "vyro.app")):
+                return "vyro"
     return "other"
 
 
