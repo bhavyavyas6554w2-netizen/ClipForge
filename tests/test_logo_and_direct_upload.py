@@ -275,13 +275,18 @@ def test_edit_clip_with_custom_logo_on_bright_video(tmp_path: Path) -> None:
     assert (w, h) == (360, 640)
     assert dur >= 2.0
 
-    # Verify top-left watermark pill is visibly rendered over pure white frame
+    # Verify top-left watermark pill (margin_x=36, margin_y=72) renders dark backing + custom logo over pure white
     cap = cv2.VideoCapture(str(res.output_path))
     ok, frame = cap.read()
     cap.release()
     assert ok and frame is not None
-    top_left_patch = frame[10:90, 10:190]
-    assert int(top_left_patch.min()) < 60
+    pill_patch = frame[70:145, 30:260]
+    assert int(pill_patch.min()) < 60
+    assert float(np.percentile(pill_patch, 5)) < 80
+    chroma = (
+        pill_patch.astype(np.int16).max(axis=2) - pill_patch.astype(np.int16).min(axis=2)
+    ).max()
+    assert int(chroma) > 80
 
 
 # ---------------------------------------------------------------------------

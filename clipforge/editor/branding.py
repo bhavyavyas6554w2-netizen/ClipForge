@@ -545,9 +545,9 @@ def create_watermark_png(
         else 0.78
     )
     fg_alpha = max(215, int(round(255 * alpha_scale))) if alpha_scale >= 0.5 else int(round(255 * alpha_scale))
-    pill_bg_alpha = int(round(255 * bg_scale * alpha_scale))
-    outline_alpha = int(round(235 * bg_scale * alpha_scale))
-    shadow_alpha = int(round(175 * bg_scale * alpha_scale))
+    pill_bg_alpha = int(round(255 * bg_scale))
+    outline_alpha = int(round(235 * bg_scale))
+    shadow_alpha = int(round(175 * bg_scale))
 
     if bg_scale > 0.0:
         # Soft outer drop-shadow halo so pill separates cleanly from bright/white backgrounds

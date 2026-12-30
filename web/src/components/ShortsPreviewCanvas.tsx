@@ -271,12 +271,10 @@ export function ShortsPreviewCanvas({
   }, [branding.watermark_position, facecam.position, isPip]);
 
   const watermarkStyle = useMemo<CSSProperties>(() => {
-    const base: CSSProperties = { opacity: branding.watermark_opacity };
     if (effectiveWmPos === 'custom') {
       const xPct = clamp(branding.watermark_x_percent ?? 14, 0, 100);
       const yPct = clamp(branding.watermark_y_percent ?? 8, 0, 100);
       return {
-        ...base,
         left: `${xPct}%`,
         top: `${yPct}%`,
         transform: 'translate(-50%, -50%)',
@@ -287,16 +285,15 @@ export function ShortsPreviewCanvas({
     const myPct = (72 / 1920) * 100;
     switch (effectiveWmPos) {
       case 'top_right':
-        return { ...base, top: `${myPct}%`, right: `${mxPct}%` };
+        return { top: `${myPct}%`, right: `${mxPct}%` };
       case 'bottom_left':
-        return { ...base, bottom: `${myPct}%`, left: `${mxPct}%` };
+        return { bottom: `${myPct}%`, left: `${mxPct}%` };
       case 'bottom_right':
-        return { ...base, bottom: `${myPct}%`, right: `${mxPct}%` };
+        return { bottom: `${myPct}%`, right: `${mxPct}%` };
       default:
-        return { ...base, top: `${myPct}%`, left: `${mxPct}%` };
+        return { top: `${myPct}%`, left: `${mxPct}%` };
     }
   }, [
-    branding.watermark_opacity,
     branding.watermark_x_percent,
     branding.watermark_y_percent,
     effectiveWmPos,
@@ -881,13 +878,23 @@ export function ShortsPreviewCanvas({
                       src={branding.logo_data_url}
                       alt="Brand logo"
                       data-testid="preview-watermark-logo"
-                      style={{ width: `${wmLogoPx}px`, height: `${wmLogoPx}px` }}
+                      style={{
+                        width: `${wmLogoPx}px`,
+                        height: `${wmLogoPx}px`,
+                        opacity: branding.watermark_opacity,
+                      }}
                       className={`shrink-0 ${logoShapeClass}`}
                     />
                   ) : (
-                    <span className="h-2 w-2 rotate-45 bg-white" />
+                    <span
+                      style={{ opacity: branding.watermark_opacity }}
+                      className="h-2 w-2 rotate-45 bg-white"
+                    />
                   )}
-                  <span className="text-[10px] font-bold tracking-tight whitespace-nowrap text-white">
+                  <span
+                    style={{ opacity: branding.watermark_opacity }}
+                    className="text-[10px] font-bold tracking-tight whitespace-nowrap text-white"
+                  >
                     {branding.brand_text || config.brand_name || 'ClipForge'}
                   </span>
                 </div>
