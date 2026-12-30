@@ -650,8 +650,36 @@ def main(argv: list[str] | None = None) -> int:
         help="Override healer rollout mode from config.json",
     )
 
+    # Local System Doctor
+    doctor_parser = subparsers.add_parser(
+        "doctor",
+        help="Check local Python, .venv, FFmpeg/NVENC, Node/npm, web/, and .env health",
+    )
+    doctor_parser.add_argument("--json", action="store_true", help="Output JSON report")
+    doctor_parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Return non-zero exit code on warnings as well as failures",
+    )
+    doctor_parser.add_argument("--no-color", action="store_true", help="Disable ANSI colors")
+
     args = parser.parse_args(argv)
     _configure_logging(args.verbose)
+
+    if args.command == "doctor":
+        from clipforge.doctor import format_doctor_report, run_doctor
+
+        repo_root = Path(args.config).resolve().parent
+        report = run_doctor(repo_root=repo_root)
+        if args.json:
+            print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+        else:
+            use_color = (not args.no_color) and sys.stdout.isatty()
+            print(format_doctor_report(report, use_color=use_color))
+        if report.fail_count > 0 or (args.strict and report.warn_count > 0):
+            return 1
+        return 0
+
     cfg = load_config(args.config)
 
     if args.command in {"scan", "ingest"}:

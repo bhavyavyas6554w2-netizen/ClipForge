@@ -127,6 +127,13 @@ ClipForge/
 
 ## Quick Start
 
+### Run Locally in 1 Click (Windows, macOS & Linux)
+
+- **Windows:** Double-click `install.bat` once, then double-click `ClipForge.bat` (or run `ClipForge.bat --studio` for direct Web Studio + Local API startup on `http://127.0.0.1:5173` and `:8765`).
+- **macOS / Linux:** Run `./install.sh` once, then `./start_clipforge.sh` (or `./start_clipforge.sh --studio`).
+- **Health Check:** Run `clipforge doctor` (or `python scripts/local_doctor.py`) to verify Python 3.12, `.venv`, FFmpeg/NVENC, Node.js, `web/`, and `.env` (`SET`/`MISSING` only — never prints secrets).
+- **Windows `.exe` Installer:** Build `dist/ClipForge-Setup.exe` for GitHub Releases with Inno Setup 6 via `installer\build_installer.bat`. See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for the full local launcher and installer guide.
+
 ### Option A — Deploy via GitHub Template (Recommended)
 
 1. **Create Your Private Repository:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**. Never add secrets, OAuth tokens, cookies, or run live pipelines on the public template or a public fork.
