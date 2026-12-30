@@ -5,6 +5,7 @@ import type {
   CampaignMarketplace,
   CampaignSubmissionRecord,
   ClipForgeConfig,
+  CreatorTagPosition,
   CustomPlatformConfig,
   FacecamLayout,
   FacecamPosition,
@@ -227,14 +228,14 @@ export const FACECAM_LAYOUTS: Array<{
     label: 'Round PiP',
     shortLabel: 'Round',
     kind: 'pip',
-    description: 'Circular webcam badge floating over blurred/full 9:16 gameplay.',
+    description: 'Circular webcam badge floating over full-bleed 9:16 center-cropped gameplay.',
   },
   {
     id: 'square',
     label: 'Square PiP',
     shortLabel: 'Square',
     kind: 'pip',
-    description: 'Rounded-rectangle webcam window with configurable corner radius.',
+    description: 'Rounded-rectangle webcam window floating over full-bleed 9:16 center-cropped gameplay.',
   },
   {
     id: 'top_half',
@@ -274,6 +275,15 @@ export const FACECAM_POSITIONS: Array<{ id: FacecamPosition; label: string }> = 
   { id: 'bottom_left', label: 'Bottom Left' },
   { id: 'bottom_center', label: 'Bottom Center' },
   { id: 'bottom_right', label: 'Bottom Right' },
+];
+
+export const CREATOR_TAG_POSITIONS: Array<{ id: CreatorTagPosition; label: string }> = [
+  { id: 'below_cam', label: 'Below Cam' },
+  { id: 'top_left', label: 'Top Left' },
+  { id: 'top_right', label: 'Top Right' },
+  { id: 'bottom_left', label: 'Bottom Left' },
+  { id: 'bottom_right', label: 'Bottom Right' },
+  { id: 'custom', label: 'Custom' },
 ];
 
 export const SUBTITLE_POSITIONS: Array<{
@@ -1035,6 +1045,10 @@ export function createDefaultConfig(): ClipForgeConfig {
         margin_y: 72,
         sample_frames: 12,
         min_detection_confidence: 0.5,
+        creator_tag_enabled: true,
+        creator_tag_position: 'below_cam',
+        creator_tag_x: 0.5,
+        creator_tag_y: 0.36,
       },
       subtitles: {
         enabled: true,

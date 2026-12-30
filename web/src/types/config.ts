@@ -15,6 +15,14 @@ export type FacecamPosition =
   | 'bottom_center'
   | 'bottom_right';
 
+export type CreatorTagPosition =
+  | 'below_cam'
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+  | 'custom';
+
 export type SubtitlePosition = 'top' | 'center' | 'bottom' | 'custom';
 
 export type SubtitleWeight = 'regular' | 'medium' | 'bold';
@@ -307,6 +315,10 @@ export interface FacecamConfig {
   sample_frames: number;
   min_detection_confidence: number;
   model_path?: string | null;
+  creator_tag_enabled: boolean;
+  creator_tag_position: CreatorTagPosition;
+  creator_tag_x: number;
+  creator_tag_y: number;
 }
 
 export interface SubtitlesConfig {

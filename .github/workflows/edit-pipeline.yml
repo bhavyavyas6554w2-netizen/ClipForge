@@ -94,6 +94,8 @@ jobs:
     if: ${{ (github.event.repository.private == true || github.event_name == 'workflow_dispatch') && vars.CLIPFORGE_USE_VPS != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 300
+    outputs:
+      run_id: ${{ steps.ingest.outputs.run_id }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -154,7 +156,10 @@ jobs:
           fi
 
       - name: Stage 1 resumable full-video ingest to Aclips/
+        id: ingest
         env:
+          PYTHONUNBUFFERED: "1"
+          GITHUB_RUN_ID_VAL: ${{ github.run_id }}
           AI_PROVIDER_ORDER: ${{ vars.AI_PROVIDER_ORDER || secrets.AI_PROVIDER_ORDER }}
           LLM_PROVIDER: ${{ vars.LLM_PROVIDER || secrets.LLM_PROVIDER }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
@@ -200,6 +205,7 @@ jobs:
             exit 1
           fi
           mkdir -p temp
+          echo "run_id=${GITHUB_RUN_ID_VAL}" >> "$GITHUB_OUTPUT"
           FLAGS=()
           if [ "${DRY_RUN:-false}" = "true" ]; then FLAGS+=(--dry-run); fi
           if [ "${FORCE_WINDOW:-false}" = "true" ]; then FLAGS+=(--force-window); fi
@@ -256,6 +262,7 @@ jobs:
       - name: Plan Stage 2 matrix shards and pre-assign music
         id: plan
         env:
+          PYTHONUNBUFFERED: "1"
           DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
           DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
           DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
@@ -263,7 +270,7 @@ jobs:
           DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
           CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
           DRY_RUN: ${{ inputs.dry_run }}
-          RUN_ID_VAL: "${{ github.run_id }}_${{ github.run_attempt }}"
+          RUN_ID_VAL: ${{ needs.stage1-ingest.outputs.run_id || github.run_id }}
         run: |
           mkdir -p temp
           FLAGS=(--run-id "$RUN_ID_VAL" --github-output "$GITHUB_OUTPUT")
@@ -325,6 +332,7 @@ jobs:
 
       - name: Execute Stage 2 shard worker 1-by-1
         env:
+          PYTHONUNBUFFERED: "1"
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
           DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
@@ -384,6 +392,7 @@ jobs:
 
       - name: Finalize and merge parallel worker deltas into _clipforge_state
         env:
+          PYTHONUNBUFFERED: "1"
           DRIVE_ACLIPS_FOLDER_ID: ${{ secrets.DRIVE_ACLIPS_FOLDER_ID }}
           DRIVE_CCLIPS_FOLDER_ID: ${{ secrets.DRIVE_CCLIPS_FOLDER_ID }}
           DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}

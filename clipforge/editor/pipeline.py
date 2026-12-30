@@ -9,15 +9,16 @@ import tempfile
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from clipforge.campaigns.models import CampaignBrief
-from clipforge.config import DriveConfig, EditorConfig
+from clipforge.config import ChannelConfig, DriveConfig, EditorConfig
 from clipforge.security import ensure_within_dir, sanitize_filename_component
 from clipforge.editor.branding import (
     clean_creator_name,
     create_end_card_png,
     create_watermark_png,
+    resolve_creator_handle,
     resolve_creator_name,
     resolve_watermark_xy,
 )
@@ -212,6 +213,8 @@ def edit_clip(
     campaign: CampaignBrief | None = None,
     assigned_music_track_id: str | None = None,
     record_music_history: bool = True,
+    channels: Sequence[ChannelConfig] | None = None,
+    creator_handle: str | None = None,
 ) -> EditedClipResult:
     """Run Steps 7-10 on one raw clip: facecam layout, word subtitles, branding, and Cclips output."""
     clip_path = Path(clip_path)
@@ -219,6 +222,11 @@ def edit_clip(
 
     clip_id = str(sidecar.get("clip_id") or clip_path.stem)
     channel_name = clean_creator_name(sidecar.get("channel_name")) or resolve_creator_name(sidecar)
+    resolved_handle = (
+        str(creator_handle).strip()
+        if creator_handle and str(creator_handle).strip()
+        else resolve_creator_handle(sidecar, channels=channels, fallback=channel_name)
+    )
     hook_title = str(sidecar.get("hook_title") or clip_id)
     video_id = str(sidecar.get("video_id") or "")
     raw_start = sidecar.get("start_sec") if sidecar.get("start_sec") is not None else sidecar.get("start_seconds")
@@ -320,6 +328,8 @@ def edit_clip(
             input_index_start=len(ffmpeg_inputs),
             source_label="[src_v]",
             fps=fps,
+            creator_handle=resolved_handle,
+            font_path=resolved_font.font_path if resolved_font else None,
         )
         for p in face_inputs:
             ffmpeg_inputs.append(p)

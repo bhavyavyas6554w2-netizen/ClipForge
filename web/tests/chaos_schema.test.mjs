@@ -281,3 +281,62 @@ test('Pass 1B hardening: prototype guard, secret stripping on export, URL host c
   assert.equal('Fri' in snap.instagram.audience.active_hours_by_day, false);
   assert.deepEqual(snap.instagram.audience.active_hours_by_day.Sat, [10, 20]);
 });
+
+test('Creator name tag schema defaults, bounds, prototype guard, and layout coordinates', () => {
+  // Backward compatibility when creator_tag_* fields are omitted
+  const legacy = configSchema.normalizeImportedConfig({
+    editor: {
+      facecam: {
+        enabled: true,
+        layout: 'round',
+        position: 'top_right',
+      },
+    },
+  });
+  assert.equal(legacy.config.editor.facecam.creator_tag_enabled, true);
+  assert.equal(legacy.config.editor.facecam.creator_tag_position, 'below_cam');
+  assert.equal(legacy.config.editor.facecam.creator_tag_x, 0.5);
+  assert.equal(legacy.config.editor.facecam.creator_tag_y, 0.36);
+
+  // Prototype pollution and extreme / NaN values are clamped safely
+  assert.equal(configSchema.normalizeCreatorTagPosition('constructor'), 'below_cam');
+  const chaos = configSchema.normalizeImportedConfig({
+    editor: {
+      facecam: {
+        creator_tag_enabled: false,
+        creator_tag_position: 'custom',
+        creator_tag_x: 1.9,
+        creator_tag_y: Number.NaN,
+      },
+    },
+  });
+  assert.equal(chaos.config.editor.facecam.creator_tag_enabled, false);
+  assert.equal(chaos.config.editor.facecam.creator_tag_position, 'custom');
+  assert.equal(chaos.config.editor.facecam.creator_tag_x, 1);
+  assert.equal(chaos.config.editor.facecam.creator_tag_y, 0.36);
+
+  const exported = configSchema.serializeConfigForExport(chaos.config);
+  assert.equal(exported.editor.facecam.creator_tag_enabled, false);
+  assert.equal(exported.editor.facecam.creator_tag_position, 'custom');
+  assert.equal(exported.editor.facecam.creator_tag_x, 1);
+
+  // Coordinate parity across PiP and split layouts
+  const pipXY = configSchema.resolveCreatorTagNormXY({
+    ...legacy.config.editor,
+    facecam: { ...legacy.config.editor.facecam, layout: 'round', position: 'top_right' },
+  });
+  assert.ok(pipXY.x > 0.7 && pipXY.y > 0.15 && pipXY.y < 0.3);
+
+  const topHalfXY = configSchema.resolveCreatorTagNormXY({
+    ...legacy.config.editor,
+    facecam: { ...legacy.config.editor.facecam, layout: 'top_half', split_ratio: 0.5 },
+  });
+  assert.equal(topHalfXY.x, 0.5);
+  assert.ok(topHalfXY.y < 0.5);
+
+  const rightSplitXY = configSchema.resolveCreatorTagNormXY({
+    ...legacy.config.editor,
+    facecam: { ...legacy.config.editor.facecam, layout: 'right_split', split_ratio: 0.5 },
+  });
+  assert.ok(rightSplitXY.x > 0.5);
+});

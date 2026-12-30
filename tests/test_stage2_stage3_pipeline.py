@@ -987,6 +987,12 @@ def test_edit_pipeline_and_all_workflows_yaml_bracket_free_and_security() -> Non
     edit_doc = yaml.safe_load(edit_raw)
     assert "worker_indices" not in edit_raw
 
+    ingest_job = edit_doc["jobs"]["stage1-ingest"]
+    assert "run_id" in (ingest_job.get("outputs") or {})
+    ingest_step = next(s for s in ingest_job["steps"] if s.get("id") == "ingest")
+    assert ingest_step["env"]["GITHUB_RUN_ID_VAL"] == "${{ github.run_id }}"
+    assert "run_id=${GITHUB_RUN_ID_VAL}" in (ingest_step.get("run") or "")
+
     plan_job = edit_doc["jobs"]["stage2-plan"]
     assert set(plan_job["outputs"].keys()) == {
         "run_id",
@@ -996,6 +1002,10 @@ def test_edit_pipeline_and_all_workflows_yaml_bracket_free_and_security() -> Non
         "selected_count",
         "plan_file_id",
     }
+    plan_step = next(s for s in plan_job["steps"] if s.get("id") == "plan")
+    assert plan_step["env"]["RUN_ID_VAL"] == "${{ needs.stage1-ingest.outputs.run_id || github.run_id }}"
+    assert "run_attempt" not in str(plan_step["env"]["RUN_ID_VAL"])
+    assert plan_step["env"]["PYTHONUNBUFFERED"] == "1"
     plan_env_keys = set()
     for step in plan_job["steps"]:
         plan_env_keys.update((step.get("env") or {}).keys())
@@ -1026,3 +1036,71 @@ def test_edit_pipeline_and_all_workflows_yaml_bracket_free_and_security() -> Non
     assert "always()" in str(fin_job["if"])
     assert "needs.stage2-plan.outputs.has_work == 'true'" in str(fin_job["if"])
     assert not re.search(r"worker_indices", edit_raw)
+
+
+def test_cli_stage2_plan_dispatch_and_nonblank_stderr_on_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from clipforge.cli import main as cli_main
+
+    cfg_path = tmp_path / "config.json"
+    cfg_path.write_text(json.dumps({"brand_name": "ClipForge", "channels": []}), encoding="utf-8")
+    gh_out = tmp_path / "github_output.txt"
+
+    captured_kwargs: dict[str, object] = {}
+
+    def _fake_stage2_plan(**kwargs: object) -> dict[str, object]:
+        captured_kwargs.update(kwargs)
+        out_path = kwargs.get("github_output_path")
+        if isinstance(out_path, Path):
+            out_path.write_text("run_id=52627526341\nhas_work=false\nworker_csv=\n", encoding="utf-8")
+        return {
+            "run_id": kwargs.get("run_id"),
+            "worker_count": 0,
+            "selected_count": 0,
+            "workers": [],
+        }
+
+    monkeypatch.setattr("clipforge.cli.stage2_plan", _fake_stage2_plan)
+    rc = cli_main(
+        [
+            "--config",
+            str(cfg_path),
+            "stage2-plan",
+            "--run-id",
+            "52627526341",
+            "--github-output",
+            str(gh_out),
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    assert captured_kwargs["run_id"] == "52627526341"
+    assert captured_kwargs["github_output_path"] == gh_out
+    assert captured_kwargs["dry_run"] is True
+    out = capsys.readouterr().out
+    assert json.loads(out)["run_id"] == "52627526341"
+    assert "run_id=52627526341" in gh_out.read_text(encoding="utf-8")
+
+    # Subprocess failure must emit explicit error/traceback to stderr (never silent exit 1).
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "clipforge.cli",
+            "--config",
+            str(cfg_path),
+            "stage2-plan",
+            "--run-id",
+            "52627526341",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert proc.stderr.strip() != ""
+    assert "stage2-plan" in proc.stderr
+    assert "FileNotFoundError" in proc.stderr or "Fatal error" in proc.stderr

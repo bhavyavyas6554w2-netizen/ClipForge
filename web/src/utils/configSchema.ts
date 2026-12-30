@@ -11,7 +11,9 @@ import type {
   CampaignSubmissionRecord,
   ChannelConfig,
   ClipForgeConfig,
+  CreatorTagPosition,
   CustomPlatformConfig,
+  EditorConfig,
   FacecamLayout,
   FacecamPosition,
   HealerMode,
@@ -39,7 +41,9 @@ const LAYOUT_ALIASES: Record<string, FacecamLayout> = {
   round: 'round',
   circle: 'round',
   square: 'square',
+  rounded: 'square',
   rounded_square: 'square',
+  pip: 'square',
   top_half: 'top_half',
   half_top: 'top_half',
   half_video_half_facecam_top: 'top_half',
@@ -64,6 +68,15 @@ const FACECAM_POSITION_SET = new Set<FacecamPosition>([
   'bottom_left',
   'bottom_center',
   'bottom_right',
+]);
+
+const CREATOR_TAG_POSITION_SET = new Set<CreatorTagPosition>([
+  'below_cam',
+  'top_left',
+  'top_right',
+  'bottom_left',
+  'bottom_right',
+  'custom',
 ]);
 
 const SUBTITLE_POSITION_SET = new Set<SubtitlePosition>(['top', 'center', 'bottom', 'custom']);
@@ -410,6 +423,110 @@ export function normalizeFacecamPosition(raw: unknown): FacecamPosition {
     if (FACECAM_POSITION_SET.has(key)) return key;
   }
   return 'top_right';
+}
+
+export function normalizeCreatorTagPosition(raw: unknown): CreatorTagPosition {
+  if (typeof raw === 'string') {
+    const key = normalizeSlug(raw) as CreatorTagPosition;
+    if (CREATOR_TAG_POSITION_SET.has(key)) return key;
+  }
+  return 'below_cam';
+}
+
+export function resolveCreatorTagNormXY(
+  editor: EditorConfig,
+  positionOverride?: CreatorTagPosition,
+): { x: number; y: number } {
+  const clampNum = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  const { facecam } = editor;
+  const targetW = editor.target_width || 1080;
+  const targetH = editor.target_height || 1920;
+  const pos = positionOverride ?? normalizeCreatorTagPosition(facecam.creator_tag_position);
+
+  if (pos === 'custom') {
+    const rawX = Number.isFinite(facecam.creator_tag_x) ? facecam.creator_tag_x : 0.5;
+    const rawY = Number.isFinite(facecam.creator_tag_y) ? facecam.creator_tag_y : 0.36;
+    return {
+      x: clampNum(rawX, 0, 1),
+      y: clampNum(rawY, 0, 1),
+    };
+  }
+  if (pos === 'top_left') return { x: 0.16, y: 0.08 };
+  if (pos === 'top_right') return { x: 0.84, y: 0.08 };
+  if (pos === 'bottom_left') return { x: 0.16, y: 0.80 };
+  if (pos === 'bottom_right') return { x: 0.84, y: 0.80 };
+
+  const layout = normalizeFacecamLayout(facecam.layout);
+  if (layout === 'round' || layout === 'square') {
+    const sizeRatio = clampNum(facecam.size_ratio, 0.14, 0.55);
+    const camSize = targetW * sizeRatio;
+    let camX: number;
+    let camY: number;
+    if (facecam.x_offset != null && facecam.y_offset != null) {
+      camX = clampNum(facecam.x_offset, 0, Math.max(0, targetW - camSize));
+      camY = clampNum(facecam.y_offset, 0, Math.max(0, targetH - camSize));
+    } else {
+      const mx = Math.max(0, facecam.margin_x);
+      const my = Math.max(0, facecam.margin_y);
+      switch (facecam.position) {
+        case 'top_left':
+          camX = mx;
+          camY = my;
+          break;
+        case 'top_center':
+          camX = (targetW - camSize) / 2;
+          camY = my;
+          break;
+        case 'bottom_left':
+          camX = mx;
+          camY = targetH - camSize - my;
+          break;
+        case 'bottom_right':
+          camX = targetW - camSize - mx;
+          camY = targetH - camSize - my;
+          break;
+        case 'bottom_center':
+          camX = (targetW - camSize) / 2;
+          camY = targetH - camSize - my;
+          break;
+        case 'center':
+          camX = (targetW - camSize) / 2;
+          camY = (targetH - camSize) / 2;
+          break;
+        default:
+          camX = targetW - camSize - mx;
+          camY = my;
+      }
+      camX = clampNum(camX, 0, Math.max(0, targetW - camSize));
+      camY = clampNum(camY, 0, Math.max(0, targetH - camSize));
+    }
+
+    const cxNorm = clampNum((camX + camSize / 2) / targetW, 0.14, 0.86);
+    const gapPx = Math.max(24, targetH * 0.018);
+    const cyPx =
+      camY + camSize + gapPx + 22 > targetH - 40
+        ? camY - gapPx
+        : camY + camSize + gapPx;
+    return {
+      x: cxNorm,
+      y: clampNum(cyPx / targetH, 0.04, 0.96),
+    };
+  }
+
+  const splitRatio = clampNum(facecam.split_ratio, 0.25, 0.75);
+  if (layout === 'top_half') {
+    return { x: 0.5, y: clampNum(splitRatio - 0.045, 0.06, 0.94) };
+  }
+  if (layout === 'bottom_half') {
+    return { x: 0.5, y: clampNum(1 - splitRatio + 0.045, 0.06, 0.94) };
+  }
+  if (layout === 'left_split') {
+    return { x: clampNum(splitRatio / 2, 0.14, 0.86), y: 0.74 };
+  }
+  if (layout === 'right_split') {
+    return { x: clampNum(1 - splitRatio / 2, 0.14, 0.86), y: 0.74 };
+  }
+  return { x: 0.5, y: 0.36 };
 }
 
 export function normalizeSubtitleFont(raw: unknown): string {
@@ -1100,6 +1217,29 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
         ...(typeof facecamRaw.model_path === 'string' && facecamRaw.model_path.trim() !== ''
           ? { model_path: facecamRaw.model_path.trim() }
           : {}),
+        creator_tag_enabled: asBool(
+          facecamRaw.creator_tag_enabled,
+          defaults.editor.facecam.creator_tag_enabled,
+        ),
+        creator_tag_position: normalizeCreatorTagPosition(
+          facecamRaw.creator_tag_position ?? defaults.editor.facecam.creator_tag_position,
+        ),
+        creator_tag_x: Number(
+          clampFloat(
+            facecamRaw.creator_tag_x,
+            0,
+            1,
+            defaults.editor.facecam.creator_tag_x,
+          ).toFixed(4),
+        ),
+        creator_tag_y: Number(
+          clampFloat(
+            facecamRaw.creator_tag_y,
+            0,
+            1,
+            defaults.editor.facecam.creator_tag_y,
+          ).toFixed(4),
+        ),
       },
       subtitles: {
         enabled: asBool(subtitlesRaw.enabled, defaults.editor.subtitles.enabled),
@@ -1517,6 +1657,10 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     min_detection_confidence: Number(
       clampFloat(cfg.editor.facecam.min_detection_confidence, 0.1, 0.99, 0.5).toFixed(2),
     ),
+    creator_tag_enabled: Boolean(cfg.editor.facecam.creator_tag_enabled ?? true),
+    creator_tag_position: normalizeCreatorTagPosition(cfg.editor.facecam.creator_tag_position),
+    creator_tag_x: Number(clampFloat(cfg.editor.facecam.creator_tag_x, 0, 1, 0.5).toFixed(4)),
+    creator_tag_y: Number(clampFloat(cfg.editor.facecam.creator_tag_y, 0, 1, 0.36).toFixed(4)),
   };
 
   if (cfg.editor.facecam.x_offset != null && cfg.editor.facecam.y_offset != null) {

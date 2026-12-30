@@ -1717,6 +1717,7 @@ def run_edit_window(
                     drive_client=client,
                     upload_to_drive=True,
                     campaign=camp,
+                    channels=cfg.channels,
                 )
         else:
             local_mp4 = (
@@ -1745,6 +1746,7 @@ def run_edit_window(
                 drive_client=client,
                 upload_to_drive=upload_drive and client is not None,
                 campaign=camp,
+                channels=cfg.channels,
             )
         edited_ids.append(edited.clip_id)
         if cfg.moments.deduplicate_clips and cfg.moments.clip_history_file is not None:

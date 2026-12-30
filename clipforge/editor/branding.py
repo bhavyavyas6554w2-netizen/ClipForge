@@ -92,6 +92,72 @@ def resolve_creator_name(
     return clean_creator_name(fallback)
 
 
+def resolve_creator_handle(
+    metadata: Mapping[str, Any] | None,
+    *,
+    channels: Any = None,
+    fallback: Any = "",
+) -> str:
+    """Resolve an @handle for the clip's source creator using channels config and metadata."""
+    def _format_handle(raw: str) -> str:
+        clean = " ".join(str(raw).split()).strip()
+        if not clean:
+            return ""
+        body = clean[1:].strip() if clean.startswith("@") else clean
+        compact = "".join(body.split())
+        return f"@{compact}" if compact else ""
+
+    if isinstance(metadata, Mapping):
+        for key in ("creator_handle", "channel_handle", "handle"):
+            raw_val = metadata.get(key)
+            if raw_val:
+                cand = clean_creator_name(raw_val)
+                if cand:
+                    return _format_handle(cand)
+
+        meta_cid = str(metadata.get("channel_id") or "").strip().lower()
+        meta_cname = clean_creator_name(metadata.get("channel_name") or metadata.get("channel"))
+        if channels:
+            for ch in channels:
+                ch_id = str(getattr(ch, "channel_id", "") or "").strip().lower()
+                ch_name = clean_creator_name(getattr(ch, "name", ""))
+                ch_handle = str(getattr(ch, "handle", "") or "").strip()
+                if (meta_cid and ch_id and meta_cid == ch_id) or (
+                    meta_cname and ch_name and meta_cname.lower() == ch_name.lower()
+                ):
+                    if ch_handle:
+                        formatted = _format_handle(ch_handle)
+                        if formatted:
+                            return formatted
+                    if ch_name:
+                        return _format_handle(ch_name)
+
+        uid = str(metadata.get("uploader_id") or "").strip()
+        if uid.startswith("@"):
+            cand = clean_creator_name(uid)
+            if cand:
+                return _format_handle(cand)
+
+    name_cand = resolve_creator_name(metadata, fallback=fallback)
+    if name_cand:
+        return _format_handle(name_cand)
+
+    if channels:
+        for ch in channels:
+            if not getattr(ch, "enabled", True):
+                continue
+            ch_handle = str(getattr(ch, "handle", "") or "").strip()
+            if ch_handle:
+                formatted = _format_handle(ch_handle)
+                if formatted:
+                    return formatted
+            ch_name = clean_creator_name(getattr(ch, "name", ""))
+            if ch_name:
+                return _format_handle(ch_name)
+
+    return "@Creator"
+
+
 def escape_ffmpeg_drawtext(text: str) -> str:
     """Escape special characters (\\\\, :, ', %, [, ], ;, ,) for FFmpeg drawtext filter."""
     clean = " ".join(str(text or "").replace("\r", " ").replace("\n", " ").split()).strip()
@@ -99,6 +165,19 @@ def escape_ffmpeg_drawtext(text: str) -> str:
     clean = clean.replace(":", r"\:")
     clean = clean.replace("'", r"\'")
     clean = clean.replace("%", r"\%")
+    clean = clean.replace("[", r"\[")
+    clean = clean.replace("]", r"\]")
+    clean = clean.replace(";", r"\;")
+    clean = clean.replace(",", r"\,")
+    return clean
+
+
+def escape_ffmpeg_drawtext_literal(text: str) -> str:
+    """Escape text for FFmpeg drawtext with expansion=none inside single-quoted text='...'."""
+    clean = " ".join(str(text or "").replace("\r", " ").replace("\n", " ").split()).strip()
+    clean = clean.replace("\\", r"\\")
+    clean = clean.replace(":", r"\:")
+    clean = clean.replace("'", r"'\''")
     clean = clean.replace("[", r"\[")
     clean = clean.replace("]", r"\]")
     clean = clean.replace(";", r"\;")

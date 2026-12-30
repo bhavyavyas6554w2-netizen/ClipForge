@@ -14,6 +14,8 @@ import requests
 from PIL import Image, ImageDraw
 
 from clipforge.config import FacecamConfig, PROJECT_ROOT
+from clipforge.editor.branding import escape_ffmpeg_drawtext_literal, sanitize_render_text
+from clipforge.editor.subtitles import escape_ffmpeg_filter_path
 
 try:
     import cv2  # type: ignore[import-not-found]
@@ -42,7 +44,9 @@ LAYOUT_ALIASES: dict[str, str] = {
     "round": "round",
     "circle": "round",
     "square": "square",
+    "rounded": "square",
     "rounded_square": "square",
+    "pip": "square",
     "top_half": "top_half",
     "half_top": "top_half",
     "half_video_half_facecam_top": "top_half",
@@ -1212,11 +1216,135 @@ def _build_full_bleed_crop_filter(
     """Scale and smart-crop a frame to fill the full 9:16 canvas with zero blur bars."""
     if subject_hint_x is not None and 0.05 <= subject_hint_x <= 0.95:
         x_expr = f"max(0\\,min(iw-ow\\,round({subject_hint_x:.4f}*iw-ow/2)))"
-    else:
-        x_expr = "(iw-ow)/2"
+        return (
+            f"{input_label}scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
+            f"crop={target_w}:{target_h}:{x_expr}:(ih-oh)/2,setsar=1{output_label}"
+        )
     return (
         f"{input_label}scale={target_w}:{target_h}:force_original_aspect_ratio=increase,"
-        f"crop={target_w}:{target_h}:{x_expr}:(ih-oh)/2,setsar=1{output_label}"
+        f"crop={target_w}:{target_h},setsar=1{output_label}"
+    )
+
+
+def resolve_creator_tag_norm_xy(
+    canvas_w: int,
+    canvas_h: int,
+    facecam_cfg: FacecamConfig,
+    canonical_layout: str,
+) -> tuple[float, float]:
+    """Compute normalized (cx, cy) center coordinates in [0.0, 1.0] for the creator name pill."""
+    def _clamp(val: float, lo: float, hi: float) -> float:
+        return max(lo, min(hi, float(val)))
+
+    pos = str(getattr(facecam_cfg, "creator_tag_position", "below_cam") or "below_cam").strip().lower().replace("-", "_")
+    if pos == "custom":
+        raw_x = float(getattr(facecam_cfg, "creator_tag_x", 0.5))
+        raw_y = float(getattr(facecam_cfg, "creator_tag_y", 0.36))
+        cx = _clamp(raw_x if math.isfinite(raw_x) else 0.5, 0.0, 1.0)
+        cy = _clamp(raw_y if math.isfinite(raw_y) else 0.36, 0.0, 1.0)
+        return cx, cy
+
+    if pos == "top_left":
+        return 0.16, 0.08
+    if pos == "top_right":
+        return 0.84, 0.08
+    if pos == "bottom_left":
+        return 0.16, 0.80
+    if pos == "bottom_right":
+        return 0.84, 0.80
+
+    # Default: "below_cam" — positioned cleanly beneath PiP or inside split facecam pane
+    if canonical_layout in {"round", "square"}:
+        size_ratio = _clamp(facecam_cfg.size_ratio, 0.14, 0.55)
+        cam_size = _even(int(round(canvas_w * size_ratio)), 64)
+        cam_x, cam_y = resolve_facecam_xy(canvas_w, canvas_h, cam_size, facecam_cfg)
+        cx_norm = _clamp((cam_x + cam_size / 2.0) / float(max(1, canvas_w)), 0.14, 0.86)
+        gap_px = max(24.0, canvas_h * 0.018)
+        if cam_y + cam_size + gap_px + 22.0 > canvas_h - 40.0:
+            cy_px = cam_y - gap_px
+        else:
+            cy_px = cam_y + cam_size + gap_px
+        cy_norm = _clamp(cy_px / float(max(1, canvas_h)), 0.04, 0.96)
+        return cx_norm, cy_norm
+
+    split_ratio = _clamp(facecam_cfg.split_ratio, 0.25, 0.75)
+    if canonical_layout == "top_half":
+        return 0.5, _clamp(split_ratio - 0.045, 0.06, 0.94)
+    if canonical_layout == "bottom_half":
+        return 0.5, _clamp((1.0 - split_ratio) + 0.045, 0.06, 0.94)
+    if canonical_layout == "left_split":
+        return _clamp(split_ratio / 2.0, 0.14, 0.86), 0.74
+    if canonical_layout == "right_split":
+        return _clamp(1.0 - split_ratio / 2.0, 0.14, 0.86), 0.74
+    return 0.5, 0.36
+
+
+def _resolve_drawtext_fontfile(font_path: Path | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if font_path is not None:
+        candidates.append(Path(font_path))
+    candidates.extend(
+        [
+            PROJECT_ROOT / "assets" / "fonts" / "Inter-Bold.ttf",
+            PROJECT_ROOT / "assets" / "fonts" / "Montserrat-Bold.ttf",
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+            Path("/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"),
+            Path(r"C:\Windows\Fonts\segoeuib.ttf"),
+            Path(r"C:\Windows\Fonts\arialbd.ttf"),
+            Path("/System/Library/Fonts/Supplemental/Arial Bold.ttf"),
+        ]
+    )
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def build_creator_tag_drawtext_filter(
+    *,
+    input_label: str,
+    output_label: str,
+    target_w: int,
+    target_h: int,
+    facecam_cfg: FacecamConfig,
+    canonical_layout: str,
+    creator_handle: str,
+    font_path: Path | None = None,
+) -> str | None:
+    """Build an FFmpeg drawtext filter burning the translucent @handle pill at exact layout coordinates."""
+    if not getattr(facecam_cfg, "creator_tag_enabled", True):
+        return None
+    raw_handle = " ".join(str(creator_handle or "").split()).strip()
+    if not raw_handle:
+        return None
+    fontfile = _resolve_drawtext_fontfile(font_path)
+    safe_label = sanitize_render_text(raw_handle, font_path=fontfile) or raw_handle
+    if not safe_label.startswith("@"):
+        safe_label = f"@{''.join(safe_label.split())}"
+    escaped_text = escape_ffmpeg_drawtext_literal(safe_label)
+    if not escaped_text:
+        return None
+
+    cx_norm, cy_norm = resolve_creator_tag_norm_xy(target_w, target_h, facecam_cfg, canonical_layout)
+    cx_px = int(round(cx_norm * target_w))
+    cy_px = int(round(cy_norm * target_h))
+    fontsize = max(14, int(round(target_w * 0.028)))
+    boxborderw = max(6, int(round(target_w * 0.011)))
+    margin_px = max(12, int(round(target_w * 0.018)))
+
+    font_opt = (
+        f"fontfile='{escape_ffmpeg_filter_path(fontfile)}':"
+        if fontfile is not None
+        else ""
+    )
+    return (
+        f"{input_label}drawtext=expansion=none:{font_opt}text='{escaped_text}':"
+        f"fontcolor=white:fontsize={fontsize}:"
+        f"box=1:boxcolor=black@0.70:boxborderw={boxborderw}:"
+        f"shadowcolor=black@0.60:shadowx=1:shadowy=2:"
+        f"x=max({margin_px}\\,min(w-tw-{margin_px}\\,{cx_px}-tw/2)):"
+        f"y=max({margin_px}\\,min(h-th-{margin_px}\\,{cy_px}-th/2))"
+        f"{output_label}"
     )
 
 
@@ -1231,6 +1359,8 @@ def build_facecam_filter_graph(
     input_index_start: int = 1,
     source_label: str = "[0:v]",
     fps: int = 30,
+    creator_handle: str | None = None,
+    font_path: Path | None = None,
 ) -> tuple[list[str], list[Path], str, str]:
     """Build FFmpeg filter_complex chains for 9:16 vertical framing + all 6 facecam layouts.
 
@@ -1241,41 +1371,25 @@ def build_facecam_filter_graph(
     target_h = _even(target_h, 64)
     fps = max(15, int(fps))
 
-    blur_w = _even(max(120, target_w // 4), 64)
-    blur_h = _even(max(120, target_h // 4), 64)
-    aspect_ratio = float(source_w) / float(max(1, source_h))
     hint_x = getattr(detection, "subject_hint_x", None)
     layout_key = str(facecam_cfg.layout or "").strip().lower().replace("-", "_").replace(" ", "_")
 
-    # No facecam detected (or disabled) -> punchy 9:16 smart-crop/fill without dead blur bars
+    # No facecam detected (or disabled) -> full-bleed 9:16 smart-crop with zero blur bars
     if (
         not facecam_cfg.enabled
         or layout_key in {"none", "off", "disabled"}
         or not detection.found
         or detection.region is None
     ):
-        if source_h >= source_w * 1.2 or aspect_ratio <= 2.2:
-            filters = [
-                _build_full_bleed_crop_filter(
-                    input_label=source_label,
-                    output_label="[v_framed]",
-                    target_w=target_w,
-                    target_h=target_h,
-                    subject_hint_x=hint_x,
-                )
-            ]
-        else:
-            # Ultra-wide (>2.2:1) fallback: tall 65% crop over blurred backdrop instead of tiny strip
-            tall_h = _even(int(round(target_h * 0.65)), 64)
-            filters = [
-                f"{source_label}split=2[bg_src][fg_src]",
-                f"[bg_src]scale={blur_w}:{blur_h}:force_original_aspect_ratio=increase,"
-                f"crop={blur_w}:{blur_h},gblur=sigma=6,eq=brightness=-0.12,"
-                f"scale={target_w}:{target_h}:flags=bilinear[bg_blur]",
-                f"[fg_src]scale={target_w}:{tall_h}:force_original_aspect_ratio=increase,"
-                f"crop={target_w}:{tall_h}[fg_main]",
-                "[bg_blur][fg_main]overlay=(W-w)/2:(H-h)/2,setsar=1[v_framed]",
-            ]
+        filters = [
+            _build_full_bleed_crop_filter(
+                input_label=source_label,
+                output_label="[v_framed]",
+                target_w=target_w,
+                target_h=target_h,
+                subject_hint_x=hint_x,
+            )
+        ]
         return filters, [], "[v_framed]", "none"
 
     canonical = normalize_facecam_layout(facecam_cfg.layout)
@@ -1285,6 +1399,27 @@ def build_facecam_filter_graph(
 
     # Split-screen layouts (top_half, bottom_half, left_split, right_split)
     split_ratio = max(0.25, min(0.75, float(facecam_cfg.split_ratio)))
+
+    def _append_creator_tag(
+        base_filters: list[str],
+        extra_inputs: list[Path],
+    ) -> tuple[list[str], list[Path], str, str]:
+        tag_filter = build_creator_tag_drawtext_filter(
+            input_label="[v_facecam_base]",
+            output_label="[v_framed]",
+            target_w=target_w,
+            target_h=target_h,
+            facecam_cfg=facecam_cfg,
+            canonical_layout=canonical,
+            creator_handle=creator_handle or "",
+            font_path=font_path,
+        )
+        if tag_filter is not None:
+            return base_filters + [tag_filter], extra_inputs, "[v_framed]", canonical
+        # Rename final [v_facecam_base] -> [v_framed] when creator tag is off/empty
+        renamed = list(base_filters)
+        renamed[-1] = renamed[-1].replace("[v_facecam_base]", "[v_framed]")
+        return renamed, extra_inputs, "[v_framed]", canonical
 
     if canonical in {"top_half", "bottom_half"}:
         cam_h = _even(int(round(target_h * split_ratio)), 64)
@@ -1299,10 +1434,10 @@ def build_facecam_filter_graph(
             f"crop={target_w}:{main_h},setsar=1[main_pane]",
         ]
         if canonical == "top_half":
-            filters.append("[cam_pane][main_pane]vstack=inputs=2[v_framed]")
+            filters.append("[cam_pane][main_pane]vstack=inputs=2[v_facecam_base]")
         else:
-            filters.append("[main_pane][cam_pane]vstack=inputs=2[v_framed]")
-        return filters, [], "[v_framed]", canonical
+            filters.append("[main_pane][cam_pane]vstack=inputs=2[v_facecam_base]")
+        return _append_creator_tag(filters, [])
 
     if canonical in {"left_split", "right_split"}:
         cam_w = _even(int(round(target_w * split_ratio)), 64)
@@ -1317,10 +1452,10 @@ def build_facecam_filter_graph(
             f"crop={main_w}:{target_h},setsar=1[main_pane]",
         ]
         if canonical == "left_split":
-            filters.append("[cam_pane][main_pane]hstack=inputs=2[v_framed]")
+            filters.append("[cam_pane][main_pane]hstack=inputs=2[v_facecam_base]")
         else:
-            filters.append("[main_pane][cam_pane]hstack=inputs=2[v_framed]")
-        return filters, [], "[v_framed]", canonical
+            filters.append("[main_pane][cam_pane]hstack=inputs=2[v_facecam_base]")
+        return _append_creator_tag(filters, [])
 
     # Picture-in-Picture layouts ("round", "square") — fill 9:16 gameplay dynamically with ZERO dead blur bars
     size_ratio = max(0.14, min(0.55, float(facecam_cfg.size_ratio)))
@@ -1361,6 +1496,6 @@ def build_facecam_filter_graph(
         "[cam_rgba][cam_alpha]alphamerge=shortest=1:eof_action=repeat[cam_masked]",
         f"[base_canvas][cam_masked]overlay={cam_x}:{cam_y}:shortest=1:eof_action=repeat:format=auto[with_cam]",
         f"[{border_idx}:v]format=rgba,loop=loop=-1:size=1:start=0,setpts=N/({fps}*TB)[cam_border]",
-        f"[with_cam][cam_border]overlay={cam_x}:{cam_y}:shortest=1:eof_action=repeat:format=auto,setsar=1[v_framed]",
+        f"[with_cam][cam_border]overlay={cam_x}:{cam_y}:shortest=1:eof_action=repeat:format=auto,setsar=1[v_facecam_base]",
     ]
-    return bg_filters + pip_filters, [mask_png, border_png], "[v_framed]", canonical
+    return _append_creator_tag(bg_filters + pip_filters, [mask_png, border_png])

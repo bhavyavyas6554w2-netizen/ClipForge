@@ -925,6 +925,7 @@ def stage2_plan(
     assert cfg.drive is not None and cfg.moments is not None and cfg.editor is not None
     resolved_run_id = run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     safe_run = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in resolved_run_id)
+    logger.info("stage2_plan starting (run_id=%s, safe_run=%s, dry_run=%s).", resolved_run_id, safe_run, dry_run)
     client = drive_client or GoogleDriveClient.from_config(cfg.drive, allow_interactive_oauth=False)
     state_store = DriveStateStore(client, cfg.drive.state_folder_name)
 
@@ -934,17 +935,24 @@ def stage2_plan(
         cfg.schedule.state_file if cfg.schedule is not None else Path("temp/scheduler_state.json")
     )
 
-    state_store.sync_down_to_paths(
+    synced = state_store.sync_down_to_paths(
         {
             "clip_history": clip_history_path,
             "music_history": music_history_path,
             "scheduler_state": scheduler_state_path,
         }
     )
+    logger.info("stage2_plan Drive state sync: %s", synced)
 
     guard = StorageQuotaGuard(cfg.storage)
     quota_eval = guard.inspect_drive(client, include_aclips=True)
     eff_top_k = max_clips if max_clips is not None else cfg.drive.top_k
+    logger.info(
+        "stage2_plan quota mode=%s pending_aclips=%d top_k=%d.",
+        quota_eval.mode,
+        quota_eval.pending_aclips_count,
+        eff_top_k,
+    )
 
     # Evaluate selection using a scratch copy of clip_history so canonical clip_history.json is
     # only updated in stage2-finalize after workers finish editing and uploading to Cclips/.
@@ -1030,6 +1038,13 @@ def stage2_plan(
         )
         plan_file_id = _clean_github_output_scalar(getattr(uploaded_plan, "id", "") or "")
     plan_payload["plan_file_id"] = plan_file_id
+    logger.info(
+        "stage2_plan complete (selected=%d, workers=%d, plan_filename=%s, plan_file_id=%s).",
+        len(selected_items),
+        worker_count,
+        plan_filename,
+        plan_file_id or "none",
+    )
 
     if manifest_output is not None:
         manifest_output = Path(manifest_output)
@@ -1145,6 +1160,7 @@ def stage2_worker(
                     whisper_model=whisper_model,
                     assigned_music_track_id=item.get("assigned_music_track_id"),
                     record_music_history=False,
+                    channels=cfg.channels,
                 )
 
                 edited_clip_ids.append(edited.clip_id)

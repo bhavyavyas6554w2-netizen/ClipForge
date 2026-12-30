@@ -43,6 +43,14 @@ SUPPORTED_MUSIC_MOODS = ("hype", "gaming", "chill", "suspense", "cinematic", "co
 SUPPORTED_MUSIC_ENERGIES = ("high", "medium", "low")
 SUPPORTED_STORAGE_MODES = ("auto", "lite_15gb", "high_capacity")
 SUPPORTED_HEALER_MODES = ("hybrid", "auto_push", "pr", "dry_run")
+SUPPORTED_CREATOR_TAG_POSITIONS = (
+    "below_cam",
+    "top_left",
+    "top_right",
+    "bottom_left",
+    "bottom_right",
+    "custom",
+)
 
 
 def resolve_timezone_value(
@@ -319,6 +327,10 @@ class FacecamConfig:
     sample_frames: int = 12
     min_detection_confidence: float = 0.5
     model_path: Path | None = None
+    creator_tag_enabled: bool = True
+    creator_tag_position: str = "below_cam"
+    creator_tag_x: float = 0.5
+    creator_tag_y: float = 0.36
 
 
 @dataclass(frozen=True)
@@ -959,6 +971,10 @@ def load_config(
     )
 
     raw_model_path = str(facecam_raw.get("model_path") or "").strip()
+    raw_ct_pos = str(facecam_raw.get("creator_tag_position") or "below_cam").strip().lower().replace("-", "_")
+    ct_pos = raw_ct_pos if raw_ct_pos in SUPPORTED_CREATOR_TAG_POSITIONS else "below_cam"
+    ct_x = max(0.0, min(1.0, _safe_float(facecam_raw.get("creator_tag_x"), 0.5)))
+    ct_y = max(0.0, min(1.0, _safe_float(facecam_raw.get("creator_tag_y"), 0.36)))
     facecam = FacecamConfig(
         enabled=bool(facecam_raw.get("enabled", True)),
         layout=str(facecam_raw.get("layout") or "round"),
@@ -977,6 +993,10 @@ def load_config(
         model_path=_resolve_path(raw_model_path, base_dir)
         if raw_model_path
         else _resolve_path("assets/models/blaze_face_short_range.tflite", base_dir),
+        creator_tag_enabled=bool(facecam_raw.get("creator_tag_enabled", True)),
+        creator_tag_position=ct_pos,
+        creator_tag_x=ct_x,
+        creator_tag_y=ct_y,
     )
 
     sub_pos = str(subtitles_raw.get("position") or "bottom").strip().lower().replace("-", "_")

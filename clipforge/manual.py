@@ -1014,6 +1014,7 @@ def run_manual_clip(
                     whisper_model=whisper_model,
                     drive_client=eff_drive_client if (upload_drive and eff_drive_client is not None) else None,
                     upload_to_drive=bool(upload_drive and eff_drive_client is not None),
+                    channels=cfg.channels,
                 )
             finally:
                 raw_clip.clip_path.unlink(missing_ok=True)

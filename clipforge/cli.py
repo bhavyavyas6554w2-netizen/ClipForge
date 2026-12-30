@@ -6,6 +6,7 @@ import argparse
 import json
 import logging
 import sys
+import traceback
 from dataclasses import asdict, replace
 from datetime import datetime
 from pathlib import Path
@@ -46,18 +47,67 @@ from clipforge.scheduler import (
     stage2_plan,
     stage2_worker,
 )
+from clipforge.security import redact_secrets
 from clipforge.storage import DriveStateStore, GoogleDriveClient, StorageQuotaGuard
 from clipforge.uploader import build_upload_metadata, run_direct_upload, upload_to_platforms
 
 logger = logging.getLogger(__name__)
 
 
+class _FlushedStreamHandler(logging.StreamHandler):
+    """Console StreamHandler that flushes immediately so CI logs are never lost."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        super().emit(record)
+        self.flush()
+
+
+def _flush_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+
+
+def _print_fatal_error(exc: BaseException, context: str = "") -> None:
+    if getattr(exc, "_clipforge_logged", False):
+        return
+    try:
+        setattr(exc, "_clipforge_logged", True)
+    except Exception:
+        pass
+    prefix = f"[{context}] " if context else ""
+    tb = traceback.format_exc()
+    msg = redact_secrets(f"{prefix}{type(exc).__name__}: {exc}")
+    if tb and tb.strip() != "NoneType: None":
+        msg = redact_secrets(f"{prefix}Fatal error:\n{tb}")
+    try:
+        sys.stderr.write(msg.rstrip("\n") + "\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
 def _configure_logging(verbose: bool) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(line_buffering=True, write_through=True)
+            except Exception:
+                pass
     level = logging.DEBUG if verbose else logging.INFO
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    root = logging.getLogger()
+    root.setLevel(level)
+    has_console_handler = any(
+        isinstance(h, logging.StreamHandler) and not type(h).__name__.endswith("CaptureHandler")
+        for h in root.handlers
     )
+    if not has_console_handler:
+        handler = _FlushedStreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s: %(message)s"))
+        root.addHandler(handler)
 
 
 def _record_cli_activity(
@@ -895,6 +945,7 @@ def main(argv: list[str] | None = None) -> int:
             drive_client=drive_client,
             upload_to_drive=args.upload_drive,
             campaign=linked_campaign,
+            channels=cfg.channels,
         )
         print(
             json.dumps(
@@ -1259,8 +1310,15 @@ def main(argv: list[str] | None = None) -> int:
         )
         print(json.dumps(report, indent=2, ensure_ascii=False))
         if not args.dry_run and report.get("upload_failures"):
+            print(
+                f"stage1-ingest finished with {len(report['upload_failures'])} upload failure(s).",
+                file=sys.stderr,
+                flush=True,
+            )
             return 1
         return 0
+
+    if args.command == "stage2-plan":
         try:
             report = stage2_plan(
                 cfg=cfg,
@@ -1271,6 +1329,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
         except Exception as exc:
+            _print_fatal_error(exc, context="stage2-plan")
             _record_cli_activity(
                 cfg=cfg,
                 config_path=args.config,
@@ -1281,7 +1340,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
             raise
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        print(json.dumps(report, indent=2, ensure_ascii=False), flush=True)
         return 0
 
     if args.command == "stage2-worker":
@@ -1294,6 +1353,7 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
         except Exception as exc:
+            _print_fatal_error(exc, context=f"stage2-worker w{args.worker_index}")
             _record_cli_activity(
                 cfg=cfg,
                 config_path=args.config,
@@ -1304,8 +1364,13 @@ def main(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
             raise
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        print(json.dumps(report, indent=2, ensure_ascii=False), flush=True)
         if not args.dry_run and report.get("failed_clips"):
+            print(
+                f"stage2-worker {args.worker_index} finished with {len(report['failed_clips'])} failed clip(s).",
+                file=sys.stderr,
+                flush=True,
+            )
             return 1
         return 0
 
@@ -1318,6 +1383,7 @@ def main(argv: list[str] | None = None) -> int:
                 keep_plan=args.keep_plan,
             )
         except Exception as exc:
+            _print_fatal_error(exc, context="stage2-finalize")
             _record_cli_activity(
                 cfg=cfg,
                 config_path=args.config,
@@ -1340,7 +1406,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             dry_run=args.dry_run,
         )
-        print(json.dumps(report, indent=2, ensure_ascii=False))
+        print(json.dumps(report, indent=2, ensure_ascii=False), flush=True)
         return 0
 
     if args.command == "analytics-sync" or (
@@ -1575,8 +1641,19 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         return 1
 
+    print(f"Unhandled ClipForge CLI command: {args.command}", file=sys.stderr, flush=True)
     return 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = main()
+    except SystemExit as exc:
+        _flush_streams()
+        raise exc
+    except Exception as exc:
+        _print_fatal_error(exc)
+        _flush_streams()
+        raise SystemExit(1)
+    _flush_streams()
+    raise SystemExit(exit_code)

@@ -1,5 +1,6 @@
 import type { ClipForgeConfig } from '../types/config';
 import {
+  normalizeCreatorTagPosition,
   normalizeFacecamLayout,
   normalizeFacecamPosition,
   normalizeHexColor,
@@ -275,6 +276,10 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
       min_detection_confidence: Number(
         Math.min(0.99, Math.max(0.1, facecam.min_detection_confidence)).toFixed(2),
       ),
+      creator_tag_enabled: Boolean(facecam.creator_tag_enabled ?? true),
+      creator_tag_position: normalizeCreatorTagPosition(facecam.creator_tag_position),
+      creator_tag_x: Number(Math.min(1, Math.max(0, facecam.creator_tag_x ?? 0.5)).toFixed(4)),
+      creator_tag_y: Number(Math.min(1, Math.max(0, facecam.creator_tag_y ?? 0.36)).toFixed(4)),
     },
     subtitles: {
       enabled: Boolean(subtitles.enabled),

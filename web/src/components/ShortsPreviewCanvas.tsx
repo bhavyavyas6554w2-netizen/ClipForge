@@ -11,6 +11,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Eye, EyeOff, Film, Grid3X3, Music, Pause, Play } from 'lucide-react';
 import { FONT_PRESETS } from '../data/presets';
 import type { ClipForgeConfig, SubtitleFilter } from '../types/config';
+import { resolveCreatorTagNormXY } from '../utils/configSchema';
 import { GLIDE_PILL_SPRING, TACTILE_PRESS_SPRING } from '../utils/motion';
 import { RollingNumber } from './ui/MotionPrimitives';
 
@@ -33,7 +34,7 @@ interface ShortsPreviewCanvasProps {
   sourceLabelOverride?: string;
 }
 
-type DragTarget = 'facecam' | 'subtitles' | 'watermark';
+type DragTarget = 'facecam' | 'subtitles' | 'watermark' | 'creator_tag';
 
 interface ActiveDrag {
   target: DragTarget;
@@ -102,11 +103,24 @@ export function ShortsPreviewCanvas({
     return `${sourceLabel} · ${volumeLabel}`;
   }, [hideMusicBadge, music]);
 
+  const primaryChannel =
+    config.channels.find((c) => c.enabled) ?? config.channels[0];
+
   const activeChannel =
     sourceLabelOverride?.trim() ||
-    config.channels.find((c) => c.enabled)?.name ||
-    config.channels[0]?.name ||
-    'IShowSpeed';
+    primaryChannel?.name ||
+    'Creator';
+
+  const creatorHandle = useMemo(() => {
+    const raw =
+      sourceLabelOverride?.trim() ||
+      primaryChannel?.handle?.trim() ||
+      primaryChannel?.name?.trim() ||
+      'Creator';
+    const body = raw.startsWith('@') ? raw.slice(1).trim() : raw;
+    const compact = body.replace(/\s+/g, '');
+    return compact ? `@${compact}` : '@Creator';
+  }, [primaryChannel?.handle, primaryChannel?.name, sourceLabelOverride]);
 
   const maxWords = Math.max(1, Math.min(10, subtitles.max_words_per_line));
   const lines = useMemo(() => {
@@ -375,6 +389,24 @@ export function ShortsPreviewCanvas({
     });
   };
 
+  const creatorTagNormXY = useMemo(() => resolveCreatorTagNormXY(editor), [editor]);
+
+  const handleCreatorTagPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!onChange || !facecam.enabled || !facecam.creator_tag_enabled) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragState({
+      target: 'creator_tag',
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origX: creatorTagNormXY.x * 100,
+      origY: creatorTagNormXY.y * 100,
+      camSize: 0,
+    });
+  };
+
   const handleWatermarkPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!onChange || !canvasRef.current) return;
     e.preventDefault();
@@ -468,6 +500,24 @@ export function ShortsPreviewCanvas({
             position: 'custom',
             x_percent: nextX,
             y_percent: nextY,
+          },
+        },
+      }));
+      return;
+    }
+
+    if (dragState.target === 'creator_tag') {
+      const nextX = clamp(dragState.origX + (dxClient / rect.width) * 100, 6, 94) / 100;
+      const nextY = clamp(dragState.origY + (dyClient / rect.height) * 100, 3, 97) / 100;
+      onChange((prev) => ({
+        ...prev,
+        editor: {
+          ...prev.editor,
+          facecam: {
+            ...prev.editor.facecam,
+            creator_tag_position: 'custom',
+            creator_tag_x: Number(nextX.toFixed(4)),
+            creator_tag_y: Number(nextY.toFixed(4)),
           },
         },
       }));
@@ -694,7 +744,7 @@ export function ShortsPreviewCanvas({
                         }}
                         className="relative overflow-hidden bg-[#1a2033]"
                       >
-                        <SimulatedFacecam label={activeChannel} />
+                        <SimulatedFacecam />
                       </div>
                       <div
                         data-testid="preview-gameplay-pane"
@@ -728,16 +778,15 @@ export function ShortsPreviewCanvas({
                         }}
                         className="relative overflow-hidden bg-[#1a2033]"
                       >
-                        <SimulatedFacecam label={activeChannel} />
+                        <SimulatedFacecam />
                       </div>
                     </>
                   )}
                 </div>
               ) : (
-                /* Blurred 9:16 backdrop + 16:9 centered gameplay (round, square, or no-facecam) */
-                <div className="relative flex h-full w-full items-center justify-center bg-[#0c111e]">
-                  <div className="absolute inset-0 scale-110 bg-gradient-to-br from-indigo-950/90 via-slate-900 to-amber-950/50 blur-xl" />
-                  <div className="relative z-10 aspect-video w-full overflow-hidden border-y border-white/10 shadow-2xl">
+                /* Full-bleed 9:16 center-cropped gameplay (round, square, or no-facecam) */
+                <div className="relative h-full w-full overflow-hidden bg-[#0c111e]">
+                  <div data-testid="preview-gameplay-full" className="h-full w-full">
                     <SimulatedGameplay />
                   </div>
 
@@ -751,9 +800,35 @@ export function ShortsPreviewCanvas({
                         onChange ? 'cursor-grab active:cursor-grabbing' : ''
                       } ${dragState?.target === 'facecam' ? 'transition-none ring-2 ring-white/80' : 'transition-all duration-150'}`}
                     >
-                      <SimulatedFacecam label={activeChannel} compact />
+                      <SimulatedFacecam />
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Dynamic Creator Name Tag Pill (All Facecam Layouts, Draggable) */}
+              {facecam.enabled && facecam.creator_tag_enabled && (
+                <div
+                  data-testid="preview-creator-tag"
+                  onPointerDown={handleCreatorTagPointerDown}
+                  style={{
+                    left: `${clamp(creatorTagNormXY.x * 100, 6, 94)}%`,
+                    top: `${clamp(creatorTagNormXY.y * 100, 3, 97)}%`,
+                    transform: 'translate(-50%, -50%)',
+                    touchAction: 'none',
+                  }}
+                  title="Drag to move creator tag anywhere in 9:16 frame"
+                  className={`absolute z-30 inline-flex items-center rounded-full border border-white/25 bg-black/70 px-2.5 py-0.5 text-[10px] font-semibold tracking-tight whitespace-nowrap text-white shadow-md backdrop-blur-md touch-none select-none ${
+                    onChange
+                      ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
+                      : 'pointer-events-none'
+                  } ${
+                    dragState?.target === 'creator_tag'
+                      ? 'transition-none ring-1 ring-white/80'
+                      : 'transition-all duration-150'
+                  }`}
+                >
+                  {creatorHandle}
                 </div>
               )}
 
@@ -1062,17 +1137,12 @@ function SimulatedGameplay() {
         />
         <circle cx="164" cy="84" r="22" fill="#f5b932" opacity="0.22" />
         <circle cx="164" cy="84" r="9" fill="#f5b932" />
-        {/* Scoreboard pill */}
-        <rect x="14" y="14" width="78" height="18" rx="5" fill="#090d16" opacity="0.72" />
-        <text x="22" y="26" fill="#f8fafc" fontSize="8" fontFamily="monospace" fontWeight="700">
-          CLUTCH 1v4
-        </text>
       </svg>
     </div>
   );
 }
 
-function SimulatedFacecam({ label, compact = false }: { label: string; compact?: boolean }) {
+function SimulatedFacecam() {
   return (
     <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-gradient-to-b from-[#1f2937] via-[#172030] to-[#0f172a]">
       {/* Studio RGB rim lights */}
@@ -1101,11 +1171,6 @@ function SimulatedFacecam({ label, compact = false }: { label: string; compact?:
         <circle cx="68" cy="49" r="2.2" fill="#0f172a" />
         <ellipse cx="60" cy="59" rx="4.5" ry="3.5" fill="#7f1d1d" />
       </svg>
-      {!compact && (
-        <span className="absolute bottom-2 left-2 rounded bg-black/55 px-1.5 py-0.5 font-mono text-[9px] text-slate-200">
-          CAM • {label}
-        </span>
-      )}
     </div>
   );
 }

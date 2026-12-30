@@ -30,6 +30,9 @@ from clipforge.editor.branding import resolve_watermark_xy
 from clipforge.editor.facecam import (
     SUPPORTED_LAYOUTS,
     DetectedFaceBox,
+    FacecamDetectionResult,
+    FacecamRegion,
+    build_facecam_filter_graph,
     detect_facecam_region,
     normalize_facecam_layout,
 )
@@ -1259,3 +1262,299 @@ def test_music_available_filter_fps_filter_order_and_talking_head_guard(tmp_path
     )
     assert layout == "none"
     assert chains[0].startswith("[src_v]")
+
+
+def test_pip_and_fullscreen_layouts_use_full_bleed_9_16_crop_without_blur_bars(
+    tmp_path: Path,
+) -> None:
+    """Circle, Square, Rounded, PiP, and no-facecam fullscreen must use 9:16 center-crop with zero blur bars."""
+    from clipforge.editor.facecam import build_facecam_filter_graph
+
+    det = FacecamDetectionResult(
+        found=True,
+        region=FacecamRegion(x=40, y=20, width=280, height=240, confidence=0.95, frame_hits=6, total_sampled=6),
+        source_width=1920,
+        source_height=1080,
+        detector_backend="test",
+        reason="ok",
+    )
+
+    for raw_layout, expected_canonical in (
+        ("round", "round"),
+        ("circle", "round"),
+        ("square", "square"),
+        ("rounded", "square"),
+        ("pip", "square"),
+    ):
+        chains, inputs, out_lbl, applied = build_facecam_filter_graph(
+            1920,
+            1080,
+            1080,
+            1920,
+            FacecamConfig(enabled=True, layout=raw_layout, position="bottom_left", size_ratio=0.28),
+            det,
+            tmp_path,
+            source_label="[src_v]",
+        )
+        joined = "\n".join(chains)
+        assert applied == expected_canonical
+        assert out_lbl == "[v_framed]"
+        assert len(inputs) == 2
+        assert "scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1[base_canvas]" in joined
+        assert "gblur" not in joined
+        assert "boxblur" not in joined
+        assert "bg_blur" not in joined
+        # bottom_left with cam_size=302, margin_x=36, margin_y=72 -> x=36, y=1920-302-72=1546
+        assert "overlay=36:1546:" in joined
+
+    # Custom X/Y coordinates preserved over full 9:16 canvas
+    chains_custom, _, _, _ = build_facecam_filter_graph(
+        1920,
+        1080,
+        1080,
+        1920,
+        FacecamConfig(enabled=True, layout="round", x_offset=120, y_offset=240),
+        det,
+        tmp_path,
+    )
+    assert "overlay=120:240:" in "\n".join(chains_custom)
+
+    # No-facecam fullscreen (both 16:9 and ultra-wide 21:9) uses full-bleed center-crop with zero blur bars
+    no_det = FacecamDetectionResult(
+        found=False,
+        region=None,
+        source_width=2560,
+        source_height=1080,
+        detector_backend="test",
+        reason="none",
+    )
+    for src_w, src_h in ((1920, 1080), (2560, 1080)):
+        chains_full, inputs_full, out_full, applied_full = build_facecam_filter_graph(
+            src_w,
+            src_h,
+            1080,
+            1920,
+            FacecamConfig(enabled=False, layout="round"),
+            no_det,
+            tmp_path,
+            source_label="[src_v]",
+        )
+        joined_full = "\n".join(chains_full)
+        assert applied_full == "none"
+        assert out_full == "[v_framed]"
+        assert inputs_full == []
+        assert "[src_v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1[v_framed]" in joined_full
+        assert "gblur" not in joined_full
+        assert "boxblur" not in joined_full
+
+    # Split-screen layouts remain split-screen without blur bars
+    for split_layout, stack_op in (
+        ("top_half", "vstack=inputs=2"),
+        ("bottom_half", "vstack=inputs=2"),
+        ("left_split", "hstack=inputs=2"),
+        ("right_split", "hstack=inputs=2"),
+    ):
+        chains_split, inputs_split, _, applied_split = build_facecam_filter_graph(
+            1920,
+            1080,
+            1080,
+            1920,
+            FacecamConfig(enabled=True, layout=split_layout, split_ratio=0.5),
+            det,
+            tmp_path,
+        )
+        joined_split = "\n".join(chains_split)
+        assert applied_split == split_layout
+        assert inputs_split == []
+        assert stack_op in joined_split
+        assert "gblur" not in joined_split
+        assert "boxblur" not in joined_split
+
+
+def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: Path) -> None:
+    """Verify dynamic creator @handle resolution, drawtext escaping, and coordinate parity across all 6 layouts."""
+    from clipforge.config import ChannelConfig
+    from clipforge.editor.branding import resolve_creator_handle
+    from clipforge.editor.facecam import resolve_creator_tag_norm_xy
+
+    # 1. Backward-compatible config.json load when creator_tag_* fields are omitted
+    legacy_cfg_path = tmp_path / "legacy_config.json"
+    legacy_cfg_path.write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [
+                    {
+                        "name": "MrBeast Gaming",
+                        "channel_id": "UC_MBG",
+                        "handle": "@MrBeastGaming",
+                        "enabled": True,
+                    }
+                ],
+                "editor": {"facecam": {"enabled": True, "layout": "round"}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = load_config(legacy_cfg_path)
+    assert loaded.editor is not None
+    assert loaded.editor.facecam.creator_tag_enabled is True
+    assert loaded.editor.facecam.creator_tag_position == "below_cam"
+    assert loaded.editor.facecam.creator_tag_x == pytest.approx(0.5)
+    assert loaded.editor.facecam.creator_tag_y == pytest.approx(0.36)
+
+    # 2. Dynamic creator handle lookup from channels config
+    assert (
+        resolve_creator_handle(
+            {"channel_id": "UC_MBG", "channel_name": "MrBeast Gaming"},
+            channels=loaded.channels,
+        )
+        == "@MrBeastGaming"
+    )
+    assert resolve_creator_handle({}, channels=[]) == "@Creator"
+    assert (
+        resolve_creator_handle(
+            {"channel_name": "Some Creator"},
+            channels=[ChannelConfig(name="Other", channel_id="UC_X", handle="@Other")],
+        )
+        == "@SomeCreator"
+    )
+
+    det = FacecamDetectionResult(
+        found=True,
+        region=FacecamRegion(x=40, y=20, width=280, height=240, confidence=0.95, frame_hits=6, total_sampled=6),
+        source_width=1920,
+        source_height=1080,
+        detector_backend="test",
+        reason="ok",
+    )
+
+    # 3. All 6 facecam layouts emit drawtext=expansion=none when creator_tag_enabled=True
+    for layout_name in ("round", "square", "top_half", "bottom_half", "left_split", "right_split"):
+        fcfg = FacecamConfig(
+            enabled=True,
+            layout=layout_name,
+            creator_tag_enabled=True,
+            creator_tag_position="below_cam",
+        )
+        chains, _, out_lbl, applied = build_facecam_filter_graph(
+            1920,
+            1080,
+            1080,
+            1920,
+            fcfg,
+            det,
+            tmp_path,
+            creator_handle="@IShowSpeed",
+        )
+        assert applied == layout_name
+        assert out_lbl == "[v_framed]"
+        joined = "\n".join(chains)
+        assert "drawtext=expansion=none:" in joined
+        assert "text='@IShowSpeed'" in joined
+        assert "box=1:boxcolor=black@0.70" in joined
+        assert "gblur" not in joined
+
+        cx_norm, cy_norm = resolve_creator_tag_norm_xy(1080, 1920, fcfg, layout_name)
+        assert f",{int(round(cx_norm * 1080))}-tw/2" in joined
+        assert f",{int(round(cy_norm * 1920))}-th/2" in joined
+
+    # 4. Split layouts never force left-only placement
+    cx_top, cy_top = resolve_creator_tag_norm_xy(
+        1080, 1920, FacecamConfig(layout="top_half", split_ratio=0.5), "top_half"
+    )
+    cx_bot, cy_bot = resolve_creator_tag_norm_xy(
+        1080, 1920, FacecamConfig(layout="bottom_half", split_ratio=0.5), "bottom_half"
+    )
+    cx_left, _ = resolve_creator_tag_norm_xy(
+        1080, 1920, FacecamConfig(layout="left_split", split_ratio=0.5), "left_split"
+    )
+    cx_right, _ = resolve_creator_tag_norm_xy(
+        1080, 1920, FacecamConfig(layout="right_split", split_ratio=0.5), "right_split"
+    )
+    assert cx_top == pytest.approx(0.5) and cy_top < 0.5
+    assert cx_bot == pytest.approx(0.5) and cy_bot > 0.5
+    assert cx_left < 0.5 and cx_right > 0.5
+
+    # 5. Corner presets and custom normalized coordinates
+    for pos_name, exp_x, exp_y in (
+        ("top_left", 0.16, 0.08),
+        ("top_right", 0.84, 0.08),
+        ("bottom_left", 0.16, 0.80),
+        ("bottom_right", 0.84, 0.80),
+    ):
+        px, py = resolve_creator_tag_norm_xy(
+            1080, 1920, FacecamConfig(layout="round", creator_tag_position=pos_name), "round"
+        )
+        assert (px, py) == pytest.approx((exp_x, exp_y))
+
+    custom_cfg = FacecamConfig(
+        layout="square",
+        creator_tag_enabled=True,
+        creator_tag_position="custom",
+        creator_tag_x=0.33,
+        creator_tag_y=0.62,
+    )
+    chains_custom, _, _, _ = build_facecam_filter_graph(
+        1920,
+        1080,
+        1080,
+        1920,
+        custom_cfg,
+        det,
+        tmp_path,
+        creator_handle="O'Connor: 100% [Pro]",
+    )
+    joined_custom = "\n".join(chains_custom)
+    assert f",{int(round(0.33 * 1080))}-tw/2" in joined_custom
+    assert f",{int(round(0.62 * 1920))}-th/2" in joined_custom
+    assert "@O'\\''Connor\\:100%[Pro]" in joined_custom or "\\:" in joined_custom
+
+    # Execute a real 1-frame FFmpeg filter_complex run with special-char handle to guarantee valid syntax
+    vid = _make_landscape_test_mp4(tmp_path / "creator_tag_src.mp4", duration_s=0.4)
+    chains_exec, inputs_exec, out_exec, _ = build_facecam_filter_graph(
+        640,
+        360,
+        540,
+        960,
+        FacecamConfig(
+            layout="round",
+            creator_tag_enabled=True,
+            creator_tag_position="custom",
+            creator_tag_x=0.5,
+            creator_tag_y=0.4,
+        ),
+        FacecamDetectionResult(
+            found=True,
+            region=FacecamRegion(x=10, y=10, width=160, height=120, confidence=0.95, frame_hits=4, total_sampled=4),
+            source_width=640,
+            source_height=360,
+            detector_backend="test",
+            reason="ok",
+        ),
+        tmp_path,
+        input_index_start=1,
+        source_label="[0:v]",
+        creator_handle="@O'Brien: 100% [Live]",
+    )
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(vid)]
+    for inp in inputs_exec:
+        cmd.extend(["-i", str(inp)])
+    cmd.extend(["-filter_complex", ";".join(chains_exec), "-map", out_exec, "-frames:v", "1", str(tmp_path / "out_tag.png")])
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "out_tag.png").is_file()
+
+    # 6. creator_tag_enabled=False omits drawtext completely
+    chains_off, _, out_off, _ = build_facecam_filter_graph(
+        1920,
+        1080,
+        1080,
+        1920,
+        FacecamConfig(enabled=True, layout="round", creator_tag_enabled=False),
+        det,
+        tmp_path,
+        creator_handle="@IShowSpeed",
+    )
+    assert out_off == "[v_framed]"
+    assert "drawtext" not in "\n".join(chains_off)
