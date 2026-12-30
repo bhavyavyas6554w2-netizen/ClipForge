@@ -92,6 +92,85 @@ def resolve_creator_name(
     return clean_creator_name(fallback)
 
 
+_TRAILING_SUFFIX_SEP_RE = re.compile(
+    r"[\s_\-|./]+(?:gaming|gamer|games|vlogs?|live|clips|shorts|plays|reacts|streams|official|tv|yt|hd)\s*$",
+    re.IGNORECASE,
+)
+_TRAILING_SUFFIX_CAMEL_RE = re.compile(
+    r"(?<=[a-z0-9])(?:Gaming|Gamer|Games|Vlogs|Vlog|Live|Clips|Shorts|Plays|Reacts|Streams|Official|TV|YT|HD)$"
+)
+
+
+def strip_creator_name_suffixes(raw_name: Any) -> str:
+    """Strip leading @ and trailing generic channel suffixes while preserving a non-empty base name."""
+    if raw_name is None:
+        return ""
+    s = " ".join(str(raw_name).split()).strip()
+    s = s.lstrip("@").strip()
+    if not s:
+        return ""
+    while True:
+        prev = s
+        cand = _TRAILING_SUFFIX_SEP_RE.sub("", s).strip(" -_|./")
+        if cand:
+            s = cand
+        cand2 = _TRAILING_SUFFIX_CAMEL_RE.sub("", s).strip(" -_|./")
+        if cand2:
+            s = cand2
+        if s == prev:
+            break
+    return s
+
+
+def resolve_base_creator_name(
+    metadata: Mapping[str, Any] | None,
+    *,
+    channels: Any = None,
+    fallback: Any = "",
+) -> str:
+    """Resolve the clean base creator name (without @ or Gaming/Vlogs/Live suffixes)."""
+    if isinstance(metadata, Mapping):
+        meta_cid = str(metadata.get("channel_id") or "").strip().lower()
+        meta_cname = clean_creator_name(metadata.get("channel_name") or metadata.get("channel"))
+        if channels:
+            for ch in channels:
+                ch_id = str(getattr(ch, "channel_id", "") or "").strip().lower()
+                ch_name = clean_creator_name(getattr(ch, "name", ""))
+                ch_handle = str(getattr(ch, "handle", "") or "").strip()
+                if (meta_cid and ch_id and meta_cid == ch_id) or (
+                    meta_cname and ch_name and meta_cname.lower() == ch_name.lower()
+                ):
+                    raw_choice = ch_name or ch_handle
+                    stripped = strip_creator_name_suffixes(raw_choice)
+                    if stripped:
+                        return stripped
+
+        for key in ("channel_name", "channel", "uploader", "creator", "creator_handle", "channel_handle", "handle"):
+            raw_val = metadata.get(key)
+            if raw_val:
+                cand = clean_creator_name(raw_val)
+                if cand:
+                    stripped = strip_creator_name_suffixes(cand)
+                    if stripped:
+                        return stripped
+
+        uid = str(metadata.get("uploader_id") or "").strip()
+        if uid.startswith("@"):
+            cand = clean_creator_name(uid)
+            if cand:
+                stripped = strip_creator_name_suffixes(cand)
+                if stripped:
+                    return stripped
+
+    name_cand = resolve_creator_name(metadata, fallback=fallback)
+    if name_cand:
+        stripped = strip_creator_name_suffixes(name_cand)
+        if stripped:
+            return stripped
+
+    return "Creator"
+
+
 def resolve_creator_handle(
     metadata: Mapping[str, Any] | None,
     *,
@@ -411,6 +490,7 @@ def create_watermark_png(
     font_path: Path | None = None,
     branding_cfg: BrandingConfig | None = None,
     logo_image: Image.Image | None = None,
+    bg_opacity: float | None = None,
 ) -> tuple[Path, int, int]:
     """Generate a high-contrast ClipForge watermark pill PNG with drop shadow for bright scenes."""
     font, resolved_font_path = _load_pil_font_with_path(size=32, font_path=font_path)
@@ -454,29 +534,43 @@ def create_watermark_png(
 
     raw_op = float(opacity) if isinstance(opacity, (int, float)) and math.isfinite(float(opacity)) else 0.78
     alpha_scale = max(0.15, min(1.0, raw_op))
-    # Ensure reliable dark contrast backing even over bright/white gameplay frames
-    bg_alpha = max(185, int(round(228 * alpha_scale))) if alpha_scale >= 0.5 else int(round(228 * alpha_scale))
+    raw_bg_op = (
+        bg_opacity
+        if bg_opacity is not None
+        else (getattr(branding_cfg, "watermark_bg_opacity", 0.78) if branding_cfg is not None else 0.78)
+    )
+    bg_scale = (
+        max(0.0, min(1.0, float(raw_bg_op)))
+        if isinstance(raw_bg_op, (int, float)) and math.isfinite(float(raw_bg_op))
+        else 0.78
+    )
     fg_alpha = max(215, int(round(255 * alpha_scale))) if alpha_scale >= 0.5 else int(round(255 * alpha_scale))
-    outline_alpha = max(195, int(round(235 * alpha_scale))) if alpha_scale >= 0.5 else int(round(235 * alpha_scale))
+    pill_bg_alpha = int(round(255 * bg_scale * alpha_scale))
+    outline_alpha = int(round(235 * bg_scale * alpha_scale))
+    shadow_alpha = int(round(175 * bg_scale * alpha_scale))
 
-    # Soft outer drop-shadow halo so pill separates cleanly from bright/white backgrounds
-    shadow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    s_draw = ImageDraw.Draw(shadow_layer)
-    s_draw.rounded_rectangle(
-        (shadow_pad, shadow_pad + 2, shadow_pad + pill_w - 1, shadow_pad + pill_h + 1),
-        radius=pill_h // 2,
-        fill=(0, 0, 0, int(round(175 * alpha_scale))),
-    )
-    img = shadow_layer.filter(ImageFilter.GaussianBlur(radius=3.0))
-    draw = ImageDraw.Draw(img)
+    if bg_scale > 0.0:
+        # Soft outer drop-shadow halo so pill separates cleanly from bright/white backgrounds
+        shadow_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        s_draw = ImageDraw.Draw(shadow_layer)
+        s_draw.rounded_rectangle(
+            (shadow_pad, shadow_pad + 2, shadow_pad + pill_w - 1, shadow_pad + pill_h + 1),
+            radius=pill_h // 2,
+            fill=(0, 0, 0, shadow_alpha),
+        )
+        img = shadow_layer.filter(ImageFilter.GaussianBlur(radius=3.0))
+        draw = ImageDraw.Draw(img)
 
-    draw.rounded_rectangle(
-        (shadow_pad, shadow_pad, shadow_pad + pill_w - 1, shadow_pad + pill_h - 1),
-        radius=pill_h // 2,
-        fill=(10, 14, 24, bg_alpha),
-        outline=(255, 210, 64, outline_alpha),
-        width=2,
-    )
+        draw.rounded_rectangle(
+            (shadow_pad, shadow_pad, shadow_pad + pill_w - 1, shadow_pad + pill_h - 1),
+            radius=pill_h // 2,
+            fill=(10, 14, 24, pill_bg_alpha),
+            outline=(255, 210, 64, outline_alpha),
+            width=2,
+        )
+    else:
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
 
     if resolved_logo is not None:
         logo_layer = resolved_logo.copy()

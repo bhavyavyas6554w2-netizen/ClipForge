@@ -297,6 +297,16 @@ test('Creator name tag schema defaults, bounds, prototype guard, and layout coor
   assert.equal(legacy.config.editor.facecam.creator_tag_position, 'below_cam');
   assert.equal(legacy.config.editor.facecam.creator_tag_x, 0.5);
   assert.equal(legacy.config.editor.facecam.creator_tag_y, 0.36);
+  assert.equal(legacy.config.editor.facecam.creator_tag_bg_opacity, 0.7);
+  assert.equal(legacy.config.editor.branding.watermark_bg_opacity, 0.78);
+
+  // Strip @ and trailing generic channel suffixes
+  assert.equal(configSchema.stripCreatorNameSuffixes('@IShowSpeed'), 'IShowSpeed');
+  assert.equal(configSchema.stripCreatorNameSuffixes('MrBeast Gaming'), 'MrBeast');
+  assert.equal(configSchema.stripCreatorNameSuffixes('@MrBeastGaming'), 'MrBeast');
+  assert.equal(configSchema.stripCreatorNameSuffixes('KaiCenat Live HD'), 'KaiCenat');
+  assert.equal(configSchema.stripCreatorNameSuffixes('Valkyrae Official TV'), 'Valkyrae');
+  assert.equal(configSchema.stripCreatorNameSuffixes('Gaming'), 'Gaming');
 
   // Prototype pollution and extreme / NaN values are clamped safely
   assert.equal(configSchema.normalizeCreatorTagPosition('constructor'), 'below_cam');
@@ -307,6 +317,10 @@ test('Creator name tag schema defaults, bounds, prototype guard, and layout coor
         creator_tag_position: 'custom',
         creator_tag_x: 1.9,
         creator_tag_y: Number.NaN,
+        creator_tag_bg_opacity: -0.5,
+      },
+      branding: {
+        watermark_bg_opacity: 2.5,
       },
     },
   });
@@ -314,11 +328,15 @@ test('Creator name tag schema defaults, bounds, prototype guard, and layout coor
   assert.equal(chaos.config.editor.facecam.creator_tag_position, 'custom');
   assert.equal(chaos.config.editor.facecam.creator_tag_x, 1);
   assert.equal(chaos.config.editor.facecam.creator_tag_y, 0.36);
+  assert.equal(chaos.config.editor.facecam.creator_tag_bg_opacity, 0);
+  assert.equal(chaos.config.editor.branding.watermark_bg_opacity, 1);
 
   const exported = configSchema.serializeConfigForExport(chaos.config);
   assert.equal(exported.editor.facecam.creator_tag_enabled, false);
   assert.equal(exported.editor.facecam.creator_tag_position, 'custom');
   assert.equal(exported.editor.facecam.creator_tag_x, 1);
+  assert.equal(exported.editor.facecam.creator_tag_bg_opacity, 0);
+  assert.equal(exported.editor.branding.watermark_bg_opacity, 1);
 
   // Coordinate parity across PiP and split layouts
   const pipXY = configSchema.resolveCreatorTagNormXY({

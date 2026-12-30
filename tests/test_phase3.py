@@ -1372,12 +1372,17 @@ def test_pip_and_fullscreen_layouts_use_full_bleed_9_16_crop_without_blur_bars(
 
 
 def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: Path) -> None:
-    """Verify dynamic creator @handle resolution, drawtext escaping, and coordinate parity across all 6 layouts."""
+    """Verify Base Creator Name resolution, background opacity, drawtext escaping, and coordinate parity."""
+    from PIL import Image
     from clipforge.config import ChannelConfig
-    from clipforge.editor.branding import resolve_creator_handle
+    from clipforge.editor.branding import (
+        create_watermark_png,
+        resolve_base_creator_name,
+        strip_creator_name_suffixes,
+    )
     from clipforge.editor.facecam import resolve_creator_tag_norm_xy
 
-    # 1. Backward-compatible config.json load when creator_tag_* fields are omitted
+    # 1. Backward-compatible config.json load when creator_tag_* / watermark_bg_opacity are omitted
     legacy_cfg_path = tmp_path / "legacy_config.json"
     legacy_cfg_path.write_text(
         json.dumps(
@@ -1402,22 +1407,32 @@ def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: P
     assert loaded.editor.facecam.creator_tag_position == "below_cam"
     assert loaded.editor.facecam.creator_tag_x == pytest.approx(0.5)
     assert loaded.editor.facecam.creator_tag_y == pytest.approx(0.36)
+    assert loaded.editor.facecam.creator_tag_bg_opacity == pytest.approx(0.70)
+    assert loaded.editor.branding.watermark_bg_opacity == pytest.approx(0.78)
 
-    # 2. Dynamic creator handle lookup from channels config
+    # 2. Base creator name strips @ and trailing generic suffixes
+    assert strip_creator_name_suffixes("@IShowSpeed") == "IShowSpeed"
+    assert strip_creator_name_suffixes("MrBeast Gaming") == "MrBeast"
+    assert strip_creator_name_suffixes("@MrBeastGaming") == "MrBeast"
+    assert strip_creator_name_suffixes("KaiCenat Live HD") == "KaiCenat"
+    assert strip_creator_name_suffixes("Valkyrae Official TV") == "Valkyrae"
+    assert strip_creator_name_suffixes("Ninja Plays YT") == "Ninja"
+    assert strip_creator_name_suffixes("CaseOh Vlogs Shorts Clips") == "CaseOh"
+    assert strip_creator_name_suffixes("Gaming") == "Gaming"
     assert (
-        resolve_creator_handle(
+        resolve_base_creator_name(
             {"channel_id": "UC_MBG", "channel_name": "MrBeast Gaming"},
             channels=loaded.channels,
         )
-        == "@MrBeastGaming"
+        == "MrBeast"
     )
-    assert resolve_creator_handle({}, channels=[]) == "@Creator"
+    assert resolve_base_creator_name({}, channels=[]) == "Creator"
     assert (
-        resolve_creator_handle(
+        resolve_base_creator_name(
             {"channel_name": "Some Creator"},
             channels=[ChannelConfig(name="Other", channel_id="UC_X", handle="@Other")],
         )
-        == "@SomeCreator"
+        == "Some Creator"
     )
 
     det = FacecamDetectionResult(
@@ -1429,7 +1444,7 @@ def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: P
         reason="ok",
     )
 
-    # 3. All 6 facecam layouts emit drawtext=expansion=none when creator_tag_enabled=True
+    # 3. All 6 facecam layouts emit drawtext=expansion=none with stripped base creator name
     for layout_name in ("round", "square", "top_half", "bottom_half", "left_split", "right_split"):
         fcfg = FacecamConfig(
             enabled=True,
@@ -1445,19 +1460,62 @@ def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: P
             fcfg,
             det,
             tmp_path,
-            creator_handle="@IShowSpeed",
+            creator_handle="@IShowSpeed Live",
         )
         assert applied == layout_name
         assert out_lbl == "[v_framed]"
         joined = "\n".join(chains)
         assert "drawtext=expansion=none:" in joined
-        assert "text='@IShowSpeed'" in joined
+        assert "text='IShowSpeed'" in joined
         assert "box=1:boxcolor=black@0.70" in joined
         assert "gblur" not in joined
 
         cx_norm, cy_norm = resolve_creator_tag_norm_xy(1080, 1920, fcfg, layout_name)
         assert f",{int(round(cx_norm * 1080))}-tw/2" in joined
         assert f",{int(round(cy_norm * 1920))}-th/2" in joined
+
+    # 3b. Creator tag background banner opacity 0% disables box (box=0) and 45% uses black@0.45
+    chains_nobox, _, _, _ = build_facecam_filter_graph(
+        1920,
+        1080,
+        1080,
+        1920,
+        FacecamConfig(layout="round", creator_tag_enabled=True, creator_tag_bg_opacity=0.0),
+        det,
+        tmp_path,
+        creator_handle="MrBeast Gaming",
+    )
+    joined_nobox = "\n".join(chains_nobox)
+    assert "text='MrBeast'" in joined_nobox
+    assert "box=0:" in joined_nobox
+
+    chains_45, _, _, _ = build_facecam_filter_graph(
+        1920,
+        1080,
+        1080,
+        1920,
+        FacecamConfig(layout="round", creator_tag_enabled=True, creator_tag_bg_opacity=0.45),
+        det,
+        tmp_path,
+        creator_handle="MrBeast Gaming",
+    )
+    assert "box=1:boxcolor=black@0.45" in "\n".join(chains_45)
+
+    # 3c. Watermark background banner opacity 0% vs 100%
+    wm_clear_path, _, _ = create_watermark_png(
+        "ClipForge",
+        tmp_path / "wm_clear.png",
+        branding_cfg=BrandingConfig(enabled=True, watermark_bg_opacity=0.0),
+    )
+    wm_solid_path, _, _ = create_watermark_png(
+        "ClipForge",
+        tmp_path / "wm_solid.png",
+        branding_cfg=BrandingConfig(enabled=True, watermark_bg_opacity=1.0),
+    )
+    with Image.open(wm_clear_path) as im_clear, Image.open(wm_solid_path) as im_solid:
+        # Pill top-center border pixel (w//2, 10): transparent when bg_opacity=0.0, opaque when 1.0
+        assert im_clear.getpixel((im_clear.width // 2, 10))[3] == 0
+        assert im_solid.getpixel((im_solid.width // 2, 10))[3] > 180
 
     # 4. Split layouts never force left-only placement
     cx_top, cy_top = resolve_creator_tag_norm_xy(
@@ -1508,7 +1566,7 @@ def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: P
     joined_custom = "\n".join(chains_custom)
     assert f",{int(round(0.33 * 1080))}-tw/2" in joined_custom
     assert f",{int(round(0.62 * 1920))}-th/2" in joined_custom
-    assert "@O'\\''Connor\\:100%[Pro]" in joined_custom or "\\:" in joined_custom
+    assert "O'\\''Connor\\: 100% \\[Pro\\]" in joined_custom or "\\:" in joined_custom
 
     # Execute a real 1-frame FFmpeg filter_complex run with special-char handle to guarantee valid syntax
     vid = _make_landscape_test_mp4(tmp_path / "creator_tag_src.mp4", duration_s=0.4)
@@ -1523,6 +1581,7 @@ def test_creator_tag_drawtext_escaping_all_layouts_and_config_compat(tmp_path: P
             creator_tag_position="custom",
             creator_tag_x=0.5,
             creator_tag_y=0.4,
+            creator_tag_bg_opacity=0.0,
         ),
         FacecamDetectionResult(
             found=True,

@@ -1049,6 +1049,7 @@ export function createDefaultConfig(): ClipForgeConfig {
         creator_tag_position: 'below_cam',
         creator_tag_x: 0.5,
         creator_tag_y: 0.36,
+        creator_tag_bg_opacity: 0.7,
       },
       subtitles: {
         enabled: true,
@@ -1078,6 +1079,7 @@ export function createDefaultConfig(): ClipForgeConfig {
         show_logo_in_end_card: true,
         watermark_position: 'top_left',
         watermark_opacity: 0.78,
+        watermark_bg_opacity: 0.78,
         end_card_enabled: true,
         end_card_seconds: 1.6,
         end_card_subtitle: 'Subscribe & Follow',

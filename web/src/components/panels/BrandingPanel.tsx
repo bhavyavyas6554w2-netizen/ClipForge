@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { ImagePlus, Replace, Trash2 } from 'lucide-react';
-import { LOGO_SHAPES, WATERMARK_POSITIONS } from '../../data/presets';
-import type { BrandLogoShape, ClipForgeConfig, WatermarkPosition } from '../../types/config';
+import {
+  CREATOR_TAG_POSITIONS,
+  LOGO_SHAPES,
+  WATERMARK_POSITIONS,
+} from '../../data/presets';
+import type {
+  BrandLogoShape,
+  ClipForgeConfig,
+  CreatorTagPosition,
+  WatermarkPosition,
+} from '../../types/config';
+import { resolveCreatorTagNormXY } from '../../utils/configSchema';
 import { CircularSelectButton } from '../ui/CircularSelectButton';
 import { ShakeContainer, TactileButton } from '../ui/MotionPrimitives';
 import { StudioSelect } from '../ui/StudioSelect';
@@ -118,7 +128,7 @@ function clamp(v: number, min: number, max: number): number {
 
 export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
   const { editor } = config;
-  const { branding } = editor;
+  const { branding, facecam } = editor;
   const logoInputRef = useRef<HTMLInputElement>(null);
   const logoBusyRef = useRef(false);
   const logoSeqRef = useRef(0);
@@ -160,6 +170,16 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
       editor: {
         ...prev.editor,
         branding: { ...prev.editor.branding, ...patch },
+      },
+    }));
+  };
+
+  const updateFacecam = (patch: Partial<typeof facecam>) => {
+    onChange((prev) => ({
+      ...prev,
+      editor: {
+        ...prev.editor,
+        facecam: { ...prev.editor.facecam, ...patch },
       },
     }));
   };
@@ -241,7 +261,7 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
     <div className="space-y-5">
       <PanelHeader
         title="Branding"
-        description="Watermark pill overlay, 9:16 outro end card, and libx264 encoding parameters."
+        description="Watermark pill, dynamic creator name tag, 9:16 outro end card, and libx264 encoding parameters."
         rightSlot={
           <ToggleSwitch
             id="branding-enabled"
@@ -542,8 +562,8 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
               </p>
             </div>
 
-            {/* Row 4: Opacity */}
-            <div className="border-t border-border pt-3">
+            {/* Row 4: Overall & Background Banner Opacity */}
+            <div className="grid grid-cols-1 gap-5 border-t border-border pt-3 sm:grid-cols-2">
               <SliderField
                 id="branding-wm-opacity"
                 label="Watermark Opacity"
@@ -554,6 +574,17 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
                 displayValue={`${Math.round(branding.watermark_opacity * 100)}%`}
                 disabled={isHidden}
                 onChange={(watermark_opacity) => updateBranding({ watermark_opacity })}
+              />
+              <SliderField
+                id="branding-wm-bg-opacity"
+                label="Banner Background Opacity"
+                value={branding.watermark_bg_opacity}
+                min={0.0}
+                max={1.0}
+                step={0.01}
+                displayValue={`${Math.round(branding.watermark_bg_opacity * 100)}%`}
+                disabled={isHidden}
+                onChange={(watermark_bg_opacity) => updateBranding({ watermark_bg_opacity })}
               />
             </div>
           </div>
@@ -603,6 +634,126 @@ export function BrandingPanel({ config, onChange }: BrandingPanelProps) {
           </div>
         </StudioCard>
       </div>
+
+      {/* Card 2b: Dynamic Creator Name Tag (All 6 Facecam Layouts) */}
+      <StudioCard
+        title="Creator Name Tag"
+        description="Displays the clean base creator name across all 6 facecam layouts (strips @ and suffixes like Gaming/Vlogs/Live)."
+        rightSlot={
+          <ToggleSwitch
+            id="creator-tag-enabled"
+            checked={facecam.creator_tag_enabled}
+            onChange={(creator_tag_enabled) => updateFacecam({ creator_tag_enabled })}
+            label="Show Creator Tag"
+          />
+        }
+      >
+        {(() => {
+          const effTagXY = resolveCreatorTagNormXY(editor);
+          const tagXPct = Math.round(effTagXY.x * 100);
+          const tagYPct = Math.round(effTagXY.y * 100);
+          const selectTagPos = (pos: CreatorTagPosition) => {
+            const nextXY = resolveCreatorTagNormXY(editor, pos);
+            updateFacecam({
+              creator_tag_position: pos,
+              creator_tag_x: Number(nextXY.x.toFixed(4)),
+              creator_tag_y: Number(nextXY.y.toFixed(4)),
+            });
+          };
+          return (
+            <div
+              className={
+                !facecam.creator_tag_enabled
+                  ? 'pointer-events-none space-y-4 opacity-45'
+                  : 'space-y-4'
+              }
+            >
+              {!facecam.enabled && (
+                <p className="text-[11px] text-muted-foreground">
+                  Facecam is currently disabled; enable Facecam to render the Creator Name Tag on clips.
+                </p>
+              )}
+              <div className="space-y-2">
+                <FieldLabel>Tag Position</FieldLabel>
+                <div
+                  className="flex flex-wrap gap-2"
+                  role="radiogroup"
+                  aria-label="Creator Tag Position"
+                >
+                  {CREATOR_TAG_POSITIONS.map((pos) => {
+                    const selected = facecam.creator_tag_position === pos.id;
+                    return (
+                      <CircularSelectButton
+                        key={pos.id}
+                        selected={selected}
+                        data-testid={`creator-tag-pos-${pos.id}`}
+                        onClick={() => selectTagPos(pos.id)}
+                        className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
+                          selected
+                            ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
+                            : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
+                        }`}
+                      >
+                        {pos.label}
+                      </CircularSelectButton>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+                <SliderField
+                  id="creator-tag-x"
+                  label="Tag X Position"
+                  value={tagXPct}
+                  min={0}
+                  max={100}
+                  step={1}
+                  displayValue={`${tagXPct}%`}
+                  onChange={(pct) =>
+                    updateFacecam({
+                      creator_tag_position: 'custom',
+                      creator_tag_x: Number((pct / 100).toFixed(4)),
+                      creator_tag_y: Number(effTagXY.y.toFixed(4)),
+                    })
+                  }
+                />
+                <SliderField
+                  id="creator-tag-y"
+                  label="Tag Y Position"
+                  value={tagYPct}
+                  min={0}
+                  max={100}
+                  step={1}
+                  displayValue={`${tagYPct}%`}
+                  onChange={(pct) =>
+                    updateFacecam({
+                      creator_tag_position: 'custom',
+                      creator_tag_x: Number(effTagXY.x.toFixed(4)),
+                      creator_tag_y: Number((pct / 100).toFixed(4)),
+                    })
+                  }
+                />
+              </div>
+
+              <div className="border-t border-border pt-3">
+                <SliderField
+                  id="creator-tag-bg-opacity"
+                  label="Banner Background Opacity"
+                  value={facecam.creator_tag_bg_opacity}
+                  min={0.0}
+                  max={1.0}
+                  step={0.01}
+                  displayValue={`${Math.round(facecam.creator_tag_bg_opacity * 100)}%`}
+                  onChange={(creator_tag_bg_opacity) =>
+                    updateFacecam({ creator_tag_bg_opacity })
+                  }
+                />
+              </div>
+            </div>
+          );
+        })()}
+      </StudioCard>
 
       {/* Card 3: Output Render & Encoding Parameters */}
       <StudioCard

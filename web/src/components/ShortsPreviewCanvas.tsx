@@ -11,7 +11,10 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Eye, EyeOff, Film, Grid3X3, Music, Pause, Play } from 'lucide-react';
 import { FONT_PRESETS } from '../data/presets';
 import type { ClipForgeConfig, SubtitleFilter } from '../types/config';
-import { resolveCreatorTagNormXY } from '../utils/configSchema';
+import {
+  resolveCreatorTagNormXY,
+  stripCreatorNameSuffixes,
+} from '../utils/configSchema';
 import { GLIDE_PILL_SPRING, TACTILE_PRESS_SPRING } from '../utils/motion';
 import { RollingNumber } from './ui/MotionPrimitives';
 
@@ -111,15 +114,13 @@ export function ShortsPreviewCanvas({
     primaryChannel?.name ||
     'Creator';
 
-  const creatorHandle = useMemo(() => {
+  const creatorBaseName = useMemo(() => {
     const raw =
       sourceLabelOverride?.trim() ||
-      primaryChannel?.handle?.trim() ||
       primaryChannel?.name?.trim() ||
+      primaryChannel?.handle?.trim() ||
       'Creator';
-    const body = raw.startsWith('@') ? raw.slice(1).trim() : raw;
-    const compact = body.replace(/\s+/g, '');
-    return compact ? `@${compact}` : '@Creator';
+    return stripCreatorNameSuffixes(raw) || 'Creator';
   }, [primaryChannel?.handle, primaryChannel?.name, sourceLabelOverride]);
 
   const maxWords = Math.max(1, Math.min(10, subtitles.max_words_per_line));
@@ -807,30 +808,38 @@ export function ShortsPreviewCanvas({
               )}
 
               {/* Dynamic Creator Name Tag Pill (All Facecam Layouts, Draggable) */}
-              {facecam.enabled && facecam.creator_tag_enabled && (
-                <div
-                  data-testid="preview-creator-tag"
-                  onPointerDown={handleCreatorTagPointerDown}
-                  style={{
-                    left: `${clamp(creatorTagNormXY.x * 100, 6, 94)}%`,
-                    top: `${clamp(creatorTagNormXY.y * 100, 3, 97)}%`,
-                    transform: 'translate(-50%, -50%)',
-                    touchAction: 'none',
-                  }}
-                  title="Drag to move creator tag anywhere in 9:16 frame"
-                  className={`absolute z-30 inline-flex items-center rounded-full border border-white/25 bg-black/70 px-2.5 py-0.5 text-[10px] font-semibold tracking-tight whitespace-nowrap text-white shadow-md backdrop-blur-md touch-none select-none ${
-                    onChange
-                      ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
-                      : 'pointer-events-none'
-                  } ${
-                    dragState?.target === 'creator_tag'
-                      ? 'transition-none ring-1 ring-white/80'
-                      : 'transition-all duration-150'
-                  }`}
-                >
-                  {creatorHandle}
-                </div>
-              )}
+              {facecam.enabled && facecam.creator_tag_enabled && (() => {
+                const tagBgOp = clamp(facecam.creator_tag_bg_opacity ?? 0.7, 0, 1);
+                return (
+                  <div
+                    data-testid="preview-creator-tag"
+                    onPointerDown={handleCreatorTagPointerDown}
+                    style={{
+                      left: `${clamp(creatorTagNormXY.x * 100, 6, 94)}%`,
+                      top: `${clamp(creatorTagNormXY.y * 100, 3, 97)}%`,
+                      transform: 'translate(-50%, -50%)',
+                      backgroundColor: `rgba(0, 0, 0, ${tagBgOp})`,
+                      borderColor: tagBgOp > 0.01 ? `rgba(255, 255, 255, ${0.25 * tagBgOp})` : 'transparent',
+                      boxShadow: tagBgOp > 0.01 ? undefined : 'none',
+                      backdropFilter: tagBgOp > 0.01 ? undefined : 'none',
+                      textShadow: '0 1px 3px rgba(0, 0, 0, 0.85)',
+                      touchAction: 'none',
+                    }}
+                    title="Drag to move creator tag anywhere in 9:16 frame"
+                    className={`absolute z-30 inline-flex items-center rounded-full border px-2.5 py-0.5 text-[10px] font-semibold tracking-tight whitespace-nowrap text-white shadow-md backdrop-blur-md touch-none select-none ${
+                      onChange
+                        ? 'pointer-events-auto cursor-grab active:cursor-grabbing'
+                        : 'pointer-events-none'
+                    } ${
+                      dragState?.target === 'creator_tag'
+                        ? 'transition-none ring-1 ring-white/80'
+                        : 'transition-all duration-150'
+                    }`}
+                  >
+                    {creatorBaseName}
+                  </div>
+                );
+              })()}
 
               {/* Subtle Top & Bottom Scrim inside Video for Legible Overlays */}
               <div
@@ -847,13 +856,23 @@ export function ShortsPreviewCanvas({
               )}
 
               {/* ClipForge Branding Watermark Pill (Draggable -> Custom Position) */}
-              {branding.enabled && effectiveWmPos !== 'none' && (
+              {branding.enabled && effectiveWmPos !== 'none' && (() => {
+                const wmBgOp = clamp(branding.watermark_bg_opacity ?? 0.78, 0, 1);
+                return (
                 <div
                   data-testid="preview-watermark"
                   onPointerDown={handleWatermarkPointerDown}
-                  style={{ ...watermarkStyle, touchAction: 'none' }}
+                  style={{
+                    ...watermarkStyle,
+                    backgroundColor: `rgba(0, 0, 0, ${wmBgOp})`,
+                    borderColor: wmBgOp > 0.01 ? `rgba(255, 255, 255, ${0.25 * wmBgOp})` : 'transparent',
+                    boxShadow: wmBgOp > 0.01 ? undefined : 'none',
+                    backdropFilter: wmBgOp > 0.01 ? undefined : 'none',
+                    textShadow: '0 1px 3px rgba(0, 0, 0, 0.85)',
+                    touchAction: 'none',
+                  }}
                   title="Drag to reposition watermark pill"
-                  className={`absolute z-30 flex items-center gap-1.5 rounded-full border border-white/25 bg-black/60 px-2.5 py-1 shadow-md backdrop-blur-md touch-none select-none ${
+                  className={`absolute z-30 flex items-center gap-1.5 rounded-full border px-2.5 py-1 shadow-md backdrop-blur-md touch-none select-none ${
                     onChange ? 'pointer-events-auto cursor-grab active:cursor-grabbing' : 'pointer-events-none'
                   } ${dragState?.target === 'watermark' ? 'transition-none ring-1 ring-white/80' : 'transition-all duration-150'}`}
                 >
@@ -872,7 +891,8 @@ export function ShortsPreviewCanvas({
                     {branding.brand_text || config.brand_name || 'ClipForge'}
                   </span>
                 </div>
-              )}
+                );
+              })()}
 
               {/* Vertical Center-Snap Magnetic Guide Line during Subtitles Drag */}
               <AnimatePresence>

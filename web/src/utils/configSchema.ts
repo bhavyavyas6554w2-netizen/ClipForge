@@ -425,6 +425,25 @@ export function normalizeFacecamPosition(raw: unknown): FacecamPosition {
   return 'top_right';
 }
 
+const TRAILING_CREATOR_SUFFIX_SEP_RE =
+  /[\s_\-|./]+(?:gaming|gamer|games|vlogs?|live|clips|shorts|plays|reacts|streams|official|tv|yt|hd)\s*$/i;
+const TRAILING_CREATOR_SUFFIX_CAMEL_RE =
+  /(?<=[a-z0-9])(?:Gaming|Gamer|Games|Vlogs|Vlog|Live|Clips|Shorts|Plays|Reacts|Streams|Official|TV|YT|HD)$/;
+
+export function stripCreatorNameSuffixes(raw: string): string {
+  let s = raw.replace(/\s+/g, ' ').trim().replace(/^@+/, '').trim();
+  if (!s) return '';
+  while (true) {
+    const prev = s;
+    const cand1 = s.replace(TRAILING_CREATOR_SUFFIX_SEP_RE, '').replace(/[\s\-_|./]+$/, '').trim();
+    if (cand1) s = cand1;
+    const cand2 = s.replace(TRAILING_CREATOR_SUFFIX_CAMEL_RE, '').replace(/[\s\-_|./]+$/, '').trim();
+    if (cand2) s = cand2;
+    if (s === prev) break;
+  }
+  return s;
+}
+
 export function normalizeCreatorTagPosition(raw: unknown): CreatorTagPosition {
   if (typeof raw === 'string') {
     const key = normalizeSlug(raw) as CreatorTagPosition;
@@ -1240,6 +1259,14 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
             defaults.editor.facecam.creator_tag_y,
           ).toFixed(4),
         ),
+        creator_tag_bg_opacity: Number(
+          clampFloat(
+            facecamRaw.creator_tag_bg_opacity,
+            0,
+            1,
+            defaults.editor.facecam.creator_tag_bg_opacity,
+          ).toFixed(2),
+        ),
       },
       subtitles: {
         enabled: asBool(subtitlesRaw.enabled, defaults.editor.subtitles.enabled),
@@ -1335,6 +1362,14 @@ export function normalizeImportedConfig(rawInput: unknown): ImportResult {
             0.15,
             asFloat(brandingRaw.watermark_opacity, defaults.editor.branding.watermark_opacity),
           ),
+        ),
+        watermark_bg_opacity: Number(
+          clampFloat(
+            brandingRaw.watermark_bg_opacity,
+            0.0,
+            1.0,
+            defaults.editor.branding.watermark_bg_opacity,
+          ).toFixed(2),
         ),
         end_card_enabled: asBool(
           brandingRaw.end_card_enabled,
@@ -1661,6 +1696,9 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
     creator_tag_position: normalizeCreatorTagPosition(cfg.editor.facecam.creator_tag_position),
     creator_tag_x: Number(clampFloat(cfg.editor.facecam.creator_tag_x, 0, 1, 0.5).toFixed(4)),
     creator_tag_y: Number(clampFloat(cfg.editor.facecam.creator_tag_y, 0, 1, 0.36).toFixed(4)),
+    creator_tag_bg_opacity: Number(
+      clampFloat(cfg.editor.facecam.creator_tag_bg_opacity, 0, 1, 0.7).toFixed(2),
+    ),
   };
 
   if (cfg.editor.facecam.x_offset != null && cfg.editor.facecam.y_offset != null) {
@@ -1888,6 +1926,9 @@ export function serializeConfigForExport(cfg: ClipForgeConfig): Record<string, u
           : {}),
         watermark_opacity: Number(
           clampFloat(cfg.editor.branding.watermark_opacity, 0.15, 1.0, 0.78).toFixed(2),
+        ),
+        watermark_bg_opacity: Number(
+          clampFloat(cfg.editor.branding.watermark_bg_opacity, 0.0, 1.0, 0.78).toFixed(2),
         ),
         end_card_enabled: Boolean(cfg.editor.branding.end_card_enabled),
         end_card_seconds: Number(clampFloat(cfg.editor.branding.end_card_seconds, 0, 10, 1.6).toFixed(1)),

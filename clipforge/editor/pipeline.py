@@ -18,9 +18,10 @@ from clipforge.editor.branding import (
     clean_creator_name,
     create_end_card_png,
     create_watermark_png,
-    resolve_creator_handle,
+    resolve_base_creator_name,
     resolve_creator_name,
     resolve_watermark_xy,
+    strip_creator_name_suffixes,
 )
 from clipforge.editor.facecam import (
     FacecamDetectionResult,
@@ -223,9 +224,9 @@ def edit_clip(
     clip_id = str(sidecar.get("clip_id") or clip_path.stem)
     channel_name = clean_creator_name(sidecar.get("channel_name")) or resolve_creator_name(sidecar)
     resolved_handle = (
-        str(creator_handle).strip()
+        strip_creator_name_suffixes(creator_handle)
         if creator_handle and str(creator_handle).strip()
-        else resolve_creator_handle(sidecar, channels=channels, fallback=channel_name)
+        else resolve_base_creator_name(sidecar, channels=channels, fallback=channel_name)
     )
     hook_title = str(sidecar.get("hook_title") or clip_id)
     video_id = str(sidecar.get("video_id") or "")

@@ -1,11 +1,6 @@
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import {
-  CREATOR_TAG_POSITIONS,
-  FACECAM_LAYOUTS,
-  FACECAM_POSITIONS,
-} from '../../data/presets';
-import type { ClipForgeConfig, CreatorTagPosition, FacecamLayout } from '../../types/config';
-import { resolveCreatorTagNormXY } from '../../utils/configSchema';
+import { FACECAM_LAYOUTS, FACECAM_POSITIONS } from '../../data/presets';
+import type { ClipForgeConfig, FacecamLayout } from '../../types/config';
 import { GLIDE_PILL_SPRING, SOFT_LAYOUT_SPRING, TACTILE_PRESS_SPRING } from '../../utils/motion';
 import { CircularSelectButton } from '../ui/CircularSelectButton';
 import {
@@ -469,105 +464,6 @@ export function FacecamPanel({ config, onChange }: FacecamPanelProps) {
               onChange={(min_detection_confidence) => updateFacecam({ min_detection_confidence })}
             />
           </div>
-        </StudioCard>
-
-        {/* Card 4: Creator Name Tag */}
-        <StudioCard
-          title="Creator Name Tag"
-          rightSlot={
-            <ToggleSwitch
-              id="creator-tag-enabled"
-              checked={facecam.creator_tag_enabled}
-              onChange={(creator_tag_enabled) => updateFacecam({ creator_tag_enabled })}
-              label="Show Creator Tag"
-            />
-          }
-        >
-          {(() => {
-            const effTagXY = resolveCreatorTagNormXY(editor);
-            const tagXPct = Math.round(effTagXY.x * 100);
-            const tagYPct = Math.round(effTagXY.y * 100);
-            const selectTagPos = (pos: CreatorTagPosition) => {
-              const nextXY = resolveCreatorTagNormXY(editor, pos);
-              updateFacecam({
-                creator_tag_position: pos,
-                creator_tag_x: Number(nextXY.x.toFixed(4)),
-                creator_tag_y: Number(nextXY.y.toFixed(4)),
-              });
-            };
-            return (
-              <div
-                className={
-                  !facecam.creator_tag_enabled
-                    ? 'pointer-events-none space-y-4 opacity-45'
-                    : 'space-y-4'
-                }
-              >
-                <div className="space-y-2">
-                  <FieldLabel>Tag Position</FieldLabel>
-                  <div
-                    className="flex flex-wrap gap-2"
-                    role="radiogroup"
-                    aria-label="Creator Tag Position"
-                  >
-                    {CREATOR_TAG_POSITIONS.map((pos) => {
-                      const selected = facecam.creator_tag_position === pos.id;
-                      return (
-                        <CircularSelectButton
-                          key={pos.id}
-                          selected={selected}
-                          data-testid={`creator-tag-pos-${pos.id}`}
-                          onClick={() => selectTagPos(pos.id)}
-                          className={`cursor-pointer rounded-full border px-3.5 py-1.5 text-xs font-medium transition-[border-color,box-shadow,color] duration-200 ${
-                            selected
-                              ? 'border-primary text-primary-foreground shadow-[0_0_16px_rgba(255,255,255,0.14)]'
-                              : 'border-border bg-accent text-[var(--cf-text-secondary)] hover:border-[var(--cf-outline-strong)] hover:text-foreground'
-                          }`}
-                        >
-                          {pos.label}
-                        </CircularSelectButton>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
-                  <SliderField
-                    id="creator-tag-x"
-                    label="Tag X Position"
-                    value={tagXPct}
-                    min={0}
-                    max={100}
-                    step={1}
-                    displayValue={`${tagXPct}%`}
-                    onChange={(pct) =>
-                      updateFacecam({
-                        creator_tag_position: 'custom',
-                        creator_tag_x: Number((pct / 100).toFixed(4)),
-                        creator_tag_y: Number(effTagXY.y.toFixed(4)),
-                      })
-                    }
-                  />
-                  <SliderField
-                    id="creator-tag-y"
-                    label="Tag Y Position"
-                    value={tagYPct}
-                    min={0}
-                    max={100}
-                    step={1}
-                    displayValue={`${tagYPct}%`}
-                    onChange={(pct) =>
-                      updateFacecam({
-                        creator_tag_position: 'custom',
-                        creator_tag_x: Number(effTagXY.x.toFixed(4)),
-                        creator_tag_y: Number((pct / 100).toFixed(4)),
-                      })
-                    }
-                  />
-                </div>
-              </div>
-            );
-          })()}
         </StudioCard>
       </div>
     </div>

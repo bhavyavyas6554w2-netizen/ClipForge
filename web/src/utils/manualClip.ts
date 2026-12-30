@@ -280,6 +280,9 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
       creator_tag_position: normalizeCreatorTagPosition(facecam.creator_tag_position),
       creator_tag_x: Number(Math.min(1, Math.max(0, facecam.creator_tag_x ?? 0.5)).toFixed(4)),
       creator_tag_y: Number(Math.min(1, Math.max(0, facecam.creator_tag_y ?? 0.36)).toFixed(4)),
+      creator_tag_bg_opacity: Number(
+        Math.min(1, Math.max(0, facecam.creator_tag_bg_opacity ?? 0.7)).toFixed(2),
+      ),
     },
     subtitles: {
       enabled: Boolean(subtitles.enabled),
@@ -333,6 +336,9 @@ export function buildCompactStyleOverrides(config: ClipForgeConfig): Record<stri
         : {}),
       watermark_opacity: Number(
         Math.min(1.0, Math.max(0.15, branding.watermark_opacity)).toFixed(2),
+      ),
+      watermark_bg_opacity: Number(
+        Math.min(1.0, Math.max(0.0, branding.watermark_bg_opacity ?? 0.78)).toFixed(2),
       ),
       end_card_enabled: Boolean(branding.end_card_enabled),
       end_card_seconds: Number(Math.max(0, branding.end_card_seconds).toFixed(1)),

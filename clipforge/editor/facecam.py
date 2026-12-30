@@ -14,7 +14,11 @@ import requests
 from PIL import Image, ImageDraw
 
 from clipforge.config import FacecamConfig, PROJECT_ROOT
-from clipforge.editor.branding import escape_ffmpeg_drawtext_literal, sanitize_render_text
+from clipforge.editor.branding import (
+    escape_ffmpeg_drawtext_literal,
+    sanitize_render_text,
+    strip_creator_name_suffixes,
+)
 from clipforge.editor.subtitles import escape_ffmpeg_filter_path
 
 try:
@@ -1311,16 +1315,14 @@ def build_creator_tag_drawtext_filter(
     creator_handle: str,
     font_path: Path | None = None,
 ) -> str | None:
-    """Build an FFmpeg drawtext filter burning the translucent @handle pill at exact layout coordinates."""
+    """Build an FFmpeg drawtext filter burning the base creator name pill at exact layout coordinates."""
     if not getattr(facecam_cfg, "creator_tag_enabled", True):
         return None
-    raw_handle = " ".join(str(creator_handle or "").split()).strip()
-    if not raw_handle:
+    raw_name = strip_creator_name_suffixes(creator_handle)
+    if not raw_name:
         return None
     fontfile = _resolve_drawtext_fontfile(font_path)
-    safe_label = sanitize_render_text(raw_handle, font_path=fontfile) or raw_handle
-    if not safe_label.startswith("@"):
-        safe_label = f"@{''.join(safe_label.split())}"
+    safe_label = sanitize_render_text(raw_name, font_path=fontfile) or raw_name
     escaped_text = escape_ffmpeg_drawtext_literal(safe_label)
     if not escaped_text:
         return None
@@ -1332,6 +1334,18 @@ def build_creator_tag_drawtext_filter(
     boxborderw = max(6, int(round(target_w * 0.011)))
     margin_px = max(12, int(round(target_w * 0.018)))
 
+    raw_bg_op = getattr(facecam_cfg, "creator_tag_bg_opacity", 0.70)
+    bg_opacity = (
+        max(0.0, min(1.0, float(raw_bg_op)))
+        if isinstance(raw_bg_op, (int, float)) and math.isfinite(float(raw_bg_op))
+        else 0.70
+    )
+    box_opts = (
+        f"box=1:boxcolor=black@{bg_opacity:.2f}:boxborderw={boxborderw}:"
+        if bg_opacity > 0.001
+        else "box=0:"
+    )
+
     font_opt = (
         f"fontfile='{escape_ffmpeg_filter_path(fontfile)}':"
         if fontfile is not None
@@ -1340,8 +1354,8 @@ def build_creator_tag_drawtext_filter(
     return (
         f"{input_label}drawtext=expansion=none:{font_opt}text='{escaped_text}':"
         f"fontcolor=white:fontsize={fontsize}:"
-        f"box=1:boxcolor=black@0.70:boxborderw={boxborderw}:"
-        f"shadowcolor=black@0.60:shadowx=1:shadowy=2:"
+        f"{box_opts}"
+        f"shadowcolor=black@0.85:shadowx=1:shadowy=2:"
         f"x=max({margin_px}\\,min(w-tw-{margin_px}\\,{cx_px}-tw/2)):"
         f"y=max({margin_px}\\,min(h-th-{margin_px}\\,{cy_px}-th/2))"
         f"{output_label}"

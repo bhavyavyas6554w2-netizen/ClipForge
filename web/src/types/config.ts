@@ -319,6 +319,7 @@ export interface FacecamConfig {
   creator_tag_position: CreatorTagPosition;
   creator_tag_x: number;
   creator_tag_y: number;
+  creator_tag_bg_opacity: number;
 }
 
 export interface SubtitlesConfig {
@@ -355,6 +356,7 @@ export interface BrandingConfig {
   watermark_x_percent?: number;
   watermark_y_percent?: number;
   watermark_opacity: number;
+  watermark_bg_opacity: number;
   end_card_enabled: boolean;
   end_card_seconds: number;
   end_card_subtitle: string;

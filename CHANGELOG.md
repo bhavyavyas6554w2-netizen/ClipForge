@@ -7,7 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [2.0.0] - 2026-12-30
+
+### Full-Bleed 9:16 Rendering & Video Composition
+- **Full-Bleed 9:16 Center-Crop PiP & Fullscreen (`clipforge/editor/facecam.py`, `web/src/components/ShortsPreviewCanvas.tsx`):** Replaced 16:9 letterboxed blur bars with crisp `scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1` vertical center-crop across `round`/`circle`, `square`/`rounded`/`pip`, and no-facecam fullscreen renders, maintaining 1:1 Web Studio preview parity and split-screen (`top_half`, `bottom_half`, `left_split`, `right_split`) layouts.
+- **Facecam Detection & Filter Ordering (`clipforge/editor/facecam.py`, `clipforge/editor/pipeline.py`):** Overhauled MediaPipe/Haar corner & edge-zone facecam detection with talking-head rejection and `fps=30` normalization prior to overlays.
+
+### Branding Panel Overhaul & Dynamic Base Creator Name Tag
+- **Base Creator Name Tag Across All 6 Layouts (`clipforge/editor/branding.py`, `clipforge/editor/facecam.py`, `web/src/components/panels/BrandingPanel.tsx`, `web/src/components/ShortsPreviewCanvas.tsx`):** Moved Creator Name Tag controls into `BrandingPanel`, removed hardcoded mock badges from preview, and added `strip_creator_name_suffixes()` / `resolve_base_creator_name()` to strip `@` and trailing generic suffixes (`Gaming`, `Gamer`, `Games`, `Vlog`, `Vlogs`, `Live`, `Clips`, `Shorts`, `Plays`, `Reacts`, `Streams`, `Official`, `TV`, `YT`, `HD`) with FFmpeg `drawtext=expansion=none` and interactive canvas drag parity.
+- **Independent 0–100% Background Banner Opacity Controls:** Added `watermark_bg_opacity` and `creator_tag_bg_opacity` (`0.0–1.0`) sliders in `BrandingPanel` synced to Web Studio preview and FFmpeg (`box=0` at `0%` / `boxcolor=black@opacity` + transparent PNG pill backing).
+- **Custom Brand Logo Upload, Music Pool, Campaigns & Profanity Sanitizer:** Added custom PNG/WebP/JPEG logo upload (`logo_data_url`/`logo_path`), YouTube Studio Audio Library background music pool with Auto Duck/Manual mixing (`clipforge/editor/music.py`), Campaign Mode (`clipforge/campaigns/`), and brand-safe profanity & adult-content filtering (`clipforge/utils/profanity.py`).
+
+### Pipeline Reliability, Zero-Runner-Storage DAG & Auto-Healer
+- **CLI & Workflow Re-Run Reliability (`clipforge/cli.py`, `clipforge/scheduler/pipeline_stages.py`, `.github/workflows/edit-pipeline.yml`):** Restored `stage2-plan` CLI subcommand dispatch, enforced line-buffered flushed logging (`_FlushedStreamHandler`) + secret-redacted stderr tracebacks, and propagated `stage1-ingest` `run_id` output (with `PYTHONUNBUFFERED=1`) to fix `Re-run failed jobs` mismatches.
+- **Zero-Runner-Storage 3-Stage Pipeline & Drive Hardening (`clipforge/storage/`, `clipforge/scanner/`, `clipforge/manual.py`):** Added `StorageQuotaGuard`, Drive `_clipforge_state/` delta merging, HTTP 308 resumable upload fix + transport retries, cookie-less PO-token downloads, `CVideo` direct-upload mode, manual single-video clipping mode, and 100% live multi-platform analytics (`analytics-data` branch + `analytics-sync`).
+- **ClipForge Fix Auto-Healer (`clipforge/healer/`):** Added provider-agnostic self-healing CI workflow with persistent incident/playbook memory, 16 pre-seeded AI playbooks, strict `human_action_required` auth boundaries, and LLM JSON-validation failover.
+
+### Security & Schema Hardening
+- **Security & Isolation Audit:** Enforced strict URL hostname validation, `require_https=True` + `allow_redirects=False`, CSRF protections on the local analytics server, symlink-safe healer patch guards, TLS SMTP context for backlog/healer alerts, public-template vs private-repo workflow isolation, and `scripts/secret_scan.py` zero-leak verification.
+- **Expanded Verification Suites:** Expanded automated verification to 218 `pytest` tests and 5 `web/tests/chaos_schema.test.mjs` schema/chaos tests.
+
+### Previously Added (Post-1.0.0)
 - **Background Music / YouTube Studio Audio Library System (`clipforge/editor/music.py`, `web/src/components/panels/MusicPanel.tsx`):**
   - Added `editor.music` configuration (`config.json`, `clipforge/config.py`, `web/src/types/config.ts`, `web/src/utils/configSchema.ts`) with a 4–6 track YouTube Studio Audio Library preset pool, `assets/music/*.mp3` + `assets/music/*.wav` `.gitignore` rules, and optional `DRIVE_MUSIC_FOLDER_ID` / Google Drive `Music/` support (`clipforge/storage/gdrive.py`).
   - Added `select_music_track()` (`energy_match`, `round_robin`, `random_no_repeat`, `fixed` persisted in `temp/music_history.json`), `resolve_music_file()` (local-first with Drive fallback and safe missing-file skip), and `build_music_audio_filter()` supporting **Auto** (`loudnorm` + speech-triggered `sidechaincompress` ducking) and **Manual** (`0%–100%` music / `0%–150%` voice + fade in/out) FFmpeg audio mixing.
@@ -43,4 +63,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Public Showcase Landing Page (`landing/`):**
   - Standalone public showcase site for the GitHub template repository with interactive pipeline walkthroughs, 8-channel mosaic, schedule scrubber, deployment guide, and GitHub Pages deployment workflow (`.github/workflows/deploy-landing.yml`).
 
+[2.0.0]: https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases/tag/v2.0.0
 [1.0.0]: https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases/tag/v1.0.0

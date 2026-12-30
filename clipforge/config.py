@@ -331,6 +331,7 @@ class FacecamConfig:
     creator_tag_position: str = "below_cam"
     creator_tag_x: float = 0.5
     creator_tag_y: float = 0.36
+    creator_tag_bg_opacity: float = 0.70
 
 
 @dataclass(frozen=True)
@@ -375,6 +376,7 @@ class BrandingConfig:
     watermark_x_percent: float | None = None
     watermark_y_percent: float | None = None
     watermark_opacity: float = 0.78
+    watermark_bg_opacity: float = 0.78
     end_card_enabled: bool = True
     end_card_seconds: float = 1.6
     end_card_subtitle: str = "Subscribe & Follow"
@@ -975,6 +977,7 @@ def load_config(
     ct_pos = raw_ct_pos if raw_ct_pos in SUPPORTED_CREATOR_TAG_POSITIONS else "below_cam"
     ct_x = max(0.0, min(1.0, _safe_float(facecam_raw.get("creator_tag_x"), 0.5)))
     ct_y = max(0.0, min(1.0, _safe_float(facecam_raw.get("creator_tag_y"), 0.36)))
+    ct_bg_op = max(0.0, min(1.0, _safe_float(facecam_raw.get("creator_tag_bg_opacity"), 0.70)))
     facecam = FacecamConfig(
         enabled=bool(facecam_raw.get("enabled", True)),
         layout=str(facecam_raw.get("layout") or "round"),
@@ -997,6 +1000,7 @@ def load_config(
         creator_tag_position=ct_pos,
         creator_tag_x=ct_x,
         creator_tag_y=ct_y,
+        creator_tag_bg_opacity=ct_bg_op,
     )
 
     sub_pos = str(subtitles_raw.get("position") or "bottom").strip().lower().replace("-", "_")
@@ -1072,6 +1076,7 @@ def load_config(
             branding_raw.get("watermark_y_percent"), 0.0, 100.0
         ),
         watermark_opacity=max(0.15, min(1.0, _safe_float(branding_raw.get("watermark_opacity"), 0.78))),
+        watermark_bg_opacity=max(0.0, min(1.0, _safe_float(branding_raw.get("watermark_bg_opacity"), 0.78))),
         end_card_enabled=bool(branding_raw.get("end_card_enabled", True)),
         end_card_seconds=max(0.0, min(10.0, _safe_float(branding_raw.get("end_card_seconds"), 1.6))),
         end_card_subtitle=str(branding_raw.get("end_card_subtitle") or "Subscribe & Follow"),
