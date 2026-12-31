@@ -810,6 +810,33 @@ export async function fetchGitHubAnalyticsSnapshot(
   throw new GitHubSnapshotMissingError(CLOUD_SNAPSHOT_MISSING_MESSAGE);
 }
 
+export async function fetchProxyAnalyticsSnapshot(
+  options?: { signal?: AbortSignal },
+): Promise<AnalyticsSnapshot> {
+  const resp = await fetch('/api/ops/analytics', {
+    method: 'GET',
+    cache: 'no-store',
+    signal: options?.signal,
+  });
+  if (resp.status === 404) {
+    throw new GitHubSnapshotMissingError(CLOUD_SNAPSHOT_MISSING_MESSAGE);
+  }
+  if (!resp.ok) {
+    let msg = `Cloudflare Ops proxy returned HTTP ${resp.status}.`;
+    try {
+      const errBody = (await resp.json()) as { error?: string };
+      if (typeof errBody?.error === 'string' && errBody.error.trim()) {
+        msg = errBody.error;
+      }
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  const data: unknown = await resp.json();
+  return validateAndParseAnalyticsSnapshot(data);
+}
+
 export async function dispatchAnalyticsSyncWorkflow(
   conn: GitHubConnectionConfig,
   dateRange: AnalyticsDateRange,

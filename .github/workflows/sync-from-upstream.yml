@@ -76,8 +76,8 @@ jobs:
           git clone --depth 1 --single-branch --branch main \
             "https://github.com/${UPSTREAM_REPO}.git" "$TMP_DIR/upstream"
 
-          # Sync core code & app directories only; never touch .github/workflows/, config.json, temp/, or credentials.
-          for dir in clipforge web landing scripts tests; do
+          # Sync core code, app, installer, and docs directories; never touch .github/workflows/, config.json, temp/, or credentials.
+          for dir in clipforge web landing scripts tests installer docs; do
             if [ -d "$TMP_DIR/upstream/$dir" ]; then
               mkdir -p "$dir"
               rsync -a --delete \
@@ -92,7 +92,7 @@ jobs:
           done
 
           # Sync shared root files (explicitly excluding config.json, workflows, and secret/runtime files).
-          for file in requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore; do
+          for file in requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore install.bat install.sh ClipForge.bat start_clipforge.sh; do
             if [ -f "$TMP_DIR/upstream/$file" ]; then
               rsync -a "$TMP_DIR/upstream/$file" "$file"
             fi
@@ -116,8 +116,9 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           CANDIDATE_PATHS=(
-            clipforge web landing scripts tests
-            requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore config.json
+            clipforge web landing scripts tests installer docs
+            requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore
+            install.bat install.sh ClipForge.bat start_clipforge.sh config.json
           )
           ADD_PATHS=()
           for p in "${CANDIDATE_PATHS[@]}"; do

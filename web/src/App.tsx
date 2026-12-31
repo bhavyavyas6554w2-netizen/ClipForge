@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ChangeEvent, type ElementType } from 'react';
 import { AnimatePresence, MotionConfig, animate, motion, useReducedMotion } from 'framer-motion';
 import {
+  Activity,
   AlertTriangle,
   BarChart3,
   CalendarClock,
@@ -60,6 +61,11 @@ const THEME_STORAGE_KEY = 'clipforge_studio_theme_v1';
 const AnalyticsDashboard = lazy(() =>
   import('./components/analytics/AnalyticsDashboard').then((m) => ({
     default: m.AnalyticsDashboard,
+  })),
+);
+const OperationsView = lazy(() =>
+  import('./components/ops/OperationsView').then((m) => ({
+    default: m.OperationsView,
   })),
 );
 const ManualView = lazy(() =>
@@ -136,7 +142,9 @@ function ClipForgeMonogram() {
 export function App() {
   const [config, setConfig] = useState<ClipForgeConfig>(loadInitialConfig);
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
-  const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'manual' | 'analytics'>('studio');
+  const [workspaceMode, setWorkspaceMode] = useState<'studio' | 'ops' | 'manual' | 'analytics'>(
+    'studio',
+  );
   const [activeSection, setActiveSection] = useState<StudioTabId>('subtitles');
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [mobilePreviewOrigin, setMobilePreviewOrigin] = useState<ModalOriginRect | null>(null);
@@ -567,6 +575,41 @@ export function App() {
               </motion.button>
               <motion.button
                 type="button"
+                id="mode-ops"
+                data-testid="nav-ops"
+                whileTap={!prefersReduced ? { scale: 0.96 } : undefined}
+                whileHover={!prefersReduced ? 'hovered' : undefined}
+                transition={TACTILE_PRESS_SPRING}
+                onClick={() => {
+                  setMobilePreviewOpen(false);
+                  setWorkspaceMode('ops');
+                }}
+                className={`relative inline-flex cursor-pointer items-center gap-1 rounded-full px-1.5 py-1 text-[10px] font-medium transition-colors sm:gap-1.5 sm:px-4 sm:py-1.5 sm:text-[13px] lg:px-3.5 lg:py-1 lg:text-[12.5px] ${
+                  workspaceMode === 'ops'
+                    ? 'text-primary-foreground'
+                    : 'text-[var(--cf-text-secondary)] hover:text-foreground'
+                }`}
+              >
+                {workspaceMode === 'ops' && (
+                  <motion.span
+                    layoutId="workspace-mode-pill"
+                    transition={prefersReduced ? { duration: 0.01 } : GLIDE_PILL_SPRING}
+                    style={{ boxShadow: 'var(--cf-active-glow)' }}
+                    className="absolute inset-0 rounded-full bg-primary"
+                  />
+                )}
+                <motion.span
+                  variants={{ hovered: { scale: 1.12 } }}
+                  transition={ICON_NUDGE_SPRING}
+                  className="relative z-10 hidden sm:inline-flex"
+                >
+                  <Activity className="h-3.5 w-3.5" />
+                </motion.span>
+                <span className="relative z-10 sm:hidden">Ops</span>
+                <span className="relative z-10 hidden sm:inline">Operations</span>
+              </motion.button>
+              <motion.button
+                type="button"
                 id="mode-manual"
                 data-testid="nav-manual"
                 whileTap={!prefersReduced ? { scale: 0.96 } : undefined}
@@ -774,7 +817,22 @@ export function App() {
 
         {/* Main Locked Workspace Area (Desktop lg+ full-bleed 100dvh; mobile scrollable page) */}
         <AnimatePresence mode="wait" initial={false}>
-          {workspaceMode === 'analytics' ? (
+          {workspaceMode === 'ops' ? (
+            <motion.main
+              key="workspace-ops"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, filter: 'blur(4px)' }}
+              animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6, filter: 'blur(3px)' }}
+              transition={PANEL_TRANSITION}
+              className="cf-scroll min-h-0 w-full flex-1 lg:overflow-y-auto"
+            >
+              <div className="mx-auto w-full max-w-[1680px] pb-6 lg:px-4 lg:py-3">
+                <Suspense fallback={LazyWorkspaceFallback}>
+                  <OperationsView onNotify={showToast} onNavigateMode={setWorkspaceMode} />
+                </Suspense>
+              </div>
+            </motion.main>
+          ) : workspaceMode === 'analytics' ? (
             <motion.main
               key="workspace-analytics"
               initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 8, filter: 'blur(4px)' }}

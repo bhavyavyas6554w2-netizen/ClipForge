@@ -11,6 +11,8 @@ let viteServer;
 let configSchema;
 let analyticsSnapshot;
 let manualClip;
+let opsClient;
+let opsProxyShared;
 
 test.before(async () => {
   viteServer = await createServer({
@@ -23,6 +25,8 @@ test.before(async () => {
   configSchema = await viteServer.ssrLoadModule('/src/utils/configSchema.ts');
   analyticsSnapshot = await viteServer.ssrLoadModule('/src/utils/analyticsSnapshot.ts');
   manualClip = await viteServer.ssrLoadModule('/src/utils/manualClip.ts');
+  opsClient = await viteServer.ssrLoadModule('/src/utils/opsClient.ts');
+  opsProxyShared = await viteServer.ssrLoadModule('/functions/api/ops/_shared.ts');
 });
 
 test.after(async () => {
@@ -357,4 +361,113 @@ test('Creator name tag schema defaults, bounds, prototype guard, and layout coor
     facecam: { ...legacy.config.editor.facecam, layout: 'right_split', split_ratio: 0.5 },
   });
   assert.ok(rightSplitXY.x > 0.5);
+});
+
+test('IST <-> UTC cron conversion handles daily triggers, 6-slot cadences, midnight wrap, and validation', () => {
+  const editConv = opsClient.istTimeToUtcCrons('05:00');
+  assert.equal(editConv.valid, true);
+  assert.deepEqual(editConv.crons, ['30 23 * * *']);
+  assert.deepEqual(editConv.utcSlots, ['23:30']);
+
+  const backEdit = opsClient.utcCronsToIstSchedule(['30 23 * * *']);
+  assert.equal(backEdit.istTime, '05:00');
+  assert.equal(backEdit.isCustomCron, false);
+
+  // 07:00 IST -> 01:30..02:20 UTC splits cleanly into 2 cron lines
+  const upload7am = opsClient.istTimeToUtcCrons('07:00', { multiSlotCount: 6, slotGapMinutes: 10 });
+  assert.equal(upload7am.valid, true);
+  assert.deepEqual(upload7am.crons, ['30,40,50 1 * * *', '0,10,20 2 * * *']);
+  assert.deepEqual(upload7am.istSlots, ['07:00', '07:10', '07:20', '07:30', '07:40', '07:50']);
+
+  const backUpload = opsClient.utcCronsToIstSchedule(upload7am.crons);
+  assert.equal(backUpload.istTime, '07:00');
+  assert.deepEqual(backUpload.istSlots, ['07:00', '07:10', '07:20', '07:30', '07:40', '07:50']);
+
+  // 07:30 IST -> 02:00 UTC fits in 1 cron line
+  const upload730am = opsClient.istTimeToUtcCrons('07:30', { multiSlotCount: 6, slotGapMinutes: 10 });
+  assert.deepEqual(upload730am.crons, ['0,10,20,30,40,50 2 * * *']);
+
+  assert.equal(opsClient.istTimeToUtcCrons('25:99').valid, false);
+});
+
+test('YAML cron updater replaces only on.schedule cron lines cleanly (1->2 and 2->1) without mutating jobs', () => {
+  const sampleYaml = [
+    'name: ClipForge Upload Scheduler (7 AM, 10-Min Cadence)',
+    '',
+    'on:',
+    '  schedule:',
+    '    # Runs at 07:00..07:50',
+    '    - cron: "0,10,20,30,40,50 7 * * *"',
+    '  workflow_dispatch:',
+    '    inputs:',
+    '      mode:',
+    '        default: "slot"',
+    '',
+    'jobs:',
+    '  upload-on-github:',
+    '    runs-on: ubuntu-latest',
+    '',
+  ].join('\n');
+
+  const splitRes = opsClient.updateScheduleCronInWorkflowYaml(sampleYaml, [
+    '30,40,50 1 * * *',
+    '0,10,20 2 * * *',
+  ]);
+  assert.deepEqual(splitRes.appliedCrons, ['30,40,50 1 * * *', '0,10,20 2 * * *']);
+  assert.ok(splitRes.updatedYaml.includes('    - cron: "30,40,50 1 * * *"\n    - cron: "0,10,20 2 * * *"'));
+  assert.ok(splitRes.updatedYaml.includes('  workflow_dispatch:'));
+  assert.ok(splitRes.updatedYaml.includes('    # Runs at 07:00..07:50'));
+
+  // Round-trip back from 2 cron lines -> 1 cron line
+  const mergedRes = opsProxyShared.updateWorkflowScheduleCronInYaml(splitRes.updatedYaml, [
+    '0,10,20,30,40,50 2 * * *',
+  ]);
+  assert.deepEqual(
+    opsProxyShared.extractScheduleCronsFromYaml(mergedRes.updatedYaml),
+    ['0,10,20,30,40,50 2 * * *'],
+  );
+
+  // Reject hostile cron injection
+  assert.throws(() =>
+    opsProxyShared.updateWorkflowScheduleCronInYaml(sampleYaml, ['0 5 * * *; rm -rf /']),
+  );
+});
+
+test('Cloudflare Ops Proxy enforces repo/workflow allowlists, same-origin CSRF, and token redaction', () => {
+  assert.equal(opsProxyShared.resolveProxyConfig({}), null);
+  assert.equal(
+    opsProxyShared.resolveProxyConfig({
+      CF_GITHUB_TOKEN: 'tok_value_12345',
+      CF_GITHUB_OWNER: '../evil',
+      CF_GITHUB_REPO: 'ClipForge',
+    }),
+    null,
+  );
+  const validCfg = opsProxyShared.resolveProxyConfig({
+    CF_GITHUB_TOKEN: 'tok_value_12345',
+    CF_GITHUB_OWNER: 'owner',
+    CF_GITHUB_REPO: 'ClipForge',
+    CF_GITHUB_BRANCH: 'main',
+  });
+  assert.equal(validCfg?.repoSlug, 'owner/ClipForge');
+
+  assert.equal(opsProxyShared.ALLOWED_WORKFLOWS.has('edit-pipeline.yml'), true);
+  assert.equal(opsProxyShared.ALLOWED_WORKFLOWS.has('ci.yml'), false);
+  assert.equal(opsProxyShared.SCHEDULABLE_WORKFLOWS.has('manual-clip.yml'), false);
+
+  const crossOriginReq = new Request('https://studio.example.com/api/ops/dispatch', {
+    method: 'POST',
+    headers: { Origin: 'https://evil.example.com' },
+  });
+  assert.equal(opsProxyShared.requireSameOrigin(crossOriginReq)?.status, 403);
+
+  const sameOriginReq = new Request('https://studio.example.com/api/ops/dispatch', {
+    method: 'POST',
+    headers: { Origin: 'https://studio.example.com' },
+  });
+  assert.equal(opsProxyShared.requireSameOrigin(sameOriginReq), null);
+
+  const fakePat = 'github_' + 'pat_1234567890abcdefghij';
+  const redacted = opsProxyShared.redactPotentialSecrets(`Bearer ${fakePat} failed`, fakePat);
+  assert.equal(redacted.includes(fakePat), false);
 });

@@ -23,12 +23,18 @@ import {
   createEmptyAnalyticsSnapshot,
   dispatchAnalyticsSyncWorkflow,
   fetchGitHubAnalyticsSnapshot,
+  fetchProxyAnalyticsSnapshot,
   formatCompactNumber,
   formatPlatformStatusLabel,
   formatSyncModeLabel,
   validateAndParseAnalyticsSnapshot,
 } from '../../utils/analyticsSnapshot';
 import { loadGitHubConnection, validateGitHubConnection } from '../../utils/manualClip';
+import {
+  detectOpsBackend,
+  dispatchAnalyticsSyncViaOps,
+  type OpsBackendInfo,
+} from '../../utils/opsClient';
 import type {
   AnalyticsDateRange,
   AnalyticsPlatformTab,
@@ -68,7 +74,15 @@ interface AnalyticsDashboardProps {
 
 export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps) {
   const [ghConn, setGhConn] = useState(() => loadGitHubConnection());
-  const connRepoKey = ghConn.repo.trim().toLowerCase();
+  const [opsBackend, setOpsBackend] = useState<OpsBackendInfo>(() => ({
+    mode: validateGitHubConnection(loadGitHubConnection()) === null ? 'client_pat' : 'disconnected',
+    repo: loadGitHubConnection().repo.trim(),
+    branch: loadGitHubConnection().branch.trim() || 'main',
+    proxyAvailable: false,
+  }));
+  const connRepoKey = (opsBackend.mode === 'cloudflare_proxy' ? opsBackend.repo : ghConn.repo)
+    .trim()
+    .toLowerCase();
   const storageKey = useMemo(() => getAnalyticsStorageKey(connRepoKey), [connRepoKey]);
 
   const initialSnapshot = useMemo(() => {
@@ -124,7 +138,20 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     };
   }, []);
 
-  const isGitHubConnected = useMemo(() => validateGitHubConnection(ghConn) === null, [ghConn]);
+  useEffect(() => {
+    const controller = new AbortController();
+    void detectOpsBackend(controller.signal).then((detected) => {
+      if (!mountedRef.current) return;
+      setOpsBackend(detected);
+    });
+    return () => controller.abort();
+  }, []);
+
+  const isProxyConnected = opsBackend.mode === 'cloudflare_proxy';
+  const isGitHubConnected = useMemo(
+    () => isProxyConnected || validateGitHubConnection(ghConn) === null,
+    [ghConn, isProxyConnected],
+  );
 
   useEffect(() => {
     const syncRepoIdentity = () => {
@@ -234,7 +261,7 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     setSyncing(true);
     setCloudNotice(null);
     const liveGhConn = loadGitHubConnection();
-    const liveGhConnected = validateGitHubConnection(liveGhConn) === null;
+    const liveGhConnected = isProxyConnected || validateGitHubConnection(liveGhConn) === null;
     try {
       const cleanBase = apiUrl.trim().replace(/\/+$/, '');
       let parsedUrl: URL;
@@ -259,16 +286,19 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
           parsedUrl.hostname === '[::1]');
 
       const syncFromGitHub = async () => {
-        const ghSnapshot = await fetchGitHubAnalyticsSnapshot(liveGhConn, {
-          signal: controller.signal,
-        });
+        const ghSnapshot = isProxyConnected
+          ? await fetchProxyAnalyticsSnapshot({ signal: controller.signal })
+          : await fetchGitHubAnalyticsSnapshot(liveGhConn, {
+              signal: controller.signal,
+            });
         if (!mountedRef.current || seq !== syncSeqRef.current) return;
         setImportedSnapshot(ghSnapshot);
         setDateRange(ghSnapshot.date_range || dateRange);
         setCloudNotice(null);
+        const repoLabel = isProxyConnected ? opsBackend.repo : liveGhConn.repo;
         onNotify?.(
           'success',
-          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${liveGhConn.repo}).`,
+          `Synced ${formatSyncModeLabel(ghSnapshot.data_mode)} analytics from GitHub (${repoLabel}).`,
         );
       };
 
@@ -359,20 +389,25 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
   const handleDispatchCloudSync = async () => {
     if (dispatchLockRef.current) return;
     const liveGhConn = loadGitHubConnection();
-    if (validateGitHubConnection(liveGhConn) !== null) {
-      onNotify?.('warning', 'Connect your private GitHub repo & PAT in the Manual tab first.');
+    if (!isProxyConnected && validateGitHubConnection(liveGhConn) !== null) {
+      onNotify?.('warning', 'Connect your private GitHub repo & PAT in Operations or Manual tab first.');
       return;
     }
     dispatchLockRef.current = true;
     const controller = new AbortController();
     setDispatchingCloud(true);
     try {
-      await dispatchAnalyticsSyncWorkflow(liveGhConn, dateRange, { signal: controller.signal });
+      if (isProxyConnected) {
+        await dispatchAnalyticsSyncViaOps('cloudflare_proxy', dateRange, undefined, controller.signal);
+      } else {
+        await dispatchAnalyticsSyncWorkflow(liveGhConn, dateRange, { signal: controller.signal });
+      }
       if (!mountedRef.current) return;
       setCloudNotice(CLOUD_SNAPSHOT_MISSING_MESSAGE);
+      const repoLabel = isProxyConnected ? opsBackend.repo : liveGhConn.repo;
       onNotify?.(
         'success',
-        `Dispatched analytics-sync.yml on ${liveGhConn.repo} (${dateRange}). Wait ~60s for the analytics-data branch update, then click Sync Live API.`,
+        `Dispatched analytics-sync.yml on ${repoLabel} (${dateRange}). Wait ~60s for the analytics-data branch update, then click Sync Live API.`,
       );
     } catch (err) {
       if ((err instanceof DOMException && err.name === 'AbortError') || !mountedRef.current) return;
@@ -745,7 +780,10 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
                 {isGitHubConnected && (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5">
                     <span className="text-[11px] text-muted-foreground">
-                      Connected private repo: <code className="font-mono text-foreground">{ghConn.repo}</code>
+                      Connected private repo:{' '}
+                      <code className="font-mono text-foreground">
+                        {isProxyConnected ? opsBackend.repo : ghConn.repo}
+                      </code>
                     </span>
                     <TactileButton
                       type="button"

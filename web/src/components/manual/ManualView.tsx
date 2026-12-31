@@ -44,6 +44,12 @@ import {
   type ManualWorkflowRun,
 } from '../../utils/manualClip';
 import {
+  detectOpsBackend,
+  dispatchOpsWorkflow,
+  fetchOpsRuns,
+  type OpsBackendInfo,
+} from '../../utils/opsClient';
+import {
   PANEL_TRANSITION,
   SOFT_LAYOUT_SPRING,
   TACTILE_PRESS_SPRING,
@@ -106,6 +112,12 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   const [copiedCli, setCopiedCli] = useState(false);
 
   const [ghConn, setGhConn] = useState<GitHubConnectionConfig>(loadGitHubConnection);
+  const [opsBackend, setOpsBackend] = useState<OpsBackendInfo>(() => ({
+    mode: validateGitHubConnection(loadGitHubConnection()) === null ? 'client_pat' : 'disconnected',
+    repo: loadGitHubConnection().repo.trim(),
+    branch: loadGitHubConnection().branch.trim() || 'main',
+    proxyAvailable: false,
+  }));
   const [ghModalOpen, setGhModalOpen] = useState(false);
   const [ghModalOrigin, setGhModalOrigin] = useState<ModalOriginRect | null>(null);
   const [draftRepo, setDraftRepo] = useState('');
@@ -201,7 +213,11 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     ],
   );
 
-  const isGitHubConnected = useMemo(() => validateGitHubConnection(ghConn) === null, [ghConn]);
+  const isProxyConnected = opsBackend.mode === 'cloudflare_proxy';
+  const isGitHubConnected = useMemo(
+    () => isProxyConnected || validateGitHubConnection(ghConn) === null,
+    [ghConn, isProxyConnected],
+  );
   const hasActiveRun = useMemo(
     () => runs.some((r) => ACTIVE_RUN_STATUSES.has(r.status)),
     [runs],
@@ -218,8 +234,12 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   }, [onPreviewLabelChange, previewLabel]);
 
   const refreshRuns = useCallback(
-    async (connToUse: GitHubConnectionConfig, silent = false): Promise<ManualWorkflowRun[] | null> => {
-      if (validateGitHubConnection(connToUse) !== null) return null;
+    async (
+      connToUse: GitHubConnectionConfig,
+      silent = false,
+      proxyMode = false,
+    ): Promise<ManualWorkflowRun[] | null> => {
+      if (!proxyMode && validateGitHubConnection(connToUse) !== null) return null;
       if (silent && manualPendingRef.current) return null;
       const myConnGen = connGenRef.current;
       const seq = ++runsSeqRef.current;
@@ -231,7 +251,13 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
         setRunsLoading(true);
       }
       try {
-        const list = await fetchManualWorkflowRuns(connToUse, 5, controller.signal);
+        const list = proxyMode
+          ? await fetchOpsRuns('cloudflare_proxy', {
+              workflow: 'manual-clip.yml',
+              perPage: 5,
+              signal: controller.signal,
+            })
+          : await fetchManualWorkflowRuns(connToUse, 5, controller.signal);
         if (!mountedRef.current || myConnGen !== connGenRef.current || seq !== runsSeqRef.current) {
           return null;
         }
@@ -261,25 +287,34 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
   );
 
   useEffect(() => {
+    const controller = new AbortController();
+    void detectOpsBackend(controller.signal).then((detected) => {
+      if (!mountedRef.current) return;
+      setOpsBackend(detected);
+    });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
     if (!isGitHubConnected) return;
     const timer = window.setTimeout(() => {
       if (mountedRef.current) {
-        void refreshRuns(ghConn, true);
+        void refreshRuns(ghConn, true, isProxyConnected);
       }
     }, 0);
     return () => {
       window.clearTimeout(timer);
       runsAbortRef.current?.abort();
     };
-  }, [ghConn, isGitHubConnected, refreshRuns]);
+  }, [ghConn, isGitHubConnected, isProxyConnected, refreshRuns]);
 
   useEffect(() => {
     if (!isGitHubConnected || !hasActiveRun) return;
     const id = window.setInterval(() => {
-      void refreshRuns(ghConn, true);
+      void refreshRuns(ghConn, true, isProxyConnected);
     }, 5000);
     return () => window.clearInterval(id);
-  }, [ghConn, hasActiveRun, isGitHubConnected, refreshRuns]);
+  }, [ghConn, hasActiveRun, isGitHubConnected, isProxyConnected, refreshRuns]);
 
   const openGitHubModal = (originRect: ModalOriginRect | null = null) => {
     setDraftRepo(ghConn.repo);
@@ -409,27 +444,41 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
     const dispatchConnGen = connGenRef.current;
     const priorTopRunId = runs[0]?.id ?? null;
     try {
-      await dispatchManualClipWorkflow({
-        conn: ghConn,
-        videoUrl: urlCheck.normalizedUrl,
-        maxClips,
-        minDuration,
-        maxDuration,
-        styleOverridesJson: compactOverridesJson,
-        uploadToDrive,
-        autoUploadYouTube,
-      });
+      if (isProxyConnected) {
+        await dispatchOpsWorkflow('cloudflare_proxy', 'manual-clip.yml', {
+          video_url: urlCheck.normalizedUrl,
+          max_clips: String(Math.min(500, Math.max(1, Math.round(maxClips || 1)))),
+          min_duration: String(Math.min(600, Math.max(5, Math.round(minDuration || 25)))),
+          max_duration: String(Math.min(600, Math.max(5, Math.round(maxDuration || 60)))),
+          style_overrides_json: compactOverridesJson,
+          upload_to_drive: uploadToDrive,
+          auto_upload_youtube: autoUploadYouTube,
+        });
+      } else {
+        await dispatchManualClipWorkflow({
+          conn: ghConn,
+          videoUrl: urlCheck.normalizedUrl,
+          maxClips,
+          minDuration,
+          maxDuration,
+          styleOverridesJson: compactOverridesJson,
+          uploadToDrive,
+          autoUploadYouTube,
+        });
+      }
       if (!mountedRef.current || dispatchConnGen !== connGenRef.current) return;
+      const targetRepo = isProxyConnected ? opsBackend.repo : ghConn.repo;
+      const targetBranch = isProxyConnected ? opsBackend.branch : ghConn.branch;
       onNotify?.(
         'success',
-        `Dispatched manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Polling run status...`,
+        `Dispatched manual-clip.yml on ${targetRepo} (${targetBranch}). Polling run status...`,
       );
       setTrackerOpen(true);
       if (followUpTimerRef.current !== null) window.clearTimeout(followUpTimerRef.current);
 
       const pollForNewRun = (attempt: number) => {
         if (!mountedRef.current || dispatchConnGen !== connGenRef.current) return;
-        void refreshRuns(ghConn, attempt > 0).then((list) => {
+        void refreshRuns(ghConn, attempt > 0, isProxyConnected).then((list) => {
           if (!mountedRef.current || dispatchConnGen !== connGenRef.current) return;
           const foundNew =
             Array.isArray(list) &&
@@ -952,19 +1001,25 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 Cloud Run &amp; Export
               </h2>
               <span className="hidden items-center rounded-full border border-border bg-accent/80 px-2 py-0.5 font-mono text-[10px] font-medium text-foreground xl:inline-flex">
-                {isGitHubConnected ? ghConn.repo : 'Local / CLI'}
+                {isProxyConnected
+                  ? `CF Proxy · ${opsBackend.repo}`
+                  : isGitHubConnected
+                    ? ghConn.repo
+                    : 'Local / CLI'}
               </span>
             </div>
-            <TactileButton
-              type="button"
-              data-testid="manual-github-connect-btn"
-              spotlight
-              onClick={(e) => openGitHubModal(captureOriginRect(e.currentTarget))}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1 text-[10.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
-            >
-              <KeyRound className="h-3 w-3" />
-              <span>{isGitHubConnected ? 'GitHub Settings' : 'Connect GitHub'}</span>
-            </TactileButton>
+            {!isProxyConnected && (
+              <TactileButton
+                type="button"
+                data-testid="manual-github-connect-btn"
+                spotlight
+                onClick={(e) => openGitHubModal(captureOriginRect(e.currentTarget))}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-border bg-accent px-2.5 py-1 text-[10.5px] font-medium text-foreground transition-colors hover:border-[var(--cf-outline-strong)]"
+              >
+                <KeyRound className="h-3 w-3" />
+                <span>{isGitHubConnected ? 'GitHub Settings' : 'Connect GitHub'}</span>
+              </TactileButton>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -1041,9 +1096,11 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
             </AnimatePresence>
 
             <p className="truncate text-[10.5px] leading-[14px] text-muted-foreground">
-              {isGitHubConnected
-                ? `Dispatches manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Artifacts kept 3d.`
-                : 'No GitHub token needed for CLI. Connect Fine-Grained PAT for cloud runs.'}
+              {isProxyConnected
+                ? `Cloudflare Ops Proxy active (${opsBackend.repo} @ ${opsBackend.branch}).`
+                : isGitHubConnected
+                  ? `Dispatches manual-clip.yml on ${ghConn.repo} (${ghConn.branch}). Artifacts kept 3d.`
+                  : 'No GitHub token needed for CLI. Connect Fine-Grained PAT for cloud runs.'}
             </p>
           </div>
         </section>
@@ -1090,7 +1147,7 @@ export function ManualView({ config, onChange, onNotify, onPreviewLabelChange }:
                 transition={TACTILE_PRESS_SPRING}
                 onClick={() => {
                   setTrackerOpen(true);
-                  void refreshRuns(ghConn);
+                  void refreshRuns(ghConn, false, isProxyConnected);
                 }}
                 disabled={runsLoading}
                 aria-label="Refresh workflow runs"
