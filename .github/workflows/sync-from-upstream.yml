@@ -2,8 +2,8 @@ name: Sync Updates from Upstream ClipForge
 
 on:
   schedule:
-    # Daily sync at 09:00 UTC
-    - cron: "0 9 * * *"
+    # Daily sync at 12:00 AM EST / Midnight NY (05:00 UTC)
+    - cron: "0 5 * * *"
   workflow_dispatch:
     inputs:
       upstream_repo:

@@ -3,10 +3,13 @@ name: ClipForge Fix (Self-Healing CI)
 on:
   workflow_run:
     workflows:
+      - "ClipForge Daily Edit Window (5 PM NY)"
       - "ClipForge Daily Edit Window (5 AM)"
+      - "ClipForge Upload Scheduler (7 AM NY, 10-Min Cadence)"
       - "ClipForge Upload Scheduler (7 AM, 10-Min Cadence)"
       - "ClipForge Upload Scheduler"
       - "ClipForge Manual Single-Video Clip"
+      - "ClipForge 7-Day Backlog Alert (8 PM NY)"
       - "ClipForge 7-Day Backlog Alert (8 AM)"
       - "7-Day Backlog Alert"
     types: [completed]

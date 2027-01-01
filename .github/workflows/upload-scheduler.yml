@@ -1,9 +1,9 @@
-name: ClipForge Upload Scheduler (7 AM, 10-Min Cadence)
+name: ClipForge Upload Scheduler (7 AM NY, 10-Min Cadence)
 
 on:
   schedule:
-    # Runs at 07:00, 07:10, 07:20, 07:30, 07:40, 07:50 UTC (6/day cap)
-    - cron: "0,10,20,30,40,50 7 * * *"
+    # Runs at 07:00, 07:10, 07:20, 07:30, 07:40, 07:50 EST (12:00..12:50 UTC, 6/day cap)
+    - cron: "0,10,20,30,40,50 12 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -20,7 +20,7 @@ on:
         default: true
         type: boolean
       force_window:
-        description: "Bypass the 07:00 start window check"
+        description: "Bypass the 07:00 NY start window check"
         required: false
         default: true
         type: boolean
@@ -189,7 +189,7 @@ jobs:
           GMAIL_ALERT_TO: ${{ secrets.GMAIL_ALERT_TO }}
           GMAIL_SMTP_HOST: ${{ vars.GMAIL_SMTP_HOST || secrets.GMAIL_SMTP_HOST }}
           GMAIL_SMTP_PORT: ${{ vars.GMAIL_SMTP_PORT || secrets.GMAIL_SMTP_PORT }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'America/New_York' }}
           EVENT_NAME: ${{ github.event_name }}
           IS_PRIVATE_REPO: ${{ github.event.repository.private }}
           ALLOW_NON_UTC_CRON: ${{ vars.CLIPFORGE_ALLOW_NON_UTC_CRON || 'false' }}

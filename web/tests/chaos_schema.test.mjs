@@ -13,6 +13,7 @@ let analyticsSnapshot;
 let manualClip;
 let opsClient;
 let opsProxyShared;
+let presetsModule;
 
 test.before(async () => {
   viteServer = await createServer({
@@ -27,6 +28,7 @@ test.before(async () => {
   manualClip = await viteServer.ssrLoadModule('/src/utils/manualClip.ts');
   opsClient = await viteServer.ssrLoadModule('/src/utils/opsClient.ts');
   opsProxyShared = await viteServer.ssrLoadModule('/functions/api/ops/_shared.ts');
+  presetsModule = await viteServer.ssrLoadModule('/src/data/presets.ts');
 });
 
 test.after(async () => {
@@ -470,4 +472,50 @@ test('Cloudflare Ops Proxy enforces repo/workflow allowlists, same-origin CSRF, 
   const fakePat = 'github_' + 'pat_1234567890abcdefghij';
   const redacted = opsProxyShared.redactPotentialSecrets(`Bearer ${fakePat} failed`, fakePat);
   assert.equal(redacted.includes(fakePat), false);
+});
+
+test('NY (America/New_York EST) <-> UTC cron conversions and Full Preset export parity', () => {
+  // 5:00 PM EST -> 22:00 UTC
+  const editNy = opsClient.nyTimeToUtcCrons('17:00');
+  assert.equal(editNy.valid, true);
+  assert.deepEqual(editNy.crons, ['0 22 * * *']);
+  assert.equal(opsClient.nyTimeToIstTime('17:00'), '03:30');
+
+  // 7:00 AM EST (6x10m) -> 0,10,20,30,40,50 12 * * *
+  const uploadNy = opsClient.nyTimeToUtcCrons('07:00', { multiSlotCount: 6, slotGapMinutes: 10 });
+  assert.deepEqual(uploadNy.crons, ['0,10,20,30,40,50 12 * * *']);
+  assert.equal(opsClient.utcCronsToNySchedule(uploadNy.crons).nyTime, '07:00');
+
+  // 8:00 PM EST -> 01:00 UTC, 9:00 PM EST -> 02:00 UTC, 12:00 AM EST -> 05:00 UTC
+  assert.deepEqual(opsClient.nyTimeToUtcCrons('20:00').crons, ['0 1 * * *']);
+  assert.deepEqual(opsClient.nyTimeToUtcCrons('21:00').crons, ['0 2 * * *']);
+  assert.deepEqual(opsClient.nyTimeToUtcCrons('00:00').crons, ['0 5 * * *']);
+
+  // Full Preset export preserves all Studio sections and NY defaults
+  const def = presetsModule.createDefaultConfig();
+  const exported = configSchema.serializeConfigForExport(def);
+  for (const key of [
+    'brand_name',
+    'channels',
+    'scanner',
+    'download',
+    'moments',
+    'ai',
+    'drive',
+    'storage',
+    'editor',
+    'schedule',
+    'uploader',
+    'custom_platforms',
+    'campaigns',
+    'healer',
+    'direct_upload',
+  ]) {
+    assert.ok(Object.hasOwn(exported, key), `Missing exported key: ${key}`);
+  }
+  assert.equal(exported.schedule.edit_start_time, '17:00');
+  assert.equal(exported.schedule.upload_start_time, '07:00');
+  assert.equal(exported.schedule.timezone, 'America/New_York');
+  assert.equal(exported.editor.branding.watermark_bg_opacity, 0.78);
+  assert.equal(exported.editor.facecam.creator_tag_bg_opacity, 0.7);
 });

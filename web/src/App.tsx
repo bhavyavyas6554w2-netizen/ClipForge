@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ChangeEvent, type ElementType } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ElementType } from 'react';
 import { AnimatePresence, MotionConfig, animate, motion, useReducedMotion } from 'framer-motion';
 import {
   Activity,
@@ -21,9 +21,9 @@ import {
   Subtitles,
   Sun,
   Tv,
-  Upload,
   X,
 } from 'lucide-react';
+import { ExportModal } from './components/ExportModal';
 import { ShortsPreviewCanvas } from './components/ShortsPreviewCanvas';
 import { BrandingPanel } from './components/panels/BrandingPanel';
 import { CampaignsPanel } from './components/panels/CampaignsPanel';
@@ -41,6 +41,8 @@ import {
   serializeConfigForExport,
   validateConfig,
 } from './utils/configSchema';
+import { loadGitHubConnection } from './utils/manualClip';
+import { detectOpsBackend } from './utils/opsClient';
 import {
   GLIDE_PILL_SPRING,
   ICON_NUDGE_SPRING,
@@ -149,30 +151,38 @@ export function App() {
   const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [mobilePreviewOrigin, setMobilePreviewOrigin] = useState<ModalOriginRect | null>(null);
   const [manualPreviewLabel, setManualPreviewLabel] = useState<string>('Manual Clip');
-  const [exportConfirmed, setExportConfirmed] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportModalOrigin, setExportModalOrigin] = useState<ModalOriginRect | null>(null);
+  const [exportRepoSlug, setExportRepoSlug] = useState(() => loadGitHubConnection().repo.trim());
+  const [exportBranch, setExportBranch] = useState(
+    () => loadGitHubConnection().branch.trim() || 'main',
+  );
   const [resetConfirmed, setResetConfirmed] = useState(false);
   const [toast, setToast] = useState<{
     kind: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const mobileDockRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const schemaPulseRef = useRef<HTMLSpanElement>(null);
   const mountedRef = useRef(true);
-  const importLockRef = useRef(false);
   const importGenRef = useRef(0);
   const toastTimerRef = useRef<number | null>(null);
-  const exportTimerRef = useRef<number | null>(null);
   const resetTimerRef = useRef<number | null>(null);
   const didMountSchemaRef = useRef(false);
   const prefersReduced = useReducedMotion();
 
   useEffect(() => {
     mountedRef.current = true;
+    const controller = new AbortController();
+    void detectOpsBackend(controller.signal).then((info) => {
+      if (!mountedRef.current) return;
+      if (info.repo) setExportRepoSlug(info.repo);
+      if (info.branch) setExportBranch(info.branch);
+    });
     return () => {
       mountedRef.current = false;
+      controller.abort();
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
-      if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
       if (resetTimerRef.current !== null) window.clearTimeout(resetTimerRef.current);
     };
   }, []);
@@ -342,28 +352,6 @@ export function App() {
     }
   };
 
-  const handleFileChange = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || importLockRef.current) {
-      e.target.value = '';
-      return;
-    }
-    importLockRef.current = true;
-    const myGen = ++importGenRef.current;
-    try {
-      const text = await file.text();
-      if (!mountedRef.current || myGen !== importGenRef.current) return;
-      handleImportText(text);
-    } catch (err) {
-      if (!mountedRef.current || myGen !== importGenRef.current) return;
-      const msg = err instanceof Error ? err.message : 'Could not read selected file.';
-      showToast('error', `Import failed: ${msg}`);
-    } finally {
-      importLockRef.current = false;
-      e.target.value = '';
-    }
-  };
-
   const handleExport = () => {
     const payload = serializeConfigForExport(config);
     const jsonString = JSON.stringify(payload, null, 2) + '\n';
@@ -376,11 +364,6 @@ export function App() {
     anchor.click();
     anchor.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setExportConfirmed(true);
-    if (exportTimerRef.current !== null) window.clearTimeout(exportTimerRef.current);
-    exportTimerRef.current = window.setTimeout(() => {
-      if (mountedRef.current) setExportConfirmed(false);
-    }, 1500);
     showToast('success', 'Exported config.json matching clipforge/config.py schema.');
   };
 
@@ -522,17 +505,6 @@ export function App() {
           workspaceMode === 'studio' ? 'pb-24 lg:pb-0' : 'pb-8 lg:pb-0'
         }`}
       >
-        {/* Hidden file input for Import config.json */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,application/json"
-          aria-label="Import config.json file"
-          data-testid="import-config-input"
-          onChange={handleFileChange}
-          className="hidden"
-        />
-
         {/* 1. Top Glass Header (Sticky top-0 on mobile, flush full-bleed compact bar on desktop) */}
         <header className="cf-glass-header sticky top-0 z-40 -mx-2 flex w-[calc(100%+1rem)] shrink-0 rounded-b-[20px] border-x-0 border-t-0 px-2 py-1.5 sm:-mx-4 sm:w-[calc(100%+2rem)] sm:px-4 sm:py-2 lg:relative lg:top-0 lg:mx-0 lg:w-full lg:rounded-none lg:border-b lg:border-border lg:px-4 lg:py-1.5">
           <div className="mx-auto flex w-full max-w-[1680px] flex-nowrap items-center justify-between gap-1 sm:gap-3">
@@ -746,34 +718,21 @@ export function App() {
 
               <TactileButton
                 type="button"
-                data-testid="import-config-btn"
-                aria-label="Import config.json"
-                spotlight
-                onClick={() => fileInputRef.current?.click()}
-                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1.5 rounded-full border border-border/60 bg-accent/60 p-0 text-[12px] font-medium whitespace-nowrap text-foreground transition-colors hover:bg-accent sm:h-8 sm:w-auto sm:border-transparent sm:bg-transparent sm:px-3 sm:text-[12.5px] sm:text-[var(--cf-text-secondary)] sm:hover:text-foreground"
-              >
-                <Upload className="h-3.5 w-3.5 shrink-0" />
-                <span className="hidden sm:inline">Import</span>
-              </TactileButton>
-
-              <TactileButton
-                type="button"
                 data-testid="export-config-btn"
-                aria-label="Export config.json"
+                aria-label="Open Export Center"
                 spotlight
-                confirmed={exportConfirmed}
-                onClick={handleExport}
+                onClick={(e) => {
+                  const latestConn = loadGitHubConnection();
+                  if (latestConn.repo.trim()) setExportRepoSlug(latestConn.repo.trim());
+                  if (latestConn.branch.trim()) setExportBranch(latestConn.branch.trim());
+                  setExportModalOrigin(captureOriginRect(e.currentTarget));
+                  setExportModalOpen(true);
+                }}
                 style={{ boxShadow: 'var(--cf-active-glow)' }}
                 className="inline-flex h-7 w-7 cursor-pointer items-center justify-center gap-1 rounded-full bg-primary p-0 text-[10.5px] font-semibold whitespace-nowrap text-primary-foreground transition-opacity hover:opacity-90 sm:h-8 sm:w-auto sm:gap-1.5 sm:px-3.5 sm:text-[12.5px]"
               >
-                <CopyConfirmIcon
-                  confirmed={exportConfirmed}
-                  idleIcon={<Download className="h-3.5 w-3.5 shrink-0" />}
-                  className="h-3.5 w-3.5 shrink-0"
-                />
-                <span className="hidden sm:inline">
-                  {exportConfirmed ? 'Exported!' : 'Export config.json'}
-                </span>
+                <Download className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">Export</span>
               </TactileButton>
             </div>
           </div>
@@ -1101,6 +1060,16 @@ export function App() {
             </div>
           </nav>
         )}
+        {/* 3-Option Export & Deploy Center Modal */}
+        <ExportModal
+          open={exportModalOpen}
+          onClose={() => setExportModalOpen(false)}
+          originRect={exportModalOrigin}
+          config={config}
+          repoSlug={exportRepoSlug}
+          branch={exportBranch}
+          onNotify={showToast}
+        />
       </div>
     </MotionConfig>
   );

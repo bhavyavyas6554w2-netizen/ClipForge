@@ -1,8 +1,9 @@
-name: ClipForge Daily Edit Window (5 AM)
+name: ClipForge Daily Edit Window (5 PM NY)
 
 on:
   schedule:
-    - cron: "0 5 * * *"
+    # 5:00 PM EST (22:00 UTC)
+    - cron: "0 22 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -11,7 +12,7 @@ on:
         default: false
         type: boolean
       force_window:
-        description: "Bypass the 05:00 start window check"
+        description: "Bypass the 17:00 NY start window check"
         required: false
         default: true
         type: boolean
@@ -191,7 +192,7 @@ jobs:
           DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
           YT_USE_PO_TOKEN: ${{ vars.YT_USE_PO_TOKEN || secrets.YT_USE_PO_TOKEN }}
           YT_POT_SERVER_URL: ${{ vars.YT_POT_SERVER_URL || secrets.YT_POT_SERVER_URL }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'America/New_York' }}
           EVENT_NAME: ${{ github.event_name }}
           IS_PRIVATE_REPO: ${{ github.event.repository.private }}
           ALLOW_NON_UTC_CRON: ${{ vars.CLIPFORGE_ALLOW_NON_UTC_CRON || 'false' }}
@@ -268,7 +269,7 @@ jobs:
           DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
           DRIVE_MUSIC_FOLDER_ID: ${{ secrets.DRIVE_MUSIC_FOLDER_ID }}
           DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'America/New_York' }}
           DRY_RUN: ${{ inputs.dry_run }}
           RUN_ID_VAL: ${{ needs.stage1-ingest.outputs.run_id || github.run_id }}
         run: |
@@ -339,7 +340,7 @@ jobs:
           DRIVE_PCLIPS_FOLDER_ID: ${{ secrets.DRIVE_PCLIPS_FOLDER_ID }}
           DRIVE_MUSIC_FOLDER_ID: ${{ secrets.DRIVE_MUSIC_FOLDER_ID }}
           DRIVE_STATE_FOLDER_ID: ${{ secrets.DRIVE_STATE_FOLDER_ID }}
-          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || '' }}
+          CLIPFORGE_TIMEZONE: ${{ vars.CLIPFORGE_TIMEZONE || 'America/New_York' }}
           DRY_RUN: ${{ inputs.dry_run }}
           RUN_ID_VAL: ${{ needs.stage2-plan.outputs.run_id }}
           WORKER_IDX: ${{ matrix.worker }}

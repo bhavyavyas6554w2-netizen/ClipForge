@@ -29,6 +29,7 @@ export interface OpsWorkflowSpec {
   category: 'pipeline' | 'analytics' | 'manual' | 'maintenance';
   schedulable: boolean;
   toggleable: boolean;
+  defaultNyTime?: string;
   defaultIstTime?: string;
   cadenceSlots?: number;
   cadenceGapMinutes?: number;
@@ -44,7 +45,8 @@ export const OPS_WORKFLOW_SPECS: readonly OpsWorkflowSpec[] = [
     category: 'pipeline',
     schedulable: true,
     toggleable: true,
-    defaultIstTime: '05:00',
+    defaultNyTime: '17:00',
+    defaultIstTime: '03:30',
   },
   {
     filename: 'upload-scheduler.yml',
@@ -55,7 +57,8 @@ export const OPS_WORKFLOW_SPECS: readonly OpsWorkflowSpec[] = [
     category: 'pipeline',
     schedulable: true,
     toggleable: true,
-    defaultIstTime: '07:00',
+    defaultNyTime: '07:00',
+    defaultIstTime: '17:30',
     cadenceSlots: 6,
     cadenceGapMinutes: 10,
   },
@@ -68,7 +71,8 @@ export const OPS_WORKFLOW_SPECS: readonly OpsWorkflowSpec[] = [
     category: 'analytics',
     schedulable: true,
     toggleable: true,
-    defaultIstTime: '14:30',
+    defaultNyTime: '21:00',
+    defaultIstTime: '07:30',
   },
   {
     filename: 'manual-clip.yml',
@@ -87,7 +91,8 @@ export const OPS_WORKFLOW_SPECS: readonly OpsWorkflowSpec[] = [
     category: 'maintenance',
     schedulable: true,
     toggleable: true,
-    defaultIstTime: '08:00',
+    defaultNyTime: '20:00',
+    defaultIstTime: '06:30',
   },
   {
     filename: 'sync-from-upstream.yml',
@@ -97,7 +102,8 @@ export const OPS_WORKFLOW_SPECS: readonly OpsWorkflowSpec[] = [
     category: 'maintenance',
     schedulable: true,
     toggleable: true,
-    defaultIstTime: '14:30',
+    defaultNyTime: '00:00',
+    defaultIstTime: '10:30',
   },
   {
     filename: 'clipforge-fix.yml',
@@ -180,7 +186,27 @@ export interface ParsedIstSchedule {
 }
 
 const IST_OFFSET_MINUTES = 330; // Asia/Kolkata is fixed UTC+05:30
+const EST_OFFSET_MINUTES = -300; // America/New_York standard time (EST = UTC-05:00)
 const CRON_FIELD_RE = /^[0-9*,/-]{1,40}$/;
+
+export interface NyCronConversionResult {
+  valid: boolean;
+  error?: string;
+  nyTime: string;
+  crons: string[];
+  nySlots: string[];
+  istSlots: string[];
+  utcSlots: string[];
+}
+
+export interface ParsedNySchedule {
+  nyTime: string | null;
+  nySlots: string[];
+  istSlots: string[];
+  utcSlots: string[];
+  isCustomCron: boolean;
+  summary: string;
+}
 
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
@@ -325,6 +351,129 @@ export function utcCronsToIstSchedule(crons: string[]): ParsedIstSchedule {
 
   return {
     istTime: firstIst,
+    istSlots,
+    utcSlots,
+    isCustomCron: false,
+    summary,
+  };
+}
+
+export function nyTimeToIstTime(hhmmNy: string): string | null {
+  const parsed = parseHHMM(hhmmNy);
+  if (!parsed) return null;
+  const nyMin = parsed.hour * 60 + parsed.minute;
+  const utcMin = (nyMin - EST_OFFSET_MINUTES + 1440) % 1440;
+  return formatMinutesToHHMM(utcMin + IST_OFFSET_MINUTES);
+}
+
+export function nyTimeToUtcCrons(
+  hhmmNy: string,
+  options?: { multiSlotCount?: number; slotGapMinutes?: number },
+): NyCronConversionResult {
+  const parsed = parseHHMM(hhmmNy);
+  if (!parsed) {
+    return {
+      valid: false,
+      error: 'Enter a valid 24h New York (EST) time in HH:MM format.',
+      nyTime: hhmmNy,
+      crons: [],
+      nySlots: [],
+      istSlots: [],
+      utcSlots: [],
+    };
+  }
+
+  const slotCount = Math.max(1, Math.min(12, Math.round(options?.multiSlotCount ?? 1)));
+  const gapMin = Math.max(1, Math.min(60, Math.round(options?.slotGapMinutes ?? 10)));
+  const baseNyMin = parsed.hour * 60 + parsed.minute;
+
+  const nySlots: string[] = [];
+  const istSlots: string[] = [];
+  const utcSlots: string[] = [];
+  const byUtcHour = new Map<number, number[]>();
+  const hourOrder: number[] = [];
+
+  for (let i = 0; i < slotCount; i += 1) {
+    const slotNy = (baseNyMin + i * gapMin) % 1440;
+    const slotUtc = (slotNy - EST_OFFSET_MINUTES + 1440) % 1440;
+    const slotIst = (slotUtc + IST_OFFSET_MINUTES) % 1440;
+    const uHour = Math.floor(slotUtc / 60);
+    const uMin = slotUtc % 60;
+
+    nySlots.push(formatMinutesToHHMM(slotNy));
+    utcSlots.push(formatMinutesToHHMM(slotUtc));
+    istSlots.push(formatMinutesToHHMM(slotIst));
+
+    if (!byUtcHour.has(uHour)) {
+      byUtcHour.set(uHour, []);
+      hourOrder.push(uHour);
+    }
+    byUtcHour.get(uHour)!.push(uMin);
+  }
+
+  const crons = hourOrder.map((uHour) => {
+    const mins = byUtcHour.get(uHour)!;
+    return `${mins.join(',')} ${uHour} * * *`;
+  });
+
+  return {
+    valid: true,
+    nyTime: formatMinutesToHHMM(baseNyMin),
+    crons,
+    nySlots,
+    istSlots,
+    utcSlots,
+  };
+}
+
+export function utcCronsToNySchedule(crons: string[]): ParsedNySchedule {
+  if (!Array.isArray(crons) || crons.length === 0) {
+    return {
+      nyTime: null,
+      nySlots: [],
+      istSlots: [],
+      utcSlots: [],
+      isCustomCron: false,
+      summary: 'No cron schedule configured',
+    };
+  }
+
+  const parsedEntries: Array<{ minutes: number[]; hour: number }> = [];
+  for (const c of crons) {
+    const p = parseSimpleCronEntry(c);
+    if (!p) {
+      return {
+        nyTime: null,
+        nySlots: [],
+        istSlots: [],
+        utcSlots: [],
+        isCustomCron: true,
+        summary: `Custom cron: ${crons.join(' | ')}`,
+      };
+    }
+    parsedEntries.push(p);
+  }
+
+  const utcTotalList: number[] = [];
+  for (const entry of parsedEntries) {
+    for (const m of entry.minutes) {
+      utcTotalList.push(entry.hour * 60 + m);
+    }
+  }
+
+  const nySlots = utcTotalList.map((u) => formatMinutesToHHMM(u + EST_OFFSET_MINUTES));
+  const istSlots = utcTotalList.map((u) => formatMinutesToHHMM(u + IST_OFFSET_MINUTES));
+  const utcSlots = utcTotalList.map((u) => formatMinutesToHHMM(u));
+  const firstNy = nySlots[0] ?? null;
+
+  const summary =
+    nySlots.length > 1
+      ? `${nySlots[0]}–${nySlots[nySlots.length - 1]} EST (${nySlots.length} slots)`
+      : `${firstNy} EST daily`;
+
+  return {
+    nyTime: firstNy,
+    nySlots,
     istSlots,
     utcSlots,
     isCustomCron: false,

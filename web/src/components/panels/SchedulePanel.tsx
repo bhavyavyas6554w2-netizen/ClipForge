@@ -125,7 +125,7 @@ export function SchedulePanel({ config, onChange }: SchedulePanelProps) {
     <div className="space-y-5">
       <PanelHeader
         title="Schedule"
-        description="Automated 5 AM edit + 7 AM upload cadence pulling a 50/50 split from fresh Cclips/ and oldest Pclips/ backlog."
+        description="Automated 5 PM NY edit + 7 AM NY upload cadence pulling a 50/50 split from fresh Cclips/ and oldest Pclips/ backlog."
         rightSlot={
           <span className="rounded-full border border-border bg-accent px-3 py-1 font-mono text-[11px] tabular-nums text-[var(--cf-text-secondary)]">
             <RollingNumber value={schedule.daily_upload_cap} />/day · every{' '}

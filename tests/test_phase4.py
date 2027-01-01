@@ -530,11 +530,13 @@ def test_cli_phase4_dry_run_commands_and_edit_window_guard(tmp_path: Path, capsy
     assert out_backlog["aged_count"] == 1
     assert out_backlog["alert_result"]["status"] == "dry_run"
 
-    # 5 AM edit window check guard
+    # 5 PM NY (17:00 America/New_York = 22:00 UTC) edit window check guard
     cfg = load_config(Path("config.json"))
+    assert cfg.schedule.edit_start_time == "17:00"
+    assert cfg.schedule.timezone == "America/New_York"
     early_edit = run_edit_window(
         cfg,
-        now=datetime(2026, 12, 6, 4, 30, tzinfo=timezone.utc),
+        now=datetime(2026, 12, 6, 21, 30, tzinfo=timezone.utc),  # 16:30 EST
         force_window=False,
     )
     assert early_edit["executed"] is False
@@ -960,3 +962,54 @@ def test_check_backlog_exits_nonzero_on_unconfigured_live_alert_and_missing_yout
     assert yt_out[0]["platform"] == "youtube"
     assert yt_out[0]["success"] is False
     assert yt_out[0]["status"] == "missing_credentials"
+
+
+def test_ny_workflow_crons_config_parity_and_upstream_sync_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify NY (EST -> UTC) workflow crons, 17:00 NY edit window, and sync-from-upstream config.json safety."""
+    import yaml
+
+    root = Path(__file__).resolve().parent.parent
+    wf_dir = root / ".github" / "workflows"
+
+    expected_crons = {
+        "edit-pipeline.yml": ["0 22 * * *"],
+        "upload-scheduler.yml": ["0,10,20,30,40,50 12 * * *"],
+        "backlog-alert.yml": ["0 1 * * *"],
+        "analytics-sync.yml": ["0 2 * * *"],
+        "sync-from-upstream.yml": ["0 5 * * *"],
+    }
+    for wf_name, crons in expected_crons.items():
+        doc = yaml.safe_load((wf_dir / wf_name).read_text(encoding="utf-8"))
+        # PyYAML parses `on:` as boolean True
+        on_section = doc.get("on") if "on" in doc else doc.get(True)
+        sched = on_section["schedule"]
+        assert [item["cron"] for item in sched] == crons, f"Unexpected cron in {wf_name}"
+
+    # sync-from-upstream.yml must never rsync/overwrite config.json directly
+    sync_raw = (wf_dir / "sync-from-upstream.yml").read_text(encoding="utf-8")
+    assert "merge_config_defaults.py" in sync_raw
+    assert 'rsync -a "$TMP_DIR/upstream/config.json"' not in sync_raw
+
+    # config.json loads cleanly in Python with 17:00 America/New_York and all Studio fields
+    cfg = load_config(root / "config.json")
+    assert cfg.schedule.edit_start_time == "17:00"
+    assert cfg.schedule.upload_start_time == "07:00"
+    assert cfg.schedule.timezone == "America/New_York"
+    assert cfg.editor.branding.watermark_bg_opacity == pytest.approx(0.78)
+    assert cfg.editor.facecam.creator_tag_bg_opacity == pytest.approx(0.7)
+
+    # At 22:00 UTC (17:00 EST), run_edit_window passes the 17:00 NY window check (does NOT skip)
+    monkeypatch.setattr(
+        "clipforge.scheduler.manager.scan_channels_sequentially",
+        lambda **_kw: [],
+    )
+    res_on_time = run_edit_window(
+        cfg,
+        now=datetime(2026, 12, 6, 22, 0, tzinfo=timezone.utc),
+        force_window=False,
+        upload_drive=False,
+        dry_run=True,
+    )
+    assert res_on_time["executed"] is True

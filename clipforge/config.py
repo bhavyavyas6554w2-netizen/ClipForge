@@ -487,12 +487,12 @@ class EditorConfig:
 class ScheduleConfig:
     """Configuration for Phase 4 daily edit/upload windows, cadence, and backlog alerts."""
 
-    edit_start_time: str = "05:00"
+    edit_start_time: str = "17:00"
     upload_start_time: str = "07:00"
     upload_interval_minutes: int = 10
     daily_upload_cap: int = 6
     backlog_alert_days: int = 7
-    timezone: str = "UTC"
+    timezone: str = "America/New_York"
     state_file: Path = PROJECT_ROOT / "temp" / "scheduler_state.json"
     platforms: tuple[str, ...] = ("youtube", "instagram", "facebook")
 

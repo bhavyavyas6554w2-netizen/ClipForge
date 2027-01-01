@@ -1,8 +1,9 @@
-name: ClipForge Analytics Sync
+name: ClipForge Analytics Sync (9 PM NY)
 
 on:
   schedule:
-    - cron: "0 9 * * *"
+    # 9:00 PM EST (02:00 UTC)
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       range:

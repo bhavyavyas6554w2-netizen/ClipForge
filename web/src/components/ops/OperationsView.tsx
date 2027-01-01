@@ -53,6 +53,7 @@ import {
   saveOpsSchedule,
   toggleOpsWorkflow,
   utcCronsToIstSchedule,
+  utcCronsToNySchedule,
   type OpsBackendInfo,
   type OpsScheduleEntry,
   type OpsWorkflowFile,
@@ -646,7 +647,7 @@ export function OperationsView({ onNotify, onNavigateMode }: OperationsViewProps
                   checked={editForceWindow}
                   onChange={setEditForceWindow}
                   label="Force Window (force_window)"
-                  description="Bypass the 05:00 start window time check."
+                  description="Bypass the 17:00 NY start window time check."
                 />
               </div>
             </div>
@@ -1294,8 +1295,9 @@ export function OperationsView({ onNotify, onNavigateMode }: OperationsViewProps
                 const spec = OPS_WORKFLOW_SPECS.find((s) => s.filename === wfFile)!;
                 const entry = scheduleByFile.get(wfFile);
                 const parsedCurrent = utcCronsToIstSchedule(entry?.crons ?? []);
+                const parsedNy = utcCronsToNySchedule(entry?.crons ?? []);
                 const draftIst =
-                  istDrafts[wfFile] ?? parsedCurrent.istTime ?? spec.defaultIstTime ?? '05:00';
+                  istDrafts[wfFile] ?? parsedCurrent.istTime ?? spec.defaultIstTime ?? '03:30';
                 const conversion = istTimeToUtcCrons(
                   draftIst,
                   spec.cadenceSlots
@@ -1332,7 +1334,7 @@ export function OperationsView({ onNotify, onNavigateMode }: OperationsViewProps
                             {entry?.error
                               ? entry.error
                               : entry
-                                ? `${parsedCurrent.summary} (${entry.crons.join(' | ')})`
+                                ? `${parsedCurrent.summary}${parsedNy.nyTime ? ` (${parsedNy.summary})` : ''} · ${entry.crons.join(' | ')}`
                                 : schedulesLoading
                                   ? 'Loading...'
                                   : '—'}
