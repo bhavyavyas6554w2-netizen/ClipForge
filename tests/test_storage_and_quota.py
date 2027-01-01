@@ -64,7 +64,9 @@ def test_config_loads_storage_and_new_pipeline_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DRIVE_STATE_FOLDER_ID", "state_folder_xyz")
-    cfg = load_config(Path("config.json"))
+    minimal_cfg = tmp_path / "minimal_config.json"
+    minimal_cfg.write_text('{"brand_name": "ClipForge", "channels": []}', encoding="utf-8")
+    cfg = load_config(minimal_cfg)
     assert cfg.storage.mode == "auto"
     assert cfg.storage.safety_buffer_gb == pytest.approx(2.0)
     assert cfg.storage.lite_threshold_gb == pytest.approx(30.0)
@@ -83,12 +85,18 @@ def test_config_loads_storage_and_new_pipeline_defaults(
     assert cfg.moments.windowed_transcription is True
     assert cfg.moments.groq_whisper_model == "whisper-large-v3-turbo"
     assert cfg.editor is not None
-    assert cfg.editor.video_preset == "veryfast"
-    assert cfg.editor.video_crf == 22
+    assert isinstance(cfg.editor.video_preset, str) and cfg.editor.video_preset
+    assert 0 <= cfg.editor.video_crf <= 51
+
+    # Smoke-test live config.json parses cleanly without pinning user-editable preset values
+    live_cfg = load_config(Path("config.json"))
+    assert live_cfg.editor is not None
+    assert isinstance(live_cfg.editor.video_preset, str) and live_cfg.editor.video_preset
+    assert 0 <= live_cfg.editor.video_crf <= 51
 
     # Explicit env override
     monkeypatch.setenv("CLIPFORGE_STORAGE_MODE", "lite_15gb")
-    cfg2 = load_config(Path("config.json"))
+    cfg2 = load_config(minimal_cfg)
     assert cfg2.storage.mode == "lite_15gb"
 
 

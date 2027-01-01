@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from datetime import datetime, timedelta, timezone
 import os
@@ -530,10 +531,16 @@ def test_cli_phase4_dry_run_commands_and_edit_window_guard(tmp_path: Path, capsy
     assert out_backlog["aged_count"] == 1
     assert out_backlog["alert_result"]["status"] == "dry_run"
 
-    # 5 PM NY (17:00 America/New_York = 22:00 UTC) edit window check guard
-    cfg = load_config(Path("config.json"))
-    assert cfg.schedule.edit_start_time == "17:00"
-    assert cfg.schedule.timezone == "America/New_York"
+    # 5 PM NY (17:00 America/New_York = 22:00 UTC) edit window check guard using isolated schedule
+    from clipforge.config import ScheduleConfig
+    cfg = replace(
+        load_config(Path("config.json")),
+        schedule=ScheduleConfig(
+            edit_start_time="17:00",
+            upload_start_time="07:00",
+            timezone="America/New_York",
+        ),
+    )
     early_edit = run_edit_window(
         cfg,
         now=datetime(2026, 12, 6, 21, 30, tzinfo=timezone.utc),  # 16:30 EST
@@ -992,15 +999,21 @@ def test_ny_workflow_crons_config_parity_and_upstream_sync_isolation(
     assert "merge_config_defaults.py" in sync_raw
     assert 'rsync -a "$TMP_DIR/upstream/config.json"' not in sync_raw
 
-    # config.json loads cleanly in Python with 17:00 America/New_York and all Studio fields
-    cfg = load_config(root / "config.json")
-    assert cfg.schedule.edit_start_time == "17:00"
-    assert cfg.schedule.upload_start_time == "07:00"
-    assert cfg.schedule.timezone == "America/New_York"
-    assert cfg.editor.branding.watermark_bg_opacity == pytest.approx(0.78)
-    assert cfg.editor.facecam.creator_tag_bg_opacity == pytest.approx(0.7)
+    # Validate AppConfig default NY schedule without pinning user-editable live config.json choices
+    from clipforge.config import ScheduleConfig
+    default_sched = ScheduleConfig()
+    assert default_sched.edit_start_time == "17:00"
+    assert default_sched.upload_start_time == "07:00"
+    assert default_sched.timezone == "America/New_York"
+
+    # Smoke-test live config.json loads cleanly with valid types & bounds
+    live_cfg = load_config(root / "config.json")
+    assert live_cfg.editor is not None
+    assert 0.0 <= live_cfg.editor.branding.watermark_bg_opacity <= 1.0
+    assert 0.0 <= live_cfg.editor.facecam.creator_tag_bg_opacity <= 1.0
 
     # At 22:00 UTC (17:00 EST), run_edit_window passes the 17:00 NY window check (does NOT skip)
+    cfg = replace(live_cfg, schedule=default_sched)
     monkeypatch.setattr(
         "clipforge.scheduler.manager.scan_channels_sequentially",
         lambda **_kw: [],
@@ -1013,3 +1026,90 @@ def test_ny_workflow_crons_config_parity_and_upstream_sync_isolation(
         dry_run=True,
     )
     assert res_on_time["executed"] is True
+
+
+def test_customized_web_studio_config_loads_cleanly(tmp_path: Path) -> None:
+    """Heavily customized Web Studio config.json exports parse cleanly via load_config()."""
+    custom_cfg = {
+        "brand_name": "MyCustomClips",
+        "channels": [
+            {
+                "name": "CustomCreator",
+                "channel_id": "UC1234567890123456789012",
+                "handle": "@CustomCreator",
+                "enabled": True,
+            }
+        ],
+        "editor": {
+            "target_width": 1080,
+            "target_height": 1920,
+            "fps": 60,
+            "video_crf": 20,
+            "video_preset": "medium",
+            "audio_bitrate": "256k",
+            "facecam": {
+                "enabled": True,
+                "layout": "top_half",
+                "radius": 18,
+                "size_ratio": 0.34,
+                "split_ratio": 0.45,
+                "position": "top_left",
+                "creator_tag_enabled": True,
+                "creator_tag_position": "custom",
+                "creator_tag_x": 0.5,
+                "creator_tag_y": 0.42,
+                "creator_tag_bg_opacity": 0.55,
+            },
+            "subtitles": {
+                "enabled": True,
+                "font": "Cinzel",
+                "size": 62,
+                "position": "custom",
+                "x_percent": 50.0,
+                "y_percent": 78.0,
+                "weight": "bold",
+                "animation": "active_word_pop",
+                "filter": "thick_outer_stroke",
+                "max_words_per_line": 3,
+                "primary_color": "#FFFFFF",
+                "highlight_color": "#00FFAA",
+                "profanity_filter_enabled": True,
+                "profanity_filter_mode": "mask",
+                "custom_blocked_words": ["spamword"],
+            },
+            "branding": {
+                "enabled": True,
+                "brand_text": "MyCustomClips",
+                "watermark_position": "bottom_right",
+                "watermark_opacity": 0.85,
+                "watermark_bg_opacity": 0.45,
+                "end_card_enabled": False,
+                "end_card_seconds": 0.0,
+            },
+        },
+        "schedule": {
+            "edit_start_time": "17:00",
+            "upload_start_time": "07:00",
+            "upload_interval_minutes": 15,
+            "daily_upload_cap": 4,
+            "backlog_alert_days": 5,
+            "timezone": "America/New_York",
+            "platforms": ["youtube", "instagram"],
+        },
+    }
+    cfg_path = tmp_path / "custom_studio_config.json"
+    cfg_path.write_text(json.dumps(custom_cfg), encoding="utf-8")
+
+    loaded = load_config(cfg_path)
+    assert loaded.brand_name == "MyCustomClips"
+    assert len(loaded.channels) == 1
+    assert loaded.editor is not None
+    assert loaded.editor.video_crf == 20
+    assert loaded.editor.video_preset == "medium"
+    assert loaded.editor.facecam.layout == "top_half"
+    assert loaded.editor.facecam.creator_tag_position == "custom"
+    assert loaded.editor.facecam.creator_tag_bg_opacity == pytest.approx(0.55)
+    assert loaded.editor.subtitles.font == "Cinzel"
+    assert loaded.editor.subtitles.size == 62
+    assert loaded.editor.branding.watermark_bg_opacity == pytest.approx(0.45)
+    assert loaded.schedule.daily_upload_cap == 4

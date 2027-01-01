@@ -88,15 +88,22 @@ def _write_edited_campaign_clip(
 def test_load_config_campaigns_defaults_and_active_briefs(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    minimal_cfg = tmp_path / "minimal_config.json"
+    minimal_cfg.write_text('{"brand_name": "ClipForge", "channels": []}', encoding="utf-8")
+    default_cfg = load_config(minimal_cfg)
+    assert default_cfg.campaigns.enabled is False
+    assert default_cfg.campaigns.discovery_api_key_env_var == "CAMPAIGN_DISCOVERY_API_KEY"
+    assert default_cfg.campaigns.min_compliance_score == 70
+    assert default_cfg.campaigns.filters.min_cpm_usd == 1.0
+    assert default_cfg.campaigns.filters.min_remaining_budget_usd == 500.0
+    assert default_cfg.campaigns.filters.allowed_platforms == ("youtube", "instagram")
+    assert default_cfg.campaigns.filters.open_only is True
+    assert default_cfg.campaigns.active_campaigns == []
+
+    # Smoke-test live repo config.json parses campaigns cleanly
     repo_cfg = load_config(Path("config.json"))
-    assert repo_cfg.campaigns.enabled is False
-    assert repo_cfg.campaigns.discovery_api_key_env_var == "CAMPAIGN_DISCOVERY_API_KEY"
-    assert repo_cfg.campaigns.min_compliance_score == 70
-    assert repo_cfg.campaigns.filters.min_cpm_usd == 1.0
-    assert repo_cfg.campaigns.filters.min_remaining_budget_usd == 500.0
-    assert repo_cfg.campaigns.filters.allowed_platforms == ("youtube", "instagram")
-    assert repo_cfg.campaigns.filters.open_only is True
-    assert repo_cfg.campaigns.active_campaigns == []
+    assert isinstance(repo_cfg.campaigns.enabled, bool)
+    assert isinstance(repo_cfg.campaigns.active_campaigns, list)
 
     custom_cfg_file = tmp_path / "config.json"
     custom_cfg_file.write_text(
