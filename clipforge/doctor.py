@@ -6,10 +6,12 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
@@ -153,15 +155,32 @@ def _venv_python_path(repo_root: Path) -> Path:
     return repo_root / ".venv" / "Scripts" / "python.exe"
 
 
-def _parse_env_key_presence(env_path: Path) -> dict[str, bool]:
-    """Return {KEY: has_nonempty_value} without ever storing or returning secret values."""
+_PLACEHOLDER_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(?:your|paste|insert|replace|enter)[_-].*", re.IGNORECASE),
+    re.compile(r"^<[^<>]+>$"),
+    re.compile(r"^(?:changeme|placeholder|todo|tbd|none|null)$", re.IGNORECASE),
+    re.compile(r"^[A-Za-z0-9_-]{1,12}\.\.\.$"),
+    re.compile(r"^x{4,}(?:[\s_-]*x{4,})*$", re.IGNORECASE),
+)
+
+
+def _is_placeholder_env_value(raw_val: str) -> bool:
+    val = raw_val.strip()
+    if not val:
+        return False
+    return any(pat.match(val) for pat in _PLACEHOLDER_PATTERNS)
+
+
+def _parse_env_key_states(env_path: Path) -> tuple[dict[str, bool], list[str]]:
+    """Return ({KEY: has_real_value}, placeholder_keys) without storing or returning secret values."""
     presence: dict[str, bool] = {}
+    placeholders: list[str] = []
     if not env_path.is_file():
-        return presence
+        return presence, placeholders
     try:
         lines = env_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return presence
+        return presence, placeholders
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -182,7 +201,18 @@ def _parse_env_key_presence(env_path: Path) -> dict[str, bool]:
             and cleaned_val[0] in {'"', "'"}
         ):
             cleaned_val = cleaned_val[1:-1].strip()
-        presence[key] = bool(cleaned_val)
+        if _is_placeholder_env_value(cleaned_val):
+            presence[key] = False
+            if key not in placeholders:
+                placeholders.append(key)
+        else:
+            presence[key] = bool(cleaned_val)
+    return presence, placeholders
+
+
+def _parse_env_key_presence(env_path: Path) -> dict[str, bool]:
+    """Return {KEY: has_nonempty_value} without ever storing or returning secret values."""
+    presence, _ = _parse_env_key_states(env_path)
     return presence
 
 
@@ -509,6 +539,148 @@ def _check_node_and_web(repo_root: Path) -> list[DoctorCheck]:
     return checks
 
 
+def _resolve_repo_rel_path(repo_root: Path, raw_path: str) -> Path:
+    p = Path(raw_path.strip())
+    return p if p.is_absolute() else (repo_root / p)
+
+
+def _check_assets(repo_root: Path, loaded_cfg: dict[str, object] | None) -> list[DoctorCheck]:
+    checks: list[DoctorCheck] = []
+    editor_raw = loaded_cfg.get("editor") if isinstance(loaded_cfg, dict) else {}
+    editor_dict = editor_raw if isinstance(editor_raw, dict) else {}
+    facecam_dict = editor_dict.get("facecam") if isinstance(editor_dict.get("facecam"), dict) else {}
+    subs_dict = editor_dict.get("subtitles") if isinstance(editor_dict.get("subtitles"), dict) else {}
+    music_dict = editor_dict.get("music") if isinstance(editor_dict.get("music"), dict) else {}
+
+    # 1. BlazeFace model file
+    raw_model = str(facecam_dict.get("model_path") or "").strip()
+    model_path = (
+        _resolve_repo_rel_path(repo_root, raw_model)
+        if raw_model
+        else repo_root / "assets" / "models" / "blaze_face_short_range.tflite"
+    )
+    if model_path.is_file() and model_path.stat().st_size > 10_000:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Facecam Model",
+                status="PASS",
+                summary=f"BlazeFace model ready ({model_path.name})",
+                details={"model_path": str(model_path.name), "bytes": model_path.stat().st_size},
+            )
+        )
+    else:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Facecam Model",
+                status="WARN",
+                summary="assets/models/blaze_face_short_range.tflite not cached locally",
+                fix_hint="Auto-downloads on first facecam run (or falls back to OpenCV Haar detector).",
+            )
+        )
+
+    # 2. Subtitle fonts directory
+    raw_fonts_dir = str(subs_dict.get("fonts_dir") or "assets/fonts").strip() or "assets/fonts"
+    fonts_dir = _resolve_repo_rel_path(repo_root, raw_fonts_dir)
+    font_files: list[Path] = []
+    if fonts_dir.is_dir():
+        font_files = [
+            p for p in fonts_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in {".ttf", ".otf"} and p.stat().st_size > 0
+        ]
+    if font_files:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Subtitle Fonts",
+                status="PASS",
+                summary=f"{len(font_files)} cached font file(s) in {raw_fonts_dir} (remaining Google Fonts fetch on demand)",
+                details={"cached_fonts": sorted(p.name for p in font_files)},
+            )
+        )
+    else:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Subtitle Fonts",
+                status="WARN",
+                summary=f"No cached .ttf/.otf fonts in {raw_fonts_dir}",
+                fix_hint="Fonts auto-download from Google Fonts at runtime or fall back to system fonts.",
+            )
+        )
+
+    # 3. Background music tracks
+    music_enabled = bool(music_dict.get("enabled", False))
+    music_source = str(music_dict.get("source") or "local_or_drive").strip().lower()
+    raw_music_dir = str(music_dict.get("local_music_dir") or "assets/music").strip() or "assets/music"
+    music_dir = _resolve_repo_rel_path(repo_root, raw_music_dir)
+    tracks_raw = music_dict.get("tracks") if isinstance(music_dict.get("tracks"), list) else []
+    enabled_track_files = [
+        str(t.get("filename") or "").strip()
+        for t in tracks_raw
+        if isinstance(t, dict) and t.get("enabled", True) and str(t.get("filename") or "").strip()
+    ]
+    present_tracks = [
+        fname for fname in enabled_track_files if (music_dir / Path(fname).name).is_file()
+    ]
+    if not music_enabled:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Background Music",
+                status="PASS",
+                summary=(
+                    f"Music mixing disabled ({len(present_tracks)}/{len(enabled_track_files)} track(s) cached locally)"
+                ),
+                details={"enabled": False, "present_local": len(present_tracks)},
+            )
+        )
+    elif present_tracks:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Background Music",
+                status="PASS",
+                summary=f"{len(present_tracks)}/{len(enabled_track_files)} enabled track(s) ready in {raw_music_dir}",
+                details={"enabled": True, "present_local": len(present_tracks)},
+            )
+        )
+    else:
+        checks.append(
+            DoctorCheck(
+                name="Assets: Background Music",
+                status="WARN",
+                summary=f"Music enabled (source={music_source}) but 0/{len(enabled_track_files)} track(s) found in {raw_music_dir}",
+                fix_hint=(
+                    f"Place royalty-free .mp3 files in {raw_music_dir}/ or upload them to Google Drive Music/."
+                ),
+                details={"enabled": True, "present_local": 0},
+            )
+        )
+
+    return checks
+
+
+def _inspect_oauth_token_file(token_path: Path) -> tuple[bool, bool, bool]:
+    """Safely inspect OAuth token JSON structure: (exists, has_refresh_token, is_expired). Never returns values."""
+    if not token_path.is_file():
+        return False, False, False
+    try:
+        doc = json.loads(token_path.read_text(encoding="utf-8", errors="replace"))
+        if not isinstance(doc, dict):
+            return True, False, False
+        has_refresh = bool(str(doc.get("refresh_token") or "").strip())
+        expiry_raw = str(doc.get("expiry") or "").strip()
+        is_expired = False
+        if expiry_raw:
+            try:
+                norm = expiry_raw[:-1] + "+00:00" if expiry_raw.endswith("Z") else expiry_raw
+                dt = datetime.fromisoformat(norm)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                is_expired = dt <= datetime.now(timezone.utc)
+            except ValueError:
+                is_expired = False
+        return True, has_refresh, is_expired
+    except Exception:
+        return True, False, False
+
+
 def _check_config_and_env(
     repo_root: Path,
     *,
@@ -516,6 +688,7 @@ def _check_config_and_env(
 ) -> tuple[list[DoctorCheck], list[EnvVarStatus]]:
     checks: list[DoctorCheck] = []
     cfg_path = repo_root / "config.json"
+    loaded_cfg: dict[str, object] | None = None
 
     if not cfg_path.is_file():
         checks.append(
@@ -531,6 +704,7 @@ def _check_config_and_env(
             loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
             if not isinstance(loaded, dict):
                 raise ValueError("Root must be a JSON object")
+            loaded_cfg = loaded
             checks.append(
                 DoctorCheck(
                     name="Pipeline Config (config.json)",
@@ -548,10 +722,26 @@ def _check_config_and_env(
                 )
             )
 
+    checks.extend(_check_assets(repo_root, loaded_cfg))
+
     env_path = repo_root / ".env"
     example_path = repo_root / ".env.example"
     template_keys = _read_template_env_keys(example_path)
-    file_presence = _parse_env_key_presence(env_path)
+    file_presence, placeholder_keys = _parse_env_key_states(env_path)
+
+    raw_file_values: dict[str, str] = {}
+    if env_path.is_file():
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                k, v = line.split("=", 1)
+                raw_file_values[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            pass
 
     all_keys: list[str] = list(template_keys)
     for k in file_presence:
@@ -563,7 +753,12 @@ def _check_config_and_env(
     for key in all_keys:
         is_set = bool(file_presence.get(key))
         if not is_set and include_process_env:
-            is_set = bool(str(os.environ.get(key, "")).strip())
+            env_val = str(os.environ.get(key, "")).strip()
+            if _is_placeholder_env_value(env_val):
+                if key not in placeholder_keys:
+                    placeholder_keys.append(key)
+            else:
+                is_set = bool(env_val)
         state: EnvState = "SET" if is_set else "MISSING"
         env_statuses.append(EnvVarStatus(name=key, status=state))
         if is_set:
@@ -586,6 +781,99 @@ def _check_config_and_env(
                 status="PASS",
                 summary=f".env present ({len(set_keys)}/{len(env_statuses)} keys SET, {ai_count} AI key(s) SET)",
                 details={"set_count": len(set_keys), "total_keys": len(env_statuses)},
+            )
+        )
+
+    if placeholder_keys:
+        checks.append(
+            DoctorCheck(
+                name="Env Placeholder Hygiene",
+                status="WARN",
+                summary=f"Placeholder value(s) detected for: {', '.join(placeholder_keys)}",
+                fix_hint="Replace template placeholders with real credentials or leave unused keys blank.",
+                details={"placeholder_keys": list(placeholder_keys)},
+            )
+        )
+    else:
+        checks.append(
+            DoctorCheck(
+                name="Env Placeholder Hygiene",
+                status="PASS",
+                summary="No placeholder values detected in env keys",
+            )
+        )
+
+    # Accounts, OAuth Token Expiry & Quota Hygiene
+    drive_creds_name = raw_file_values.get("GOOGLE_DRIVE_CREDENTIALS_FILE") or os.environ.get("GOOGLE_DRIVE_CREDENTIALS_FILE", "credentials.json")
+    drive_tok_name = raw_file_values.get("GOOGLE_TOKEN_FILE") or os.environ.get("GOOGLE_TOKEN_FILE", "token.json")
+    yt_tok_name = raw_file_values.get("YOUTUBE_TOKEN_FILE") or os.environ.get("YOUTUBE_TOKEN_FILE", "token.json")
+
+    drive_creds_exists = _resolve_repo_rel_path(repo_root, drive_creds_name or "credentials.json").is_file()
+    tok_exists, tok_has_refresh, tok_expired = _inspect_oauth_token_file(
+        _resolve_repo_rel_path(repo_root, drive_tok_name or "token.json")
+    )
+    yt_exists, yt_has_refresh, yt_expired = _inspect_oauth_token_file(
+        _resolve_repo_rel_path(repo_root, yt_tok_name or "token.json")
+    )
+    meta_ready = ("INSTAGRAM_ACCESS_TOKEN" in set_keys) or ("FACEBOOK_ACCESS_TOKEN" in set_keys)
+    gmail_ready = ("GMAIL_ALERT_EMAIL" in set_keys) and ("GMAIL_APP_PASSWORD" in set_keys)
+
+    oauth_warnings: list[str] = []
+    if tok_exists and not tok_has_refresh:
+        oauth_warnings.append("Google Drive token lacks refresh_token (re-auth will be required when access_token expires)")
+    if tok_exists and tok_expired and not tok_has_refresh:
+        oauth_warnings.append("Google Drive token is expired")
+    if yt_exists and yt_tok_name != drive_tok_name and not yt_has_refresh:
+        oauth_warnings.append("YouTube token lacks refresh_token")
+    if yt_exists and yt_tok_name != drive_tok_name and yt_expired and not yt_has_refresh:
+        oauth_warnings.append("YouTube token is expired")
+
+    if oauth_warnings:
+        checks.append(
+            DoctorCheck(
+                name="Accounts & OAuth Hygiene",
+                status="WARN",
+                summary="; ".join(oauth_warnings),
+                fix_hint=(
+                    "Re-authorize OAuth with offline access (publish Google OAuth app or re-run every 7d in Testing mode). "
+                    "YouTube quota = 10,000 units/day (~1,600/upload); Meta tokens refresh every 60d."
+                ),
+            )
+        )
+    elif not drive_creds_exists and not tok_exists and not meta_ready:
+        checks.append(
+            DoctorCheck(
+                name="Accounts & OAuth Hygiene",
+                status="WARN",
+                summary="No Drive/YouTube/Meta OAuth credentials cached locally (OK for offline/dry-run)",
+                fix_hint=(
+                    "Add credentials.json / token.json (or GitHub Secrets) for Drive & YouTube (~1,600 quota units/upload), "
+                    "and Meta tokens (60-day refresh) + Gmail App Password if uploading/alerting."
+                ),
+            )
+        )
+    else:
+        parts: list[str] = []
+        if tok_exists:
+            parts.append("Drive OAuth ready")
+        if yt_exists:
+            parts.append("YouTube OAuth ready")
+        if meta_ready:
+            parts.append("Meta token SET")
+        if gmail_ready:
+            parts.append("Gmail alerts SET")
+        checks.append(
+            DoctorCheck(
+                name="Accounts & OAuth Hygiene",
+                status="PASS",
+                summary=", ".join(parts) if parts else "OAuth client credentials present",
+                details={
+                    "drive_creds": drive_creds_exists,
+                    "drive_token": tok_exists,
+                    "youtube_token": yt_exists,
+                    "meta_token_set": meta_ready,
+                    "gmail_set": gmail_ready,
+                },
             )
         )
 

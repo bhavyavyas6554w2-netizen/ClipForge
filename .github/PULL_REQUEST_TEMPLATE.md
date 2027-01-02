@@ -13,8 +13,8 @@
 
 Run the applicable checks locally before requesting review:
 
-- [ ] Python test suite passes (`pytest -v`)
-- [ ] Companion Studio Web App lint & build pass (`cd web && npm run lint && npm run build`)
+- [ ] Python test suite & secret scan pass (`pytest -v` and `python scripts/secret_scan.py`)
+- [ ] Companion Studio Web App lint, build & tests pass (`cd web && npm run lint && npm run build && npm test`)
 - [ ] Public Landing Page lint & build pass (`cd landing && npm run lint && npm run build`)
 - [ ] Updated documentation / `config.json` schema parity if configuration options changed
 

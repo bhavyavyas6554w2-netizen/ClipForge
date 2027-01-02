@@ -144,7 +144,8 @@ ClipForge/
 ## Quick Start (3 Ways to Run)
 
 ### Path A — Windows 1-Click Installer (`ClipForge-Setup.exe`) & Local PC
-1. Download **`ClipForge-Setup.exe`** (and verify with `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases/latest) — or run `install.bat` (Windows) / `./install.sh` (macOS & Linux) directly from a local clone.
+1. Download **`ClipForge-Setup.exe`** from [**GitHub Releases**](https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases/latest) — or run `install.bat` (Windows) / `./install.sh` (macOS & Linux) directly from a local clone.
+   > *Windows SmartScreen & Integrity Note:* Because this open-source `.exe` is currently unsigned, Windows SmartScreen may show a warning on first launch — verify the installer hash against `SHA256SUMS.txt` from the release assets and click **More info → Run anyway**.
 2. The installer creates `.venv`, installs Python & `web/` dependencies, runs **System Doctor** (`clipforge doctor`), and adds **ClipForge Studio** & **Launcher** shortcuts.
 3. Launch **`ClipForge.bat --studio`** (or `./start_clipforge.sh --studio`) to open the local Web Studio (`http://127.0.0.1:5173`) + Analytics API bridge (`:8765`). See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for full details.
 

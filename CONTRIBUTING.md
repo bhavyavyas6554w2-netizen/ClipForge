@@ -50,13 +50,15 @@ npm run dev
 All pull requests are verified by CI (`.github/workflows/ci.yml`). Run these locally before pushing:
 
 ```bash
-# Python test suite (from repo root, inside .venv)
+# Python test suite & secret scan (from repo root, inside .venv)
 pytest -v
+python scripts/secret_scan.py
 
 # Studio web app
 cd web
 npm run lint
 npm run build
+npm test
 
 # Landing page
 cd ../landing

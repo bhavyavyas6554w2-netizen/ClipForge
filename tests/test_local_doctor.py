@@ -165,3 +165,96 @@ def test_installer_and_launcher_files_are_valid_and_gitignore_protected() -> Non
     assert "--studio" in iss_text
     assert "install.bat" in iss_text
     assert "uninsneveruninstall" in iss_text
+
+
+def test_doctor_asset_parity_placeholder_detection_and_oauth_hygiene(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_minimal_repo(tmp_path)
+    for k in (
+        "GEMINI_API_KEY",
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "INSTAGRAM_ACCESS_TOKEN",
+        "FACEBOOK_ACCESS_TOKEN",
+        "GMAIL_ALERT_EMAIL",
+        "GMAIL_APP_PASSWORD",
+    ):
+        monkeypatch.delenv(k, raising=False)
+
+    # Enable background music in config.json with 1 missing track
+    (tmp_path / "config.json").write_text(
+        json.dumps(
+            {
+                "brand_name": "ClipForge",
+                "channels": [],
+                "editor": {
+                    "subtitles": {"fonts_dir": "assets/fonts"},
+                    "music": {
+                        "enabled": True,
+                        "source": "local_or_drive",
+                        "local_music_dir": "assets/music",
+                        "tracks": [{"id": "t1", "filename": "missing_track.mp3", "enabled": True}],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Provide a valid model & cached font, omit music file, put placeholder in .env, and expired token without refresh
+    model_file = tmp_path / "assets" / "models" / "blaze_face_short_range.tflite"
+    model_file.parent.mkdir(parents=True, exist_ok=True)
+    model_file.write_bytes(b"\x00" * 12_000)
+
+    font_file = tmp_path / "assets" / "fonts" / "montserrat-700.ttf"
+    font_file.parent.mkdir(parents=True, exist_ok=True)
+    font_file.write_bytes(b"\x00\x01\x00\x00" + b"\x00" * 64)
+
+    placeholder_val = "your_gemini_key_here"
+    (tmp_path / ".env").write_text(
+        f"GEMINI_API_KEY={placeholder_val}\nOPENAI_API_KEY=changeme\n",
+        encoding="utf-8",
+    )
+
+    secret_access = "ya29." + "VerySecretExpiredAccessToken99999"
+    (tmp_path / "token.json").write_text(
+        json.dumps({"token": secret_access, "expiry": "2020-01-01T00:00:00Z"}),
+        encoding="utf-8",
+    )
+
+    with patch("clipforge.doctor.shutil.which", return_value=None):
+        report = run_doctor(repo_root=tmp_path, include_process_env=False)
+
+    rendered = format_doctor_report(report, use_color=False)
+    assert placeholder_val not in rendered
+    assert secret_access not in rendered
+
+    by_name = {c.name: c for c in report.checks}
+    assert by_name["Assets: Facecam Model"].status == "PASS"
+    assert by_name["Assets: Subtitle Fonts"].status == "PASS"
+    assert by_name["Assets: Background Music"].status == "WARN"
+    assert by_name["Env Placeholder Hygiene"].status == "WARN"
+    assert "GEMINI_API_KEY" in by_name["Env Placeholder Hygiene"].summary
+    assert "OPENAI_API_KEY" in by_name["Env Placeholder Hygiene"].summary
+    assert by_name["Accounts & OAuth Hygiene"].status == "WARN"
+    assert "refresh_token" in by_name["Accounts & OAuth Hygiene"].summary
+
+    env_map = {item.name: item.status for item in report.env_vars}
+    assert env_map["GEMINI_API_KEY"] == "MISSING"
+    assert env_map["OPENAI_API_KEY"] == "MISSING"
+
+    # Now add a refresh_token to token.json and a local music file -> Asset & OAuth checks turn PASS
+    music_file = tmp_path / "assets" / "music" / "missing_track.mp3"
+    music_file.parent.mkdir(parents=True, exist_ok=True)
+    music_file.write_bytes(b"ID3" + b"\x00" * 32)
+    (tmp_path / "token.json").write_text(
+        json.dumps({"token": secret_access, "refresh_token": "1//refresh_secret_abc", "expiry": "2020-01-01T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    with patch("clipforge.doctor.shutil.which", return_value=None):
+        report_ok = run_doctor(repo_root=tmp_path, include_process_env=False)
+    by_name_ok = {c.name: c for c in report_ok.checks}
+    assert by_name_ok["Assets: Background Music"].status == "PASS"
+    assert by_name_ok["Accounts & OAuth Hygiene"].status == "PASS"
+    assert "refresh_secret_abc" not in format_doctor_report(report_ok, use_color=False)
