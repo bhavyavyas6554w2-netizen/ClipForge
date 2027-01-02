@@ -50,6 +50,11 @@ import {
 
 const SUBMISSIONS_STORAGE_KEY = 'clipforge_campaign_submissions_v1';
 
+const LOCAL_API_BASE =
+  typeof window !== 'undefined' && window.location.port === '8765'
+    ? ''
+    : 'http://127.0.0.1:8765';
+
 function getSafeExternalUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -273,7 +278,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
     abortRef.current = controller;
     setDiscovering(true);
     try {
-      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/discover', {
+      const resp = await fetch(`${LOCAL_API_BASE}/api/campaigns/discover`, {
         signal: controller.signal,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
@@ -362,7 +367,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
       ),
     );
     try {
-      await fetch('http://127.0.0.1:8765/api/campaigns/submissions/status', {
+      await fetch(`${LOCAL_API_BASE}/api/campaigns/submissions/status`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ submission_id: sub.submission_id, status: nextStatus }),
@@ -408,7 +413,7 @@ export function CampaignsPanel({ config, onChange, onNotify }: CampaignsPanelPro
     syncAbortRef.current = controller;
     setSyncingTracker(true);
     try {
-      const resp = await fetch('http://127.0.0.1:8765/api/campaigns/submissions', {
+      const resp = await fetch(`${LOCAL_API_BASE}/api/campaigns/submissions`, {
         signal: controller.signal,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);

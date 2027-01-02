@@ -486,6 +486,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     analytics_group_serve.add_argument("--host", type=str, default="127.0.0.1")
     analytics_group_serve.add_argument("--port", type=int, default=8765)
+    analytics_group_serve.add_argument(
+        "--web-dist",
+        type=Path,
+        default=None,
+        help="Optional path to built web/dist bundle (auto-detected if present)",
+    )
+    analytics_group_serve.add_argument(
+        "--api-only",
+        action="store_true",
+        help="Serve /api/* endpoints only without static Web Studio files",
+    )
 
     analytics_serve_parser = subparsers.add_parser(
         "analytics-serve",
@@ -493,6 +504,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     analytics_serve_parser.add_argument("--host", type=str, default="127.0.0.1")
     analytics_serve_parser.add_argument("--port", type=int, default=8765)
+    analytics_serve_parser.add_argument(
+        "--web-dist",
+        type=Path,
+        default=None,
+        help="Optional path to built web/dist bundle (auto-detected if present)",
+    )
+    analytics_serve_parser.add_argument(
+        "--api-only",
+        action="store_true",
+        help="Serve /api/* endpoints only without static Web Studio files",
+    )
 
     # Campaign Mode commands
     camp_discover_parser = subparsers.add_parser(
@@ -1506,7 +1528,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "analytics-serve" or (
         args.command == "analytics" and getattr(args, "analytics_action", None) == "serve"
     ):
-        serve_analytics_api(config_path=args.config, host=args.host, port=args.port)
+        serve_analytics_api(
+            config_path=args.config,
+            host=args.host,
+            port=args.port,
+            web_dist_dir=getattr(args, "web_dist", None),
+            serve_web=not bool(getattr(args, "api_only", False)),
+        )
         return 0
 
     if args.command == "campaigns-discover":

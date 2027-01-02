@@ -6,6 +6,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
 [![GitHub Stars](https://img.shields.io/github/stars/bhavyavyas6554w2-netizen/ClipForge?style=social)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/stargazers)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb)
+[![Open In Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb)
 [![Live Showcase & Web Studio](https://img.shields.io/badge/Live%20Web%20Studio-GitHub%20Pages-0EA5E9?logo=githubpages&logoColor=white)](https://bhavyavyas6554w2-netizen.github.io/ClipForge/)
 [![CI](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/ci.yml/badge.svg)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
@@ -156,7 +157,11 @@ ClipForge/
 4. **Optional `ClipForge Fix` Permissions:** Under **Settings → Actions → General → Workflow permissions**, enable **Read and write permissions** and **Allow GitHub Actions to create and approve pull requests** so `ClipForge Fix` can open PRs/auto-push verified fixes.
 
 ### Path C — Free GPU (Google Colab / Kaggle)
-- Click [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb) to open [`ClipForge_Colab.ipynb`](ClipForge_Colab.ipynb) on a free **T4 / Kaggle GPU** (`whisper_device="cuda"`), paste or upload your `config.json`, pass API keys securely via **Colab Secrets** / `getpass`, and preview or download rendered 9:16 Shorts in minutes.
+- Click [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb) or [![Open In Kaggle](https://kaggle.com/static/images/open-in-kaggle.svg)](https://kaggle.com/kernels/welcome?src=https://github.com/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb) to open [`ClipForge_Colab.ipynb`](ClipForge_Colab.ipynb) on a free **Colab T4** or **Kaggle GPU** (`whisper_device="cuda"` / `float16` for both moment extraction and subtitle rendering).
+- Works out of the box in both `/content` (Colab) and `/kaggle/working` (Kaggle): pass API keys securely via **Colab Secrets**, **Kaggle Secrets** (`Add-ons → Secrets`), or `getpass`, stream live logs during clipping, and preview or download rendered `9:16` Shorts in minutes.
+
+### Path D — 24/7 Docker & Compose (Ubuntu VPS / Home Server)
+- Run ClipForge Web Studio + Local API (`:8765`) and optional 24/7 scheduled clipping/uploading in one stack via [`Dockerfile`](Dockerfile) and [`docker-compose.yml`](docker-compose.yml) (plus optional [`docker-compose.gpu.yml`](docker-compose.gpu.yml) for NVIDIA GPUs). See [docs/VPS_DOCKER_SETUP.md](docs/VPS_DOCKER_SETUP.md) for the 5-minute setup guide.
 
 ### Prerequisites (Local & VPS)
 - **Python 3.12+**

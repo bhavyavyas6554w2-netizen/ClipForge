@@ -106,7 +106,11 @@ export function AnalyticsDashboard({ config, onNotify }: AnalyticsDashboardProps
     () => initialSnapshot?.date_range ?? '28d',
   );
   const [importedSnapshot, setImportedSnapshot] = useState<AnalyticsSnapshot | null>(initialSnapshot);
-  const [apiUrl, setApiUrl] = useState('http://127.0.0.1:8765');
+  const [apiUrl, setApiUrl] = useState(() =>
+    typeof window !== 'undefined' && window.location.port === '8765'
+      ? window.location.origin
+      : 'http://127.0.0.1:8765',
+  );
   const [syncing, setSyncing] = useState(false);
   const [dispatchingCloud, setDispatchingCloud] = useState(false);
   const [cloudNotice, setCloudNotice] = useState<string | null>(null);

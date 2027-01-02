@@ -1,0 +1,33 @@
+services:
+  clipforge-studio:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: clipforge:latest
+    container_name: clipforge-studio
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    env_file:
+      - .env
+    volumes:
+      - ./config.json:/app/config.json
+      - ./temp:/app/temp
+      - ./assets:/app/assets
+    command: ["clipforge", "analytics-serve", "--host", "0.0.0.0", "--port", "8765"]
+
+  clipforge-scheduler:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: clipforge:latest
+    container_name: clipforge-scheduler
+    profiles: ["scheduler"]
+    restart: unless-stopped
+    env_file:
+      - .env
+    volumes:
+      - ./config.json:/app/config.json
+      - ./temp:/app/temp
+      - ./assets:/app/assets
+    command: ["python", "-u", "scripts/docker_scheduler.py"]
