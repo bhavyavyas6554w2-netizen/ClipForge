@@ -92,7 +92,7 @@ jobs:
           done
 
           # Sync shared root files (explicitly excluding config.json, workflows, and secret/runtime files).
-          for file in requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore install.bat install.sh ClipForge.bat start_clipforge.sh; do
+          for file in requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore install.bat install.sh ClipForge.bat start_clipforge.sh ClipForge_Colab.ipynb; do
             if [ -f "$TMP_DIR/upstream/$file" ]; then
               rsync -a "$TMP_DIR/upstream/$file" "$file"
             fi
@@ -118,7 +118,7 @@ jobs:
           CANDIDATE_PATHS=(
             clipforge web landing scripts tests installer docs
             requirements.txt pyproject.toml README.md SECURITY.md .env.example .gitignore
-            install.bat install.sh ClipForge.bat start_clipforge.sh config.json
+            install.bat install.sh ClipForge.bat start_clipforge.sh ClipForge_Colab.ipynb config.json
           )
           ADD_PATHS=()
           for p in "${CANDIDATE_PATHS[@]}"; do

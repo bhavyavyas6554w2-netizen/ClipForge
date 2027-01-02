@@ -278,10 +278,10 @@ def test_public_template_hygiene_and_workflow_isolation_guards() -> None:
     assert cfg_doc["ai"]["provider"] == "auto"
     assert "api_key" not in cfg_doc["ai"]
 
-    # 3. Audit all 10 workflows for YAML validity, permissions, SHA-pinning, zero ${{ in run:, and guards.
+    # 3. Audit all workflows (11 upstream incl. release.yml, or 10 in downstream private repos).
     wf_dir = root / ".github" / "workflows"
     wfs = {p.name: p for p in wf_dir.glob("*.yml")}
-    assert len(wfs) == 10
+    assert len(wfs) in (10, 11)
 
     sha_pin_re = re.compile(r"^[^@]+@[0-9a-f]{40}$")
     for name, path in wfs.items():
@@ -328,6 +328,34 @@ def test_public_template_hygiene_and_workflow_isolation_guards() -> None:
     # Universal CI runs on both public and private repos without private == true restriction.
     ci_raw = wfs["ci.yml"].read_text(encoding="utf-8")
     assert "github.event.repository.private" not in ci_raw
+
+    # Release workflow compiles Windows installer, generates SHA256SUMS.txt, and scopes write perms to release job.
+    if "release.yml" in wfs:
+        rel_raw = wfs["release.yml"].read_text(encoding="utf-8")
+        rel_doc = yaml.safe_load(rel_raw)
+        assert rel_doc["permissions"]["contents"] == "read"
+        rel_job = rel_doc["jobs"]["build-and-release"]
+        assert rel_job["runs-on"] == "windows-latest"
+        assert rel_job["permissions"]["contents"] == "write"
+        assert "ClipForgeSetup.iss" in rel_raw
+        assert "SHA256SUMS.txt" in rel_raw
+        assert "softprops/action-gh-release" in rel_raw
+
+
+def test_colab_notebook_valid_json_and_cells() -> None:
+    """Validate ClipForge_Colab.ipynb is valid nbformat 4 JSON with GPU, secrets, and preview cells."""
+    root = Path(__file__).resolve().parent.parent
+    nb_path = root / "ClipForge_Colab.ipynb"
+    assert nb_path.is_file()
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    code_cells = [c for c in nb["cells"] if c.get("cell_type") == "code"]
+    assert len(code_cells) == 4
+    sources = ["".join(c.get("source") or []) for c in code_cells]
+    assert "nvidia-smi" in sources[0] and "ffmpeg" in sources[0]
+    assert "google.colab" in sources[1] and "userdata" in sources[1] and "whisper_device" in sources[1]
+    assert "clipforge" in sources[2]
+    assert "Video(" in sources[3] and "ClipForge_Shorts" in sources[3]
 
 
 def test_zero_fake_demo_metrics_in_web_and_landing() -> None:

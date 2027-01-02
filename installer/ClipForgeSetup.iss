@@ -2,7 +2,9 @@
 ; Build via: installer\build_installer.bat
 
 #define MyAppName "ClipForge"
-#define MyAppVersion "2.0.0"
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
 #define MyAppPublisher "ClipForge"
 #define MyAppURL "https://github.com/bhavyavyas6554w2-netizen/ClipForge"
 #define MyAppLauncher "ClipForge.bat"

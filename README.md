@@ -1,13 +1,15 @@
 # ClipForge
 
-**Automated YouTube clipping, 9:16 AI auto-editing, multi-platform Shorts/Reels scheduling, and companion studio & analytics dashboard.**
+**Automated YouTube clipping, 9:16 AI auto-editing, multi-platform Shorts/Reels scheduling, and companion studio & operations control center.**
 
+[![Latest Release](https://img.shields.io/github/v/release/bhavyavyas6554w2-netizen/ClipForge?label=Release&color=22C55E)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/bhavyavyas6554w2-netizen/ClipForge?style=social)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/stargazers)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb)
+[![Live Showcase & Web Studio](https://img.shields.io/badge/Live%20Web%20Studio-GitHub%20Pages-0EA5E9?logo=githubpages&logoColor=white)](https://bhavyavyas6554w2-netizen.github.io/ClipForge/)
 [![CI](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/ci.yml/badge.svg)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/ci.yml)
-[![Deploy Landing](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/deploy-landing.yml/badge.svg)](https://github.com/bhavyavyas6554w2-netizen/ClipForge/actions/workflows/deploy-landing.yml)
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](pyproject.toml)
 [![React 19 / Vite](https://img.shields.io/badge/React-19%20%2F%20Vite-61DAFB?logo=react&logoColor=111111)](web/package.json)
-[![License: MIT](https://img.shields.io/badge/License-MIT-22C55E.svg)](LICENSE)
-[![Live Showcase](https://img.shields.io/badge/Live%20Showcase-GitHub%20Pages-0EA5E9?logo=githubpages&logoColor=white)](https://bhavyavyas6554w2-netizen.github.io/ClipForge/)
 
 ### Live Output Preview
 
@@ -15,6 +17,20 @@ https://github.com/user-attachments/assets/d408a225-dc00-4793-a82a-d1eb4d362c76
 
 > [!IMPORTANT]
 > **Using this GitHub Template:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**. Never run live automation workflows, OAuth tokens, browser cookies, or personal channel configurations from a public repository or fork. See [SECURITY.md](SECURITY.md) for secrets hygiene.
+
+---
+
+## ClipForge vs Paid Clipping Tools ($0 vs $29–$99/mo)
+
+| Capability | **ClipForge (`v1.0.0`)** | OpusClip / Eklipse / Vizard |
+|---|---|---|
+| **Monthly Cost** | **$0 / month** (MIT open source) | $29 – $99 / month |
+| **Clip Limits & Watermark** | **Unlimited clips** + custom logo & brand card | Monthly credit limits; paid tiers to customize watermark |
+| **Auto-Facecam Framing** | **MediaPipe + OpenCV** auto-crop across **6 layouts** (Round, Square, Top/Bottom, Left/Right) | Fixed or limited auto-reframe templates |
+| **Animated Subtitles** | **20 font presets**, **10 text animations**, custom colors, profanity mask/remove filter | Locked presets; restricted custom styling |
+| **Multi-Platform Auto-Upload** | **YouTube Shorts + Instagram Reels + Facebook Reels + Custom REST APIs** (`50/50` backlog scheduler) | Extra paid seats/social integrations |
+| **Self-Hosted Privacy & AI** | **Runs in your private repo, PC, or Colab** · plug in **any of 10 LLM providers** or offline heuristics | Closed SaaS servers & proprietary lock-in |
+| **Web Studio & Ops Center** | **Live 9:16 Studio + Operations Control Center + Analytics** (host free on Cloudflare Pages) | Basic web editor only |
 
 ---
 
@@ -125,20 +141,21 @@ ClipForge/
 
 ---
 
-## Quick Start
+## Quick Start (3 Ways to Run)
 
-### Run Locally in 1 Click (Windows, macOS & Linux)
+### Path A — Windows 1-Click Installer (`ClipForge-Setup.exe`) & Local PC
+1. Download **`ClipForge-Setup.exe`** (and verify with `SHA256SUMS.txt`) from [**GitHub Releases**](https://github.com/bhavyavyas6554w2-netizen/ClipForge/releases/latest) — or run `install.bat` (Windows) / `./install.sh` (macOS & Linux) directly from a local clone.
+2. The installer creates `.venv`, installs Python & `web/` dependencies, runs **System Doctor** (`clipforge doctor`), and adds **ClipForge Studio** & **Launcher** shortcuts.
+3. Launch **`ClipForge.bat --studio`** (or `./start_clipforge.sh --studio`) to open the local Web Studio (`http://127.0.0.1:5173`) + Analytics API bridge (`:8765`). See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for full details.
 
-- **Windows:** Double-click `install.bat` once, then double-click `ClipForge.bat` (or run `ClipForge.bat --studio` for direct Web Studio + Local API startup on `http://127.0.0.1:5173` and `:8765`).
-- **macOS / Linux:** Run `./install.sh` once, then `./start_clipforge.sh` (or `./start_clipforge.sh --studio`).
-- **Health Check:** Run `clipforge doctor` (or `python scripts/local_doctor.py`) to verify Python 3.12, `.venv`, FFmpeg/NVENC, Node.js, `web/`, and `.env` (`SET`/`MISSING` only — never prints secrets).
-- **Windows `.exe` Installer:** Build `dist/ClipForge-Setup.exe` for GitHub Releases with Inno Setup 6 via `installer\build_installer.bat`. See [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) for the full local launcher and installer guide.
+### Path B — Zero-PC Free Cloud (GitHub Actions + Cloudflare Pages Studio)
+1. **Create Your Private Repository:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**.
+2. **Add Secrets & Any AI Provider(s):** In **Settings → Secrets and variables → Actions → Secrets**, add your Google Drive / YouTube credentials (`GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON`) plus **any** cloud AI provider API key(s) (`GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `NVIDIA_API_KEY`, `GROQ_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`, or `LLM_API_KEY`).
+3. **Operate 100% from Cloudflare Pages:** Deploy `web/` on Cloudflare Pages with server-side `CF_GITHUB_TOKEN`, `CF_GITHUB_OWNER`, and `CF_GITHUB_REPO` + free Cloudflare Zero Trust email OTP lock so you can trigger pipelines, edit NY/IST schedules, monitor live runs, and export presets from phone or PC — see [docs/CLOUDFLARE_OPERATIONS.md](docs/CLOUDFLARE_OPERATIONS.md).
+4. **Optional `ClipForge Fix` Permissions:** Under **Settings → Actions → General → Workflow permissions**, enable **Read and write permissions** and **Allow GitHub Actions to create and approve pull requests** so `ClipForge Fix` can open PRs/auto-push verified fixes.
 
-### Option A — Deploy via GitHub Template (Recommended)
-
-1. **Create Your Private Repository:** Click **"Use this template" → "Create a new repository"** and set visibility to **Private**. Never add secrets, OAuth tokens, cookies, or run live pipelines on the public template or a public fork.
-2. **Add Secrets & Any AI Provider(s):** In your private repo's **Settings → Secrets and variables → Actions → Secrets**, add your Google Drive / YouTube credentials (`GOOGLE_DRIVE_CREDENTIALS`, `GOOGLE_TOKEN_JSON`) plus **any** cloud AI provider API key(s) you prefer (e.g., `DEEPSEEK_API_KEY` + `NVIDIA_API_KEY`, `ANTHROPIC_API_KEY` + `OPENAI_API_KEY`, `GEMINI_API_KEY` + `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `LLM_API_KEY`).
-3. **Optional Variables & `ClipForge Fix` Permissions:** Under **Variables**, optionally set `HEALER_PROVIDER_ORDER` / `AI_PROVIDER_ORDER` (e.g. `deepseek,nvidia` or `anthropic,openai`) and model overrides (`DEEPSEEK_MODEL`, `NVIDIA_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL`, `GEMINI_MODEL`). Under **Settings → Actions → General → Workflow permissions**, enable **Read and write permissions** and **Allow GitHub Actions to create and approve pull requests** so `ClipForge Fix` can open PRs/auto-push verified fixes.
+### Path C — Free GPU (Google Colab / Kaggle)
+- Click [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/bhavyavyas6554w2-netizen/ClipForge/blob/main/ClipForge_Colab.ipynb) to open [`ClipForge_Colab.ipynb`](ClipForge_Colab.ipynb) on a free **T4 / Kaggle GPU** (`whisper_device="cuda"`), paste or upload your `config.json`, pass API keys securely via **Colab Secrets** / `getpass`, and preview or download rendered 9:16 Shorts in minutes.
 
 ### Prerequisites (Local & VPS)
 - **Python 3.12+**
@@ -440,3 +457,12 @@ cd ../landing && npm run lint && npm run build
 ### Copyright & Platform ToS Notice
 
 ClipForge automates discovering, re-clipping, editing, and re-publishing content from creator channels. Before enabling live uploads, ensure you hold explicit permission, licenses, or valid transformative fair-use rights for all source material and comply with YouTube, Instagram, and Facebook Terms of Service and monetization policies.
+
+---
+
+## Star History & Contributing
+
+[![Star History Chart](https://api.star-history.com/svg?repos=bhavyavyas6554w2-netizen/ClipForge&type=Date)](https://www.star-history.com/#bhavyavyas6554w2-netizen/ClipForge&Date)
+
+- Contributions, bug reports, and feature ideas are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a PR.
+- If ClipForge saves you $30–$99/mo in clipping subscriptions, consider giving the repo a **Star**!
